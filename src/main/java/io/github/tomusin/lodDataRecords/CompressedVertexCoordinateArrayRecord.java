@@ -71,12 +71,18 @@ public record CompressedVertexCoordinateArrayRecord(
 				// Quantized path
 				int[] codes = vertexCoordCords[c].valueArray();
 				result[c] = new float[codes.length];
-				float min = q.min();
-				float max = q.max();
+				// FerroJT vertex.rs (Scheme::Quantized): the divisor is 2^bits (not
+				// 2^bits-1), and each code is shifted by half a cell so it lands in the
+				// middle of its quantization interval:
+				//   value = min + (code - 0.5) * (max - min) / maxCode
+				// with maxCode = bits < 32 ? (1 << bits) : 4294967295.0
+				double min = q.min();
+				double max = q.max();
 				int bits = q.numberOfBits();
-				double maxCode = (1L << bits) - 1;
+				double maxCode = bits < 32 ? (double) (1L << bits) : 4294967295.0;
+				double multiplier = (max - min) / maxCode;
 				for (int i = 0; i < codes.length; i++) {
-					result[c][i] = (float) (min + (codes[i] & 0xFFFFFFFFL) * (max - min) / maxCode);
+					result[c][i] = (float) (min + ((codes[i] & 0xFFFFFFFFL) - 0.5) * multiplier);
 				}
 			} else if (binaryVertexCoords != null) {
 				// Binary (unquantized) path - codes are IEEE 754 float bits
