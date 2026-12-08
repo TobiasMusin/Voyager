@@ -46,8 +46,13 @@ public record CompressedVertexNormalArrayRecord(
 				nextVectorStartIndex = binaryVertexNormals[i].jtEndIndex();
 			}
 		} else if (quantizationBits > 0) {
-			deeringNormalCodes = new VecI32[numberComponents];
-			for (int i = 0; i < numberComponents; i++) {
+			// Deering normals. For JT 10.x the three components are packed into a
+			// SINGLE CDP package (FerroJT: Scheme::Deering{ packed: major >= 10 },
+			// package_count -> 1). Reading one package per component desynchronises
+			// the stream and corrupts everything that follows.
+			int packageCount = 1;
+			deeringNormalCodes = new VecI32[packageCount];
+			for (int i = 0; i < packageCount; i++) {
 				deeringNormalCodes[i] = TopologicallyCompressedRepDataRecord.readInt32CDP(buffer, nextVectorStartIndex);
 				nextVectorStartIndex = deeringNormalCodes[i].jtEndIndex();
 			}

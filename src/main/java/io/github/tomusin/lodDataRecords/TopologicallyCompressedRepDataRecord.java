@@ -26,6 +26,41 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 	    if (value == 0) return 0;
 	    return 32 - Integer.numberOfLeadingZeros(value);
 	}
+
+	/**
+	 * Size of the move-to-front window. Mirrors FerroJT's {@code MTF_WINDOW}.
+	 * The window holds the {@code MTF_WINDOW} most recent values; a slot outside
+	 * the current window is an escape that pulls the next stored value.
+	 */
+	static final int MTF_WINDOW = 16;
+
+	/**
+	 * Decodes a move-to-front stream. Mirrors FerroJT's
+	 * {@code decode_move_to_front(slots, escapes)}: each {@code slot} indexes the
+	 * current window (a negative or out-of-range slot is an escape that consumes
+	 * the next value from {@code escapes}); the chosen value is moved to the front
+	 * and the window is truncated to {@link #MTF_WINDOW}.
+	 */
+	private static int[] decodeMoveToFront(int[] slots, int[] escapes) {
+		java.util.ArrayList<Integer> window = new java.util.ArrayList<>(MTF_WINDOW);
+		int[] out = new int[slots.length];
+		int escapeIndex = 0;
+		for (int i = 0; i < slots.length; i++) {
+			int slot = slots[i];
+			int value;
+			if (slot >= 0 && slot < window.size()) {
+				value = window.remove(slot);
+			} else {
+				value = escapeIndex < escapes.length ? escapes[escapeIndex++] : 0;
+			}
+			window.add(0, value);
+			if (window.size() > MTF_WINDOW) {
+				window.remove(window.size() - 1);
+			}
+			out[i] = value;
+		}
+		return out;
+	}
 	
 	/**
 	 * Predictor types used for residual unpacking.
@@ -149,16 +184,34 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 		
 		if (codecType == 5) {
 			// ========== MOVE-TO-FRONT CODEC ==========
-			VecI32 choppedMsbData = readInt32CDP(buffer, startIndex + 5, recursionDepth + 1, false);
-			VecI32 windowOffsets = readInt32CDP(buffer, choppedMsbData.jtEndIndex(), recursionDepth + 1, false);
-			
-			// TODO: implement actual MtF decoding using choppedMsbData + windowOffsets
-			int[] decodedData = new int[valueCount];
-			
-			return new VecI32(valueCount, decodedData, windowOffsets.jtEndIndex());
+			// FerroJT load2: values = load2 (the escaped values), offsets = load2
+			// (one window slot per output value). Both sub-packages are decoded with
+			// Unpack::Null (no lag-1 residual accumulation), so they are read as OOB
+			// calls here. The output count is the offsets package's count.
+			VecI32 escapedValues = readInt32CDP(buffer, startIndex + 5, recursionDepth + 1, true);
+			VecI32 windowOffsets = readInt32CDP(buffer, escapedValues.jtEndIndex(), recursionDepth + 1, true);
+
+			int outCount = windowOffsets.count();
+			if (outCount != valueCount) {
+				Logger.error("MtF codec at byte {} expected {} values but offsets package has {}",
+						startIndex, valueCount, outCount);
+			}
+			int[] decodedData = decodeMoveToFront(windowOffsets.valueArray(), escapedValues.valueArray());
+			// FerroJT: after decode_move_to_front the OUTER package's unpack is still
+			// applied (coords use Unpack::Lag1). Sub-packages are Null, but the result
+			// of this package is a residual stream relative to the caller's predictor.
+			if (!isOobCall) {
+				unpackResiduals(decodedData, predictorType);
+			}
+			return new VecI32(outCount, decodedData, windowOffsets.jtEndIndex());
 		} else if (codecType == 4) {
 			// ========== CHOPPER CODEC HEADER ==========
 			int chopBits = buffer.get(startIndex + 5) & 0xFF;
+			if (chopBits == 0) {
+				// FerroJT load2: a chop of 0 means this is NOT a chopper at all but a
+				// nested package starting right after the chop byte. Recurse into it.
+				return readInt32CDP(buffer, startIndex + 6, recursionDepth + 1, isOobCall, predictorType);
+			}
 			int valueBias = buffer.getInt(startIndex + 6);
 			int valueSpanBits = buffer.get(startIndex + 10) & 0xFF;
 			int shift = valueSpanBits - chopBits;
