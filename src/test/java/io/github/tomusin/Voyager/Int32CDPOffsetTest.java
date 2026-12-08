@@ -49,7 +49,7 @@ class Int32CDPOffsetTest {
     private static CliArgs buildCliArgs(String logLevel, Path filePath) {
         Set<String> filePaths = new LinkedHashSet<>();
         filePaths.add(filePath.toAbsolutePath().toString());
-        return new CliArgs(CliArgs.Mode.PARSE, logLevel, false, true, null, filePaths);
+        return new CliArgs(CliArgs.Mode.PARSE, logLevel, false, true, null, filePaths, "finest");
     }
 
     private static Path workspacePath(String first, String... more) {

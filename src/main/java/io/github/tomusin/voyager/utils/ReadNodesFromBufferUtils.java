@@ -2,6 +2,7 @@ package io.github.tomusin.voyager.utils;
 
 import java.nio.ByteBuffer;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.Set;
 
 import org.tinylog.Logger;
@@ -150,7 +151,10 @@ public class ReadNodesFromBufferUtils {
 			throw new IllegalArgumentException("readGroupNodeData: unreasonable childCount=" + childCount
 					+ " at startIndex=" + startIndex + " (buffer capacity=" + buffer.capacity() + ")");
 		}
-		Set<Integer> childIDSet = new HashSet<>();
+		// Preserve file order: a range LOD lists its children finest-first, and the
+		// "finest LOD only" export rule depends on walking them in that order.
+		// Mirrors FerroJT, which keeps the child list in file order.
+		Set<Integer> childIDSet = new LinkedHashSet<>();
 		for (int i = 0; i < childCount; i++) {
 			childIDSet.add(buffer.getInt(startIndex + versionWidth + 4 + i * 4));
 		}

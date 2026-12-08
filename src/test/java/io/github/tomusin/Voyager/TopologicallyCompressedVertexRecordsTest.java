@@ -102,7 +102,7 @@ class TopologicallyCompressedVertexRecordsTest {
         java.util.Set<String> filePaths = new java.util.LinkedHashSet<>();
         filePaths.add(EXAMPLE_FILE.toAbsolutePath().toString());
         assertDoesNotThrow(() -> Main.run(
-                new io.github.tomusin.voyager.CliArgs(io.github.tomusin.voyager.CliArgs.Mode.PARSE, "INFO", false, true, null, filePaths)
+                new io.github.tomusin.voyager.CliArgs(io.github.tomusin.voyager.CliArgs.Mode.PARSE, "INFO", false, true, null, filePaths, "finest")
         ));
     }
 

@@ -7,7 +7,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
-public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verbose, String outputFile, Set<String> filePaths) {
+public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verbose, String outputFile, Set<String> filePaths, String lod) {
 
 	public enum Mode { PARSE, RENDER, EXPORT }
 	
@@ -24,6 +24,11 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 		boolean verbose = false;
 		String outputFile = null;
 		Set<String> filePaths = new LinkedHashSet<>();
+		// Level-of-detail selection for --export. Default keeps only the finest
+		// non-empty tier of each range LOD (what a viewer shows), matching FerroJT's
+		// as-shown export. "all" keeps every tier; a comma-separated list of levels
+		// (e.g. "0,1") keeps those tiers.
+		String lod = "finest";
 
 		for (int i = 0; i < args.length; i++) {
 			String flag = args[i].toLowerCase();
@@ -34,6 +39,10 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 				case "--parse", "-p" -> mode = Mode.PARSE;
 				case "--parallel" -> parallel = true;
 				case "--verbose", "-v" -> { logLevel = "INFO"; verbose = true; }
+				case "--lod" -> {
+					if (i + 1 < args.length) lod = args[++i].toLowerCase();
+					else { System.err.println("--lod requires a value (finest, all, or levels like 0,1)"); System.exit(1); }
+				}
 				case "--log-level" -> {
 					if (i + 1 < args.length) { logLevel = args[++i].toUpperCase(); verbose = !"WARN".equals(logLevel) && !"ERROR".equals(logLevel); }
 					else { System.err.println("--log-level requires a level (e.g., INFO, DEBUG, WARN)"); System.exit(1); }
@@ -70,7 +79,12 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 			System.exit(1);
 		}
 
-		return new CliArgs(mode, logLevel, parallel, verbose, outputFile, filePaths);
+		if (!lod.equals("all") && !lod.equals("finest") && !lod.matches("\\d+(,\\d+)*")) {
+			System.err.println("Invalid --lod value: " + lod + " (use finest, all, or levels like 0,1)");
+			System.exit(1);
+		}
+
+		return new CliArgs(mode, logLevel, parallel, verbose, outputFile, filePaths, lod);
 	}
 	
 	private static void printUsage() {
@@ -87,6 +101,9 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 			  -v, --verbose         Enable INFO-level logging
 			  --log-level LEVEL     Set log level (e.g., DEBUG, INFO, WARN, ERROR)
 			  -o, --output PATH     Output file or directory for --export (default: derived from input)
+			  --lod SPEC            Level of detail for --export: "finest" (default, only the
+			                        finest non-empty tier of each range LOD), "all" (every tier),
+			                        or comma-separated levels (e.g. "0,1")
 			  --parallel            Read multiple files in parallel
 			""");
 	}

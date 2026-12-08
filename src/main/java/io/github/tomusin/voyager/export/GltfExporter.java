@@ -7,9 +7,11 @@ import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import com.dslplatform.json.DslJson;
 import com.dslplatform.json.JsonWriter;
@@ -25,12 +27,28 @@ import io.github.tomusin.voyager.datastructures.TreeNode;
 public class GltfExporter {
 
     /**
-     * Export all nodes with geometry from the given root nodes to a .gltf file.
+     * Export all nodes with geometry from the given root nodes to a .gltf file,
+     * keeping only the finest non-empty tier of each range LOD (the default,
+     * matching what a viewer shows and FerroJT's as-shown export).
      */
     public static void export(List<TreeNode> rootNodes, Path outputPath) throws IOException {
+        export(rootNodes, outputPath, "finest");
+    }
+
+    /**
+     * Export nodes with geometry from the given root nodes to a .gltf file.
+     *
+     * @param lod level-of-detail selection: {@code "finest"} (default) keeps only
+     *            the finest non-empty tier of each range LOD; {@code "all"} keeps
+     *            every tier; a comma-separated list of levels (e.g. {@code "0,1"})
+     *            keeps those tiers. Mirrors FerroJT's {@code to_model} (finest) vs
+     *            {@code to_model_with_all_lods} (all).
+     */
+    public static void export(List<TreeNode> rootNodes, Path outputPath, String lod) throws IOException {
+        LodFilter filter = LodFilter.parse(lod);
         List<TreeNode> geometryNodes = new ArrayList<>();
         for (TreeNode root : rootNodes) {
-            geometryNodes.addAll(root.findNodesWithGeometry());
+            collectGeometryNodes(root, LodWalk.root(), filter, geometryNodes, new int[1]);
         }
 
         List<MeshData> meshes = new ArrayList<>();
@@ -71,6 +89,122 @@ public class GltfExporter {
         }
 
         System.out.printf("Exported %d mesh(es) to %s%n", meshes.size(), outputPath);
+    }
+
+    /**
+     * Which level-of-detail tiers to keep. Mirrors FerroJT's {@code LodWalk}: a
+     * range LOD lists its children finest-first, and the tier of a branch is its
+     * position among the range LOD's direct children (a Group counts as a tier).
+     */
+    private static final class LodFilter {
+        /** Keep every tier. */
+        final boolean all;
+        /** Keep only the finest non-empty tier of each range LOD. */
+        final boolean finest;
+        /** Explicit set of tier levels to keep (used when neither all nor finest). */
+        final Set<Integer> levels;
+
+        private LodFilter(boolean all, boolean finest, Set<Integer> levels) {
+            this.all = all;
+            this.finest = finest;
+            this.levels = levels;
+        }
+
+        static LodFilter parse(String spec) {
+            if (spec == null || spec.isEmpty() || spec.equals("finest")) {
+                return new LodFilter(false, true, Set.of());
+            }
+            if (spec.equals("all")) {
+                return new LodFilter(true, false, Set.of());
+            }
+            Set<Integer> levels = new HashSet<>();
+            for (String part : spec.split(",")) {
+                if (!part.isEmpty()) levels.add(Integer.parseInt(part));
+            }
+            return new LodFilter(false, false, levels);
+        }
+
+        /**
+         * Does a representation at the given walk qualify? Outside a range LOD the
+         * walk is never inside, so its geometry is always kept. In "finest" mode the
+         * decision is the walk's mutable keep flag (first non-empty tier wins); in
+         * explicit-levels mode it is membership of the tier level.
+         */
+        boolean keepsGeometry(LodWalk walk) {
+            if (all) return true;
+            if (!walk.inside) return true;
+            if (finest) return walk.keep;
+            return levels.contains(walk.level);
+        }
+    }
+
+    /**
+     * Where a node sits in the level-of-detail stack of a range LOD. Mirrors
+     * FerroJT's {@code LodWalk}: only the direct children of a range span are its
+     * tiers, listed finest-first; the tier number increments at each Group child,
+     * and once a tier yields geometry the rest of the span is dropped in "finest"
+     * mode (the {@code keep} flag).
+     */
+    private static final class LodWalk {
+        static LodWalk root() {
+            return new LodWalk(false, 0, false, true);
+        }
+
+        /** Whether we are below a range LOD (so a tier level applies). */
+        final boolean inside;
+        /** Tier number of the branch being walked. */
+        final int level;
+        /** Whether the children being walked are the tiers of a range span. */
+        final boolean tiers;
+        /** Whether representations of this branch belong in the model (finest mode). */
+        final boolean keep;
+
+        LodWalk(boolean inside, int level, boolean tiers, boolean keep) {
+            this.inside = inside;
+            this.level = level;
+            this.tiers = tiers;
+            this.keep = keep;
+        }
+
+        /** The walk handed to a child: tiers stop counting once we descend into one. */
+        LodWalk forChild() {
+            return new LodWalk(inside, level, false, keep);
+        }
+    }
+
+    /**
+     * Collect geometry nodes, keeping only those the filter selects. Mirrors
+     * FerroJT's {@code build_node}: under a range LOD, direct children are tiers
+     * (finest-first); the first tier that actually yields geometry decides for the
+     * rest of the span, so coarser tiers are dropped in "finest" mode.
+     *
+     * @param keptCounter single-element array counting kept meshes, so a parent
+     *                    range span can tell whether a tier had anything to draw.
+     */
+    private static void collectGeometryNodes(TreeNode node, LodWalk walk, LodFilter filter,
+            List<TreeNode> out, int[] keptCounter) {
+        if (node.hasGeometry() && filter.keepsGeometry(walk)) {
+            out.add(node);
+            keptCounter[0]++;
+        }
+        boolean span = "RANGE_LOD_NODE_ELEMENT".equals(node.nodeType);
+        // A range span's direct children are its tiers, finest-first (level 0 first).
+        LodWalk childWalk = span ? new LodWalk(true, 0, true, true) : walk;
+        for (TreeNode child : node.children) {
+            int before = keptCounter[0];
+            collectGeometryNodes(child, childWalk.forChild(), filter, out, keptCounter);
+            boolean produced = keptCounter[0] > before;
+            // next_tier: once a tier produces geometry, drop the rest (finest mode);
+            // a Group child advances the tier number. Only direct span children count.
+            if (childWalk.tiers) {
+                if (produced) {
+                    childWalk = new LodWalk(childWalk.inside, childWalk.level, childWalk.tiers, false);
+                }
+                if ("GROUP_NODE_ELEMENT".equals(child.nodeType)) {
+                    childWalk = new LodWalk(childWalk.inside, childWalk.level + 1, childWalk.tiers, childWalk.keep);
+                }
+            }
+        }
     }
 
     private static class MeshData {

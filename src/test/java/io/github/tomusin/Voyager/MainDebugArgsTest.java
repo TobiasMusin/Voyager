@@ -59,7 +59,7 @@ class MainDebugArgsTest {
             filePaths.add(inputPath.toAbsolutePath().toString());
         }
         
-        return new CliArgs(CliArgs.Mode.PARSE, logLevel, false, true, null, filePaths);
+        return new CliArgs(CliArgs.Mode.PARSE, logLevel, false, true, null, filePaths, "finest");
     }
 
     private static Path workspacePath(String first, String... more) {
