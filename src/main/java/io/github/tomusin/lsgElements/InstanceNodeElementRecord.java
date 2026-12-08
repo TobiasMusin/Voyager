@@ -14,13 +14,14 @@ public record InstanceNodeElementRecord(
 	 
 	public static InstanceNodeElementRecord fromByteBuffer(BitByteBuffer buffer, int startIndex) {
 		BaseNodeDataRecord baseNodeDataRecord = ReadNodesFromBufferUtils.readBaseNodeData(startIndex, buffer);
-		int versionNumber = ReadFromBufferUtils.readUnsignedByte(buffer, baseNodeDataRecord.jtEndIndex());
-		int childNodeObjectID = buffer.getInt(baseNodeDataRecord.jtEndIndex() + 1);
+		int versionWidth = ReadNodesFromBufferUtils.versionWidth(buffer);
+		int versionNumber = ReadNodesFromBufferUtils.readElementVersion(buffer, baseNodeDataRecord.jtEndIndex());
+		int childNodeObjectID = buffer.getInt(baseNodeDataRecord.jtEndIndex() + versionWidth);
 		return new InstanceNodeElementRecord(baseNodeDataRecord, versionNumber, childNodeObjectID);
 	 }
 
 	@Override
 	public int jtEndIndex() {
-		return baseNodeDataRecord.jtEndIndex() + 1 + 4;
+		return baseNodeDataRecord.jtEndIndex() + 4 + 4;
 	}
 }

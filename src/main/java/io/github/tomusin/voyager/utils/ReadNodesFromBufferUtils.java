@@ -19,6 +19,27 @@ import io.github.tomusin.voyager.datastructures.VertexCountRangeRecord;
 import io.github.tomusin.voyager.utils.ReadFromBufferUtils.MbStringResult;
 
 public class ReadNodesFromBufferUtils {
+
+	/**
+	 * Width in bytes of an element version number for the JT file this buffer belongs to.
+	 * JT 9.x and below store element version numbers as I16 (2 bytes); JT 10.0 and up store
+	 * them as U8 (1 byte). Mirrors FerroJT's {@code read_version}.
+	 */
+	public static int versionWidth(BitByteBuffer buffer) {
+		return buffer.getMajorVersion() >= 10 ? 1 : 2;
+	}
+
+	/**
+	 * Read an element version number at {@code startIndex}, honouring the file's major version.
+	 * For JT 9.x and below the value is an I16; for JT 10.0 and up it is a U8.
+	 */
+	public static int readElementVersion(BitByteBuffer buffer, int startIndex) {
+		if (buffer.getMajorVersion() >= 10) {
+			return ReadFromBufferUtils.readUnsignedByte(buffer, startIndex);
+		}
+		return buffer.getShort(startIndex) & 0xFFFF;
+	}
+
 	public static PartitionNodeElementRecord readPartitionNode(BitByteBuffer buffer, int startIndex) {
 	    // Read base node data
 	    BaseNodeDataRecord baseNodeDataRecord = readBaseNodeData(startIndex, buffer);
@@ -89,10 +110,11 @@ public class ReadNodesFromBufferUtils {
 	
 	public static BaseShapeDataRecord readBaseShapeData(int startIndex, BitByteBuffer buffer) {
 		BaseNodeDataRecord baseNodeDataRecord = readBaseNodeData(startIndex , buffer);
-		int versionNumber = ReadFromBufferUtils.readUnsignedByte(buffer,  baseNodeDataRecord.jtEndIndex());
-		BBoxF32 bboxF32 = ReadFromBufferUtils.readBBoxF32(buffer, baseNodeDataRecord.jtEndIndex() + 1);
-		float area = buffer.getFloat(baseNodeDataRecord.jtEndIndex() + 1 + 6 * 4);
-		VertexCountRangeRecord vertexCountRangeRecord = VertexCountRangeRecord.fromByteBuffer(buffer, baseNodeDataRecord.jtEndIndex() + 1 + 6 * 4 + 4);
+		int versionWidth = versionWidth(buffer);
+		int versionNumber = readElementVersion(buffer, baseNodeDataRecord.jtEndIndex());
+		BBoxF32 bboxF32 = ReadFromBufferUtils.readBBoxF32(buffer, baseNodeDataRecord.jtEndIndex() + versionWidth);
+		float area = buffer.getFloat(baseNodeDataRecord.jtEndIndex() + versionWidth + 6 * 4);
+		VertexCountRangeRecord vertexCountRangeRecord = VertexCountRangeRecord.fromByteBuffer(buffer, baseNodeDataRecord.jtEndIndex() + versionWidth + 6 * 4 + 4);
 		NodeCountRangeRecord nodeCountRangeRecord = NodeCountRangeRecord.fromByteBuffer(buffer, vertexCountRangeRecord.jtEndIndex());
 		PolygonCountRangeRecord polygonCountRangeRecord = PolygonCountRangeRecord.fromByteBuffer(buffer, nodeCountRangeRecord.jtEndIndex());
 		long size = ReadFromBufferUtils.readUnsignedInt(buffer, polygonCountRangeRecord.jtEndIndex());
@@ -101,38 +123,41 @@ public class ReadNodesFromBufferUtils {
 	}
 	
 	public static BaseNodeDataRecord readBaseNodeData(int startIndex, BitByteBuffer buffer) {
-		int versionNumber = ReadFromBufferUtils.readUnsignedByte(buffer, startIndex);
-		long nodeFlags = ReadFromBufferUtils.readUnsignedInt(buffer, startIndex + 1);
-		int attributeAmount = buffer.getInt(startIndex + 1 + 4);
+		int versionWidth = versionWidth(buffer);
+		int versionNumber = readElementVersion(buffer, startIndex);
+		long nodeFlags = ReadFromBufferUtils.readUnsignedInt(buffer, startIndex + versionWidth);
+		int attributeAmount = buffer.getInt(startIndex + versionWidth + 4);
 		Set<Integer> attributeIDSet = new HashSet<>();
 		for (int i = 0; i < attributeAmount; i++) {
-			attributeIDSet.add(buffer.getInt(startIndex + 1 + 8 + i * 4));
+			attributeIDSet.add(buffer.getInt(startIndex + versionWidth + 8 + i * 4));
 		}
-		return new BaseNodeDataRecord(versionNumber, nodeFlags, attributeAmount, attributeIDSet, startIndex, startIndex + 1 + 4 + 4 + attributeAmount * 4);
+		return new BaseNodeDataRecord(versionNumber, nodeFlags, attributeAmount, attributeIDSet, startIndex, startIndex + versionWidth + 4 + 4 + attributeAmount * 4);
 	}
 	
 	public static BasePropertyAtomDataRecord readBasePropertyAtomData(int startIndex, BitByteBuffer buffer) {
-		int versionNumber = ReadFromBufferUtils.readUnsignedByte(buffer, startIndex);
-		long stateFlags = ReadFromBufferUtils.readUnsignedInt(buffer, startIndex + 1);
-		return new BasePropertyAtomDataRecord(versionNumber, stateFlags, startIndex + 5);
+		int versionWidth = versionWidth(buffer);
+		int versionNumber = readElementVersion(buffer, startIndex);
+		long stateFlags = ReadFromBufferUtils.readUnsignedInt(buffer, startIndex + versionWidth);
+		return new BasePropertyAtomDataRecord(versionNumber, stateFlags, startIndex + versionWidth + 4);
 	}
 	
 	public static GroupNodeDataRecord readGroupNodeData(int startIndex, BitByteBuffer buffer, BaseNodeDataRecord baseNodeData) {
-		int versionNumber = ReadFromBufferUtils.readUnsignedByte(buffer, startIndex);
-		int childCount = buffer.getInt(startIndex + 1);
+		int versionWidth = versionWidth(buffer);
+		int versionNumber = readElementVersion(buffer, startIndex);
+		int childCount = buffer.getInt(startIndex + versionWidth);
 		// Guard against corrupt/misread child counts that would read past the buffer end
-		if (childCount < 0 || (long) startIndex + 1 + 4 + (long) childCount * 4 > buffer.capacity()) {
+		if (childCount < 0 || (long) startIndex + versionWidth + 4 + (long) childCount * 4 > buffer.capacity()) {
 			throw new IllegalArgumentException("readGroupNodeData: unreasonable childCount=" + childCount
 					+ " at startIndex=" + startIndex + " (buffer capacity=" + buffer.capacity() + ")");
 		}
 		Set<Integer> childIDSet = new HashSet<>();
 		for (int i = 0; i < childCount; i++) {
-			childIDSet.add(buffer.getInt(startIndex + 1 + 4 + i * 4));
+			childIDSet.add(buffer.getInt(startIndex + versionWidth + 4 + i * 4));
 		}
 		if (childCount != childIDSet.size()) {
 			Logger.warn("Duplicate child IDs detected: declared count={}, unique count={} at startIndex={}", childCount, childIDSet.size(), startIndex);
 		}
-		GroupNodeDataRecord groupNodeDataRecord = new GroupNodeDataRecord(baseNodeData, versionNumber, childCount, childIDSet, startIndex, (startIndex + 1 + 4 + childCount * 4));
+		GroupNodeDataRecord groupNodeDataRecord = new GroupNodeDataRecord(baseNodeData, versionNumber, childCount, childIDSet, startIndex, (startIndex + versionWidth + 4 + childCount * 4));
 		return groupNodeDataRecord;
 	}
 	

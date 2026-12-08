@@ -13,6 +13,7 @@ public record LODNodeDataRecord(
 	public static LODNodeDataRecord fromByteBuffer(BitByteBuffer buffer, int startIndex) {
 		BaseNodeDataRecord baseNodeDataRecord = ReadNodesFromBufferUtils.readBaseNodeData(startIndex, buffer);
 		GroupNodeDataRecord groupNodeDataRecord = ReadNodesFromBufferUtils.readGroupNodeData(baseNodeDataRecord.jtEndIndex(), buffer, baseNodeDataRecord);
-		return new LODNodeDataRecord(groupNodeDataRecord, ReadFromBufferUtils.readUnsignedByte(buffer, groupNodeDataRecord.jtEndIndex()), groupNodeDataRecord.jtEndIndex() + 1);
+		int versionWidth = ReadNodesFromBufferUtils.versionWidth(buffer);
+		return new LODNodeDataRecord(groupNodeDataRecord, ReadNodesFromBufferUtils.readElementVersion(buffer, groupNodeDataRecord.jtEndIndex()), groupNodeDataRecord.jtEndIndex() + versionWidth);
 	}
 }

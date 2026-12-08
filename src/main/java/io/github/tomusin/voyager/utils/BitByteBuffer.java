@@ -7,11 +7,26 @@ public class BitByteBuffer {
     private final ByteBuffer buffer;
     private int currentBitOffset = 0;
 
+    /**
+     * Major version of the JT file this buffer belongs to. Element version numbers are
+     * stored as I16 for JT 9.x and below, and as U8 from JT 10.0 on. Defaults to 10 so
+     * that buffers without an explicit version keep the pre-existing (1-byte) behaviour.
+     */
+    private int majorVersion = 10;
+
     public BitByteBuffer(ByteBuffer buffer) {
     	ByteOrder order = buffer.order();
         this.buffer = buffer.duplicate(); // safe copy for random access
         this.buffer.order(order);
         currentBitOffset = buffer.position() * 8;
+    }
+
+    public int getMajorVersion() {
+        return majorVersion;
+    }
+
+    public void setMajorVersion(int majorVersion) {
+        this.majorVersion = majorVersion;
     }
     
  // --- Delegated ByteBuffer methods (Signed) ---
@@ -102,7 +117,9 @@ public class BitByteBuffer {
     }
 
     public BitByteBuffer duplicate() {
-        return new BitByteBuffer(buffer.duplicate());
+        BitByteBuffer copy = new BitByteBuffer(buffer.duplicate());
+        copy.majorVersion = this.majorVersion;
+        return copy;
     }
 
     public int position() {

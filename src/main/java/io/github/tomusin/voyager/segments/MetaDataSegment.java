@@ -22,7 +22,7 @@ import io.github.tomusin.voyager.utils.SegmentCompression;
 public class MetaDataSegment extends DataSegment {
 	ByteOrder fileByteOrder;
 	
-	public MetaDataSegment(SegmentHeaderRecord segmentHeaderRecord, MappedByteBuffer buffer, int segmentStartIndex, ByteOrder fileByteOrder) {
+	public MetaDataSegment(SegmentHeaderRecord segmentHeaderRecord, MappedByteBuffer buffer, int segmentStartIndex, ByteOrder fileByteOrder, int majorVersion) {
 		super(segmentHeaderRecord);
 		this.fileByteOrder = fileByteOrder;
 		buffer.order(fileByteOrder);
@@ -34,6 +34,7 @@ public class MetaDataSegment extends DataSegment {
 		if (decompressedLSGSegment != null) {
 			try {
 				BitByteBuffer decompressedLSGSegmentBuffer = new BitByteBuffer(ByteBuffer.wrap(decompressedLSGSegment).order(fileByteOrder));
+				decompressedLSGSegmentBuffer.setMajorVersion(majorVersion);
 				Map<Integer ,LogicalElementHeaderRecord> logicalElementHeaderRecordMap = new HashMap<>();
 				Set<String> validGUIDS = ReadFromBufferUtils.formatGUIDs();
 				

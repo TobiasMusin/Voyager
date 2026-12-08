@@ -17,12 +17,13 @@ public record PartNodeElementRecord(
 
 	public static PartNodeElementRecord fromByteBuffer(BitByteBuffer buffer, int startIndex) {
 		BaseNodeDataRecord baseNodeDataRecord = ReadNodesFromBufferUtils.readBaseNodeData(startIndex, buffer);
-		GroupNodeDataRecord groupNodeDataRecord = ReadNodesFromBufferUtils.readGroupNodeData(startIndex, buffer, baseNodeDataRecord);
-		int metaDataVersionNumber = ReadFromBufferUtils.readUnsignedByte(buffer, groupNodeDataRecord.jtEndIndex());
-		MetaDataNodeElementRecord metaDataElementRecord = new MetaDataNodeElementRecord(new MetaDataNodeDataRecord(groupNodeDataRecord, metaDataVersionNumber), groupNodeDataRecord.jtEndIndex() + 1);
-		int versionNumber = ReadFromBufferUtils.readUnsignedByte(buffer, metaDataElementRecord.jtEndIndex());
-		int emptyField = buffer.getInt(metaDataElementRecord.jtEndIndex() + 1);
-		int jtEndIndex = metaDataElementRecord.jtEndIndex() + 1 + 4;
+		GroupNodeDataRecord groupNodeDataRecord = ReadNodesFromBufferUtils.readGroupNodeData(baseNodeDataRecord.jtEndIndex(), buffer, baseNodeDataRecord);
+		int versionWidth = ReadNodesFromBufferUtils.versionWidth(buffer);
+		int metaDataVersionNumber = ReadNodesFromBufferUtils.readElementVersion(buffer, groupNodeDataRecord.jtEndIndex());
+		MetaDataNodeElementRecord metaDataElementRecord = new MetaDataNodeElementRecord(new MetaDataNodeDataRecord(groupNodeDataRecord, metaDataVersionNumber), groupNodeDataRecord.jtEndIndex() + versionWidth);
+		int versionNumber = ReadNodesFromBufferUtils.readElementVersion(buffer, metaDataElementRecord.jtEndIndex());
+		int emptyField = buffer.getInt(metaDataElementRecord.jtEndIndex() + versionWidth);
+		int jtEndIndex = metaDataElementRecord.jtEndIndex() + versionWidth + 4;
 		return new PartNodeElementRecord(metaDataElementRecord.metaDataNodeDataRecord(), versionNumber, emptyField, jtEndIndex);
 	}
 

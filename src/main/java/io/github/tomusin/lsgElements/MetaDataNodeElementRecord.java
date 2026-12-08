@@ -16,9 +16,10 @@ public record MetaDataNodeElementRecord(
 
 	 public static MetaDataNodeElementRecord fromByteBuffer(BitByteBuffer buffer, int startIndex) {
 		 BaseNodeDataRecord baseNodeDataRecord = ReadNodesFromBufferUtils.readBaseNodeData(startIndex, buffer);
-		 GroupNodeDataRecord groupNodeDataRecord = ReadNodesFromBufferUtils.readGroupNodeData(startIndex, buffer, baseNodeDataRecord);
-		 int versionNumber = ReadFromBufferUtils.readUnsignedByte(buffer, groupNodeDataRecord.jtEndIndex());
-		 return new MetaDataNodeElementRecord(new MetaDataNodeDataRecord(groupNodeDataRecord, versionNumber), groupNodeDataRecord.jtEndIndex() + 1);
+		 GroupNodeDataRecord groupNodeDataRecord = ReadNodesFromBufferUtils.readGroupNodeData(baseNodeDataRecord.jtEndIndex(), buffer, baseNodeDataRecord);
+		 int versionWidth = ReadNodesFromBufferUtils.versionWidth(buffer);
+		 int versionNumber = ReadNodesFromBufferUtils.readElementVersion(buffer, groupNodeDataRecord.jtEndIndex());
+		 return new MetaDataNodeElementRecord(new MetaDataNodeDataRecord(groupNodeDataRecord, versionNumber), groupNodeDataRecord.jtEndIndex() + versionWidth);
 	 }
 	@Override
 	public int jtEndIndex() {

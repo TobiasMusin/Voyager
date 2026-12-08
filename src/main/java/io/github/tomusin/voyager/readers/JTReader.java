@@ -219,13 +219,14 @@ public class JTReader {
 		segmentHeaderMap.put(segmentGUID, new SegmentHeaderRecord(segmentGUID, segmentType, segmentLength));
 
 		DataSegmentType type = DataSegmentType.getByTypeId(segmentType);
+		int majorVersion = fileHeaderRecord.majorVersion();
 		if (type == DataSegmentType.LOGICAL_SCENE_GRAPH) {
-			lsgSegment = new LSGDataSegment(segmentHeaderMap.get(segmentGUID), buffer.duplicate(), startIndex, fileByteOrder);
+			lsgSegment = new LSGDataSegment(segmentHeaderMap.get(segmentGUID), buffer.duplicate(), startIndex, fileByteOrder, majorVersion);
 		} else if (type == DataSegmentType.META_DATA) {
-			new MetaDataSegment(segmentHeaderMap.get(segmentGUID), buffer.duplicate(), startIndex, fileByteOrder);
+			new MetaDataSegment(segmentHeaderMap.get(segmentGUID), buffer.duplicate(), startIndex, fileByteOrder, majorVersion);
 		} else if (isShapeSegment(type)) {
 			// Every shape segment (Shape, Shape LOD0..LOD9) holds one tessellation element.
-			ShapeLOD0DataSegment shapeSeg = new ShapeLOD0DataSegment(segmentHeaderMap.get(segmentGUID), buffer.duplicate(), startIndex, fileByteOrder);
+			ShapeLOD0DataSegment shapeSeg = new ShapeLOD0DataSegment(segmentHeaderMap.get(segmentGUID), buffer.duplicate(), startIndex, fileByteOrder, majorVersion);
 			shapeLOD0Segments.add(shapeSeg);
 		}
 	}

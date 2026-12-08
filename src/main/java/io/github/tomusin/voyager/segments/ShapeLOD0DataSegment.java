@@ -26,7 +26,7 @@ public class ShapeLOD0DataSegment extends DataSegment {
 
 	public Map<Integer, BufferDeserializable> getElementsByObjectID() { return elementsByObjectID; }
 
-	public ShapeLOD0DataSegment(SegmentHeaderRecord segmentHeaderRecord, MappedByteBuffer buffer, int segmentStartIndex, ByteOrder fileByteOrder) {
+	public ShapeLOD0DataSegment(SegmentHeaderRecord segmentHeaderRecord, MappedByteBuffer buffer, int segmentStartIndex, ByteOrder fileByteOrder, int majorVersion) {
 		super(segmentHeaderRecord);
 		this.fileByteOrder = fileByteOrder;
 		buffer.order(fileByteOrder);
@@ -37,6 +37,7 @@ public class ShapeLOD0DataSegment extends DataSegment {
 			Set<String> validGUIDS = ReadFromBufferUtils.formatGUIDs();
 
 			BitByteBuffer elementBuffer = new BitByteBuffer(buffer);
+			elementBuffer.setMajorVersion(majorVersion);
 			int elementBufferStartIndex = segmentStartIndex + 16 + 4 + 4;
 			// Shape segments have no compression envelope: their logical elements run to the declared segment end.
 			int segmentEndIndex = (int) Math.min(

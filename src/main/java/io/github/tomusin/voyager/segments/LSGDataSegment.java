@@ -52,7 +52,7 @@ public class LSGDataSegment extends DataSegment{
 	public List<TreeNode> getRootNodes() { return rootNodes; }
 	public Map<Integer, TreeNode> getTreeNodeMap() { return treeNodeMap; }
 
-	public LSGDataSegment(SegmentHeaderRecord segmentHeaderRecord, MappedByteBuffer buffer, int segmentStartIndex, ByteOrder fileByteOrder) {
+	public LSGDataSegment(SegmentHeaderRecord segmentHeaderRecord, MappedByteBuffer buffer, int segmentStartIndex, ByteOrder fileByteOrder, int majorVersion) {
 		super(segmentHeaderRecord);
 		long startTime = System.nanoTime();
 		this.fileByteOrder = fileByteOrder;
@@ -71,6 +71,7 @@ public class LSGDataSegment extends DataSegment{
 				long endTimeUntilDecompressed = System.nanoTime();
 				Logger.info("Time until decompressed: {}", (endTimeUntilDecompressed - startTime)/ 1_000_000);
 				BitByteBuffer decompressedLSGSegmentBuffer = new BitByteBuffer(ByteBuffer.wrap(decompressedLSGSegment).order(fileByteOrder));
+				decompressedLSGSegmentBuffer.setMajorVersion(majorVersion);
 				Map<Integer ,LogicalElementHeaderRecord> logicalElementHeaderRecordMap = new HashMap<>();
 				
 				int startIndex = 0;
