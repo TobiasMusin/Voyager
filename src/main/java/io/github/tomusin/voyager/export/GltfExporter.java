@@ -7,6 +7,7 @@ import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -17,6 +18,7 @@ import com.dslplatform.json.DslJson;
 import com.dslplatform.json.JsonWriter;
 import com.dslplatform.json.NumberConverter;
 
+import io.github.tomusin.lodDataRecords.DualVFMeshTopologyDecoder;
 import io.github.tomusin.voyager.datastructures.TreeNode;
 
 /**
@@ -55,15 +57,21 @@ public class GltfExporter {
         for (TreeNode node : geometryNodes) {
             float[][] coords = node.getVertexCoordinates();
             if (coords == null || coords.length < 3) continue;
-            int[] indices;
+            float[][] normals = node.getVertexNormals();
+            MeshData mesh = null;
             try {
-                indices = node.getTriangleIndices();
+                if (normals != null && normals.length >= 3 && normals[0].length > 0) {
+                    // The segment carries authored normals, so un-weld the mesh on its
+                    // (vertex, normal) corner pairs and carry the authored normals through.
+                    mesh = buildExplodedMeshData(node, coords, normals);
+                }
+                if (mesh == null) mesh = buildWeldedMeshData(node, coords);
             } catch (IllegalArgumentException exception) {
                 System.err.printf("Skipping geometry node %d: %s%n", node.objectID, exception.getMessage());
                 continue;
             }
-            if (indices == null || indices.length == 0 || indices.length % 3 != 0) continue;
-            meshes.add(buildMeshData(node, coords, indices));
+            if (mesh == null) continue;
+            meshes.add(mesh);
         }
 
         DslJson<Object> dslJson = new DslJson<>();
@@ -217,7 +225,88 @@ public class GltfExporter {
         float[] max = new float[3];
     }
 
-    private static MeshData buildMeshData(TreeNode node, float[][] coords, int[] indices) {
+    /**
+     * Builds a mesh from a topological LOD that carries authored normals. The two
+     * index streams are unified on (vertex, normal) pairs, so a vertex shared by
+     * faces with different normals is emitted once per normal. That un-welding is
+     * what keeps a hard crease sharp: glTF has no smooth/flat flag, so a welded
+     * vertex can only average the normals of every incident face.
+     * Mirrors FerroJT's {@code read_topologically_compressed_data} + {@code UnifiedMesh}.
+     */
+    @SuppressWarnings("unchecked")
+    private static MeshData buildExplodedMeshData(TreeNode node, float[][] coords, float[][] normals) {        DualVFMeshTopologyDecoder.CornerIndices corners = node.getCornerIndices();
+        if (corners == null) return null;
+        int cornerCount = corners.vertexIndices().length;
+        if (cornerCount == 0 || cornerCount % 3 != 0) return null;
+
+        int uniqueVertices = coords[0].length;
+        int uniqueNormals = normals[0].length;
+
+        // First-seen (vertex, normal) pair ordering, exactly as UnifiedMesh::new builds it.
+        int[] pairOfCorner = new int[cornerCount];
+        int[] pairSource = new int[cornerCount];
+        int pairCount = 0;
+        Map<Integer, Integer>[] pairs = new HashMap[uniqueVertices];
+        for (int corner = 0; corner < cornerCount; corner++) {
+            int vertex = corners.vertexIndices()[corner];
+            if (vertex < 0 || vertex >= uniqueVertices) continue;
+            Map<Integer, Integer> byNormal = pairs[vertex];
+            if (byNormal == null) {
+                byNormal = new HashMap<>();
+                pairs[vertex] = byNormal;
+            }
+            Integer known = byNormal.get(corners.normalIndices()[corner]);
+            if (known != null) {
+                pairOfCorner[corner] = known;
+                continue;
+            }
+            byNormal.put(corners.normalIndices()[corner], pairCount);
+            pairSource[pairCount] = corner;
+            pairOfCorner[corner] = pairCount;
+            pairCount++;
+        }
+
+        MeshData m = new MeshData();
+        m.name = node.nodeName != null ? node.nodeName : "mesh_" + node.objectID;
+        m.vertexCount = pairCount;
+        m.positions = new float[pairCount * 3];
+        m.normals = new float[pairCount * 3];
+        m.indices = pairOfCorner;
+
+        m.min[0] = Float.MAX_VALUE; m.min[1] = Float.MAX_VALUE; m.min[2] = Float.MAX_VALUE;
+        m.max[0] = -Float.MAX_VALUE; m.max[1] = -Float.MAX_VALUE; m.max[2] = -Float.MAX_VALUE;
+
+        int pastEnd = 0;
+        for (int out = 0; out < pairCount; out++) {
+            int corner = pairSource[out];
+            int vertexIndex = corners.vertexIndices()[corner];
+            int normalIndex = corners.normalIndices()[corner];
+            if (!copyComponent(coords, vertexIndex, m.positions, out)) pastEnd++;
+            if (!copyComponent(normals, normalIndex, m.normals, out)) pastEnd++;
+
+            for (int c = 0; c < 3; c++) {
+                float x = m.positions[out * 3 + c];
+                if (x < m.min[c]) m.min[c] = x;
+                if (x > m.max[c]) m.max[c] = x;
+            }
+        }
+        if (pastEnd != 0) {
+            System.err.printf("Node %d names %d components outside its decoded arrays (%d vertices, %d normals); they read as zero.%n",
+                    node.objectID, pastEnd, uniqueVertices, uniqueNormals);
+        }
+        return m;
+    }
+
+    /**
+     * Builds a mesh from a topological LOD with no authored normal array: keep the
+     * welded vertex list and bake smooth normals from the triangles, the same
+     * cross-product recipe FerroJT's {@code computed_normals} uses for a primitive
+     * that has no NORMAL attribute.
+     */
+    private static MeshData buildWeldedMeshData(TreeNode node, float[][] coords) {
+        int[] indices = node.getTriangleIndices();
+        if (indices == null || indices.length == 0 || indices.length % 3 != 0) return null;
+
         int n = coords[0].length;
         MeshData m = new MeshData();
         m.name = node.nodeName != null ? node.nodeName : "mesh_" + node.objectID;
@@ -241,14 +330,26 @@ public class GltfExporter {
             if (z < m.min[2]) m.min[2] = z; if (z > m.max[2]) m.max[2] = z;
         }
 
-        // Bake smooth per-vertex normals: accumulate each triangle's (area-weighted)
-        // face normal into its three corners, then normalise. A glTF carrying NORMAL
-        // tells a viewer to shade per-vertex (Gouraud) instead of flat, which is what
-        // makes a tessellated tube read as smooth - matching what JT2Go and FerroJT
-        // show. Area weighting (the raw cross product, not a unit normal) makes large
-        // faces contribute proportionally more, the standard smooth-normal recipe.
         accumulateSmoothNormals(m.positions, indices, m.normals);
         return m;
+    }
+
+    /**
+     * Copies one vertex out of a {@code float[component][index]} array into slot
+     * {@code out} of {@code dest}. A negative or out-of-range index reads as zero,
+     * matching FerroJT's {@code copy_component}, and returns whether the index was real.
+     */
+    private static boolean copyComponent(float[][] source, int index, float[] dest, int out) {
+        int count = source.length >= 3 ? 3 : source.length;
+        if (index < 0 || index >= source[0].length) {
+            for (int c = 0; c < count; c++) dest[out * 3 + c] = 0f;
+            return false;
+        }
+        for (int c = 0; c < count; c++) {
+            float value = source[c][index];
+            dest[out * 3 + c] = Float.isFinite(value) ? value : 0f;
+        }
+        return true;
     }
 
     /**

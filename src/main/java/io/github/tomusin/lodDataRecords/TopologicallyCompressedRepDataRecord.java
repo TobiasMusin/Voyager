@@ -12,7 +12,8 @@ import io.github.tomusin.voyager.utils.ReadFromBufferUtils;
 
 // Page 97, Figure 92
 public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 vertexValences, VecI32 vertexGroups,
-		VecI32 vertexFlags, VecI32[] faceAttributeMasks, VecI32 faceAttributeMask8, VecU32 highDegreeFaceAttributeMasks,
+		VecI32 vertexFlags, VecI32[] faceAttributeMasks, VecI32 faceAttributeMask8, VecI32 masksExtra,
+		VecU32 highDegreeFaceAttributeMasks,
 		VecI32 splitFaceSyms, VecI32 splitFacePositions, long compositeHash,
 		TopologicallyCompressedVertexRecordsRecord topologicallyCompressedVertexRecords)
 		implements BufferDeserializable {
@@ -958,7 +959,7 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 			Logger.error("This is likely due to incorrect offset calculation for highDegreeFaceAttributeMasks at offset {}", faceAttributeMask8.jtEndIndex());
 		}
 		
-		return new TopologicallyCompressedRepDataRecord(faceDegrees, vertexValences, vertexGroups, vertexFlags, faceAttributeMasks, faceAttributeMask8, highDegreeFaceAttributeMasks, splitFaceSyms, splitFacePositions, compositeHash, topologicallyCompressedVertexRecords);
+		return new TopologicallyCompressedRepDataRecord(faceDegrees, vertexValences, vertexGroups, vertexFlags, faceAttributeMasks, faceAttributeMask8, masksExtra, highDegreeFaceAttributeMasks, splitFaceSyms, splitFacePositions, compositeHash, topologicallyCompressedVertexRecords);
 	}
 
 	@Override

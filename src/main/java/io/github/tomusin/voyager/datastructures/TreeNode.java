@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.Set;
 
 import io.github.tomusin.lodDataRecords.CompressedVertexCoordinateArrayRecord;
+import io.github.tomusin.lodDataRecords.CompressedVertexNormalArrayRecord;
 import io.github.tomusin.lodDataRecords.DualVFMeshTopologyDecoder;
 import io.github.tomusin.lodDataRecords.TopologicallyCompressedRepDataRecord;
 import io.github.tomusin.lodDataRecords.VertexShapeLODDataRecord;
@@ -101,6 +102,30 @@ public class TreeNode {
         if (coordinates == null || coordinates.length < 3) return null;
         TopologicallyCompressedRepDataRecord representation = getTopologicalRepresentation();
         return representation == null ? null : DualVFMeshTopologyDecoder.decodeTriangleIndices(representation, coordinates[0].length);
+    }
+
+    /**
+     * Returns the authored per-vertex normals dequantized from the normal array record.
+     * Result is float[3][numVertices] in unit length (X,Y,Z). Returns null when the
+     * segment carries no normal array, which is the common case for JT files that
+     * store only the base LOD.
+     */
+    public float[][] getVertexNormals() {
+        TopologicallyCompressedRepDataRecord rep = getTopologicalRepresentation();
+        if (rep == null || rep.topologicallyCompressedVertexRecords() == null) return null;
+        CompressedVertexNormalArrayRecord normalArray = rep.topologicallyCompressedVertexRecords()
+                .compressedVertexNormalArray();
+        return normalArray != null ? normalArray.dequantize() : null;
+    }
+
+    /**
+     * Returns the dual-mesh corner list: one entry per (vertex, incident face) slot, in
+     * the order the topological decoder resolved them. {@code normalIndices} carries the
+     * authored normal index for each corner, or -1 when the file left that slot unset.
+     */
+    public DualVFMeshTopologyDecoder.CornerIndices getCornerIndices() {
+        TopologicallyCompressedRepDataRecord representation = getTopologicalRepresentation();
+        return representation == null ? null : DualVFMeshTopologyDecoder.decodeCornerIndices(representation);
     }
 
     private TopologicallyCompressedRepDataRecord getTopologicalRepresentation() {
