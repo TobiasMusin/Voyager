@@ -20,7 +20,6 @@ public record CompressedVertexCoordinateArrayRecord(
 	public static CompressedVertexCoordinateArrayRecord fromByteBuffer(BitByteBuffer buffer, int startIndex) {
 		int uniqueVertexCount = buffer.getInt(startIndex);
 		int numberComponents = ReadFromBufferUtils.readUnsignedByte(buffer, startIndex + 4);
-		Logger.debug("CompressedVertexCoordinateArray: uniqueVertexCount={}, numberComponents={}, startIndex={}", uniqueVertexCount, numberComponents, startIndex);
 		PointQuantizerDataRecord pointQuantizerData = PointQuantizerDataRecord.fromByteBuffer(buffer, startIndex + 5);
 		
 		int quantBits = pointQuantizerData.xUniformQuantizerData().numberOfBits() 

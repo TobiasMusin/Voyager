@@ -220,9 +220,13 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 						startIndex, chopBits, valueSpanBits);
 				return new VecI32(0, new int[0], startIndex + 11);
 			}
-			VecI32 msbData = readInt32CDP(buffer, startIndex + 11, recursionDepth + 1, false);
+			// FerroJT: the chopped MSB and LSB sub-packages are decoded with
+			// Unpack::Null (no residual accumulation of their own); the caller's
+			// predictor (Lag1 for coordinate arrays) is applied to the MERGED
+			// result afterwards. So both sub-packages are read as OOB calls.
+			VecI32 msbData = readInt32CDP(buffer, startIndex + 11, recursionDepth + 1, true);
 			int lsbStartByte = msbData.jtEndIndex();
-			VecI32 lsbData = readInt32CDP(buffer, lsbStartByte, recursionDepth + 1, false);
+			VecI32 lsbData = readInt32CDP(buffer, lsbStartByte, recursionDepth + 1, true);
 			int chopperEndByte = lsbData.jtEndIndex();
 			
 			if (msbData.count() != valueCount || lsbData.count() != valueCount) {
@@ -235,6 +239,11 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 			for (int index = 0; index < valueCount; index++) {
 				mergedData[index] = valueBias + (msbData.valueArray()[index] << shift)
 						+ lsbData.valueArray()[index];
+			}
+			// Apply the caller's predictor to the merged stream (FerroJT:
+			// unpack.apply on the chopper result, not on the sub-packages).
+			if (!isOobCall) {
+				unpackResiduals(mergedData, predictorType);
 			}
 			
 			return new VecI32(valueCount, mergedData, chopperEndByte);
@@ -474,72 +483,91 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 			return;
 		}
 		
+		// Ported from the I3S reference arithmetic decoder (as implemented by
+		// FerroJT codecs.rs::arithmetic). This is a *carryless* coder with
+		// variable multi-bit renormalisation shifts — NOT the textbook
+		// one-bit E1/E2/E3 loop. All range/target arithmetic is done on
+		// 32-bit unsigned (wrapping) values, matching the reference's
+		// u32 promotions; low/high/code are kept as 16-bit values.
 		final int MASK = 0xFFFF;
-		
+
 		int startByte = startBit / 8;
 		CodeTextBitReader ctReader = lengthBits > 0
 				? new CodeTextBitReader(buffer, startByte, lengthBits)
 				: null;
-		int bitsRead = 0;
-		
-		int code = 0;
-		for (int i = 0; i < 16; i++) {
-			int bit = (bitsRead < lengthBits) ? ctReader.readBit() : 0;
-			bitsRead++;
-			code = ((code << 1) | bit) & MASK;
-		}
+
+		int code = (ctReader != null ? ctReader.readBits(16) : 0) & MASK;
 		int low = 0;
 		int high = MASK;
-		
+
 		int oobIndex = 0;
-		
+
 		for (int v = 0; v < valueCount; v++) {
-			long range = (long)(high - low) + 1;
-			int cum = (int)(((long)(code - low + 1) * totalFreq - 1) / range);
-			
-			if (code < low || code > high) {
-				Logger.error("Arithmetic INVARIANT VIOLATED at v={}: code=0x{} low=0x{} high=0x{}", 
-					v, Integer.toHexString(code), Integer.toHexString(low), Integer.toHexString(high));
+			// range = (high - low + 1) as u32 (positive here since high>=low).
+			int range = (high - low + 1) & 0xFFFFFFFF;
+
+			// target = ((code - low + 1) as u32).wrapping_mul(total).wrapping_sub(1) / range
+			int targetNumerator = ((code - low + 1) * totalFreq - 1);
+			int target = Integer.divideUnsigned(targetNumerator, range);
+
+			// Symbol lookup: cumulative occurrences, unsigned comparison.
+			int position = 0;
+			int symbolHigh = cumFreq[1];
+			while (Integer.compareUnsigned(symbolHigh, target) <= 0) {
+				position++;
+				if (position >= numSymbols) {
+					position = numSymbols - 1;
+					break;
+				}
+				symbolHigh = (symbolHigh + cumFreq[position + 1] - cumFreq[position]);
 			}
-			
-			int sym = 0;
-			for (sym = 0; sym < numSymbols; sym++) {
-				if (cumFreq[sym + 1] > cum) break;
-			}
-			if (sym >= numSymbols) sym = numSymbols - 1;
-			
-			if (isEscape[sym]) {
+			int symbolLow = symbolHigh - (cumFreq[position + 1] - cumFreq[position]);
+
+			if (isEscape[position]) {
 				if (oobValues != null && oobIndex < oobValues.length) {
 					outValues[v] = oobValues[oobIndex++];
 				} else {
 					outValues[v] = 0;
 				}
 			} else {
-				outValues[v] = symbolValues[sym];
+				outValues[v] = symbolValues[position];
 			}
-			
-			int newHigh = (low + (int)((range * cumFreq[sym + 1]) / totalFreq) - 1) & MASK;
-			int newLow  = (low + (int)((range * cumFreq[sym]) / totalFreq)) & MASK;
-			
-			low = newLow;
-			high = newHigh;
-			
-			for (;;) {
-				if (((high ^ low) & 0x8000) == 0) {
-					// MSBs match — E1 or E2
-				} else if ((low & 0x4000) != 0 && (high & 0x4000) == 0) {
-					// E3 underflow
-					code ^= 0x4000;
-					low &= 0x3FFF;
-					high |= 0x4000;
-				} else {
-					break;
+
+			// high = (low + (range*symbolHigh)/total - 1) as u16
+			// low  = (low + (range*symbolLow)/total) as u16
+			int highAdd = Integer.divideUnsigned(range * symbolHigh, totalFreq);
+			int lowAdd = Integer.divideUnsigned(range * symbolLow, totalFreq);
+			high = (low + highAdd - 1) & MASK;
+			low = (low + lowAdd) & MASK;
+
+			// Renormalise: shift out the leading bits the bounds agree on.
+			int mask = high ^ low;
+			if ((mask & 0x8000) == 0) {
+				int shift = 1;
+				int probe = ~mask;
+				while ((probe & 0x4000) != 0) {
+					probe <<= 1;
+					shift++;
 				}
-				low = (low << 1) & MASK;
-				high = ((high << 1) | 1) & MASK;
-				int bit = (bitsRead < lengthBits) ? ctReader.readBit() : 0;
-				bitsRead++;
-				code = ((code << 1) | bit) & MASK;
+				low = (low << shift) & MASK;
+				high = (((high ^ MASK) << shift) & MASK) ^ MASK;
+				code = ((code << shift) | (ctReader != null ? ctReader.readBits(shift) : 0)) & MASK;
+			}
+
+			// Shift out the second leading bit when the bounds straddle it.
+			if ((high & 0x4000) == 0 && (low & 0x4000) != 0) {
+				int shift = 1;
+				int probe = 0x2000;
+				while ((high & probe) == 0 && (low & probe) != 0) {
+					probe >>= 1;
+					shift++;
+				}
+				low = (low << shift) & MASK;
+				high = (((high ^ MASK) << shift) & MASK) ^ MASK;
+				code = ((code << shift) | (ctReader != null ? ctReader.readBits(shift) : 0)) & MASK;
+				low &= 0x7FFF;
+				high |= 0x8000;
+				code ^= 0x8000;
 			}
 		}
 	}
