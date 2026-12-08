@@ -278,6 +278,11 @@ public final class DualVFMeshTopologyDecoder {
 
     private static final class Face {
         private final int[] vertices;
-        private Face(int degree) { if (degree < 3) throw new IllegalArgumentException("Invalid decoded face degree: " + degree); this.vertices = new int[degree]; Arrays.fill(vertices, -1); }
+        // The DUAL graph may legitimately contain degree-1 and degree-2 faces
+        // (degenerate in the primal but valid in the Annex D encoding). FerroJT
+        // accepts any degree from 1 up to MAX_RING; only the PRIMAL triangulation
+        // step requires >= 3 corners. Rejecting degree < 3 here dropped whole
+        // shapes whose dual walk legitimately passes through a 2-gon.
+        private Face(int degree) { if (degree < 1) throw new IllegalArgumentException("Invalid decoded face degree: " + degree); this.vertices = new int[degree]; Arrays.fill(vertices, -1); }
     }
 }
