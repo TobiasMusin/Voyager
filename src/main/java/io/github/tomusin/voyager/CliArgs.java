@@ -7,9 +7,15 @@ import java.nio.file.Path;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
-public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verbose, String outputFile, Set<String> filePaths, String lod) {
+public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verbose, String outputFile, Set<String> filePaths, String lod, String normals) {
 
 	public enum Mode { PARSE, RENDER, EXPORT }
+
+	/** Convenience constructor for callers that don't care about normal handling. */
+	public CliArgs(Mode mode, String logLevel, boolean parallel, boolean verbose, String outputFile,
+			Set<String> filePaths, String lod) {
+		this(mode, logLevel, parallel, verbose, outputFile, filePaths, lod, "normalized");
+	}
 	
 	static CliArgs parse(String[] args) {
 		
@@ -29,6 +35,10 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 		// as-shown export. "all" keeps every tier; a comma-separated list of levels
 		// (e.g. "0,1") keeps those tiers.
 		String lod = "finest";
+		// How to treat the magnitude of authored vertex normals on export. "normalized"
+		// (default) rescales them to unit length, which the glTF 2.0 spec requires;
+		// "raw" writes them exactly as the JT file stores them.
+		String normals = "normalized";
 
 		for (int i = 0; i < args.length; i++) {
 			String flag = args[i].toLowerCase();
@@ -42,6 +52,10 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 				case "--lod" -> {
 					if (i + 1 < args.length) lod = args[++i].toLowerCase();
 					else { System.err.println("--lod requires a value (finest, all, or levels like 0,1)"); System.exit(1); }
+				}
+				case "--normals" -> {
+					if (i + 1 < args.length) normals = args[++i].toLowerCase();
+					else { System.err.println("--normals requires a value (normalized or raw)"); System.exit(1); }
 				}
 				case "--log-level" -> {
 					if (i + 1 < args.length) { logLevel = args[++i].toUpperCase(); verbose = !"WARN".equals(logLevel) && !"ERROR".equals(logLevel); }
@@ -84,7 +98,13 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 			System.exit(1);
 		}
 
-		return new CliArgs(mode, logLevel, parallel, verbose, outputFile, filePaths, lod);
+		if (!normals.equals("normalized") && !normals.equals("unit")
+				&& !normals.equals("raw") && !normals.equals("as-stored") && !normals.equals("verbatim")) {
+			System.err.println("Invalid --normals value: " + normals + " (use normalized or raw)");
+			System.exit(1);
+		}
+
+		return new CliArgs(mode, logLevel, parallel, verbose, outputFile, filePaths, lod, normals);
 	}
 	
 	private static void printUsage() {
@@ -104,6 +124,9 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 			  --lod SPEC            Level of detail for --export: "finest" (default, only the
 			                        finest non-empty tier of each range LOD), "all" (every tier),
 			                        or comma-separated levels (e.g. "0,1")
+			  --normals MODE        Vertex normal magnitude for --export: "normalized" (default,
+			                        rescale authored normals to unit length as glTF 2.0 requires)
+			                        or "raw" (write them exactly as the JT file stores them)
 			  --parallel            Read multiple files in parallel
 			""");
 	}

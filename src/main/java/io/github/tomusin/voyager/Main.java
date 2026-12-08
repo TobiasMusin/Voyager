@@ -135,7 +135,7 @@ public class Main {
 				boolean outIsDir = outDir != null && Files.isDirectory(outDir);
 				if (outDir != null && !outIsDir && results.size() == 1) {
 					try {
-						GltfExporter.export(allRoots, outDir, cli.lod());
+						GltfExporter.export(allRoots, outDir, cli.lod(), GltfExporter.NormalMode.parse(cli.normals()));
 					} catch (IOException e) {
 						Logger.error(e, "Failed to export glTF: {}", e.getMessage());
 						return 1;
@@ -149,7 +149,7 @@ public class Main {
 						Path parent = outDir != null ? outDir : inputPath.getParent();
 						Path gltfPath = parent.resolve(baseName + ".gltf");
 						try {
-							GltfExporter.export(roots, gltfPath, cli.lod());
+							GltfExporter.export(roots, gltfPath, cli.lod(), GltfExporter.NormalMode.parse(cli.normals()));
 						} catch (IOException e) {
 							Logger.error(e, "Failed to export {}", gltfPath);
 							return 1;

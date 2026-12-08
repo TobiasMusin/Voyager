@@ -29,12 +29,50 @@ import io.github.tomusin.voyager.datastructures.TreeNode;
 public class GltfExporter {
 
     /**
+     * What to do with the magnitude of authored vertex normals when writing glTF.
+     */
+    public enum NormalMode {
+        /**
+         * Rescale every normal to unit length. The glTF 2.0 specification requires
+         * the NORMAL attribute to be normalized, and JT stores some files' authored
+         * normals already multiplied by a unit-conversion factor, so their length
+         * carries no shading information. This is the default.
+         */
+        NORMALIZED,
+        /**
+         * Write the normal vectors exactly as the JT file stores them, including
+         * their original magnitude. Useful for byte-for-byte comparison against
+         * another reader that does not normalize.
+         */
+        RAW;
+
+        public static NormalMode parse(String spec) {
+            switch (spec.toLowerCase()) {
+                case "normalized", "unit": return NORMALIZED;
+                case "raw", "as-stored", "verbatim": return RAW;
+                default: throw new IllegalArgumentException(
+                        "Invalid normal mode: " + spec + " (use normalized or raw)");
+            }
+        }
+    }
+
+    /**
      * Export all nodes with geometry from the given root nodes to a .gltf file,
      * keeping only the finest non-empty tier of each range LOD (the default,
-     * matching what a viewer shows and FerroJT's as-shown export).
+     * matching what a viewer shows and FerroJT's as-shown export), with normals
+     * rescaled to unit length.
      */
     public static void export(List<TreeNode> rootNodes, Path outputPath) throws IOException {
         export(rootNodes, outputPath, "finest");
+    }
+
+    /**
+     * Export with unit-length normals (the default).
+     *
+     * @see #export(List, Path, String, NormalMode)
+     */
+    public static void export(List<TreeNode> rootNodes, Path outputPath, String lod) throws IOException {
+        export(rootNodes, outputPath, lod, NormalMode.NORMALIZED);
     }
 
     /**
@@ -45,9 +83,12 @@ public class GltfExporter {
      *            every tier; a comma-separated list of levels (e.g. {@code "0,1"})
      *            keeps those tiers. Mirrors FerroJT's {@code to_model} (finest) vs
      *            {@code to_model_with_all_lods} (all).
+     * @param normals how to treat the magnitude of authored vertex normals; see
+     *                {@link NormalMode}.
      */
-    public static void export(List<TreeNode> rootNodes, Path outputPath, String lod) throws IOException {
+    public static void export(List<TreeNode> rootNodes, Path outputPath, String lod, NormalMode normals) throws IOException {
         LodFilter filter = LodFilter.parse(lod);
+        NormalMode normalMode = normals != null ? normals : NormalMode.NORMALIZED;
         List<TreeNode> geometryNodes = new ArrayList<>();
         for (TreeNode root : rootNodes) {
             collectGeometryNodes(root, LodWalk.root(), filter, geometryNodes, new int[1]);
@@ -57,13 +98,14 @@ public class GltfExporter {
         for (TreeNode node : geometryNodes) {
             float[][] coords = node.getVertexCoordinates();
             if (coords == null || coords.length < 3) continue;
-            float[][] normals = node.getVertexNormals();
+            float[][] authoredNormals = node.getVertexNormals();
             MeshData mesh = null;
             try {
-                if (normals != null && normals.length >= 3 && normals[0].length > 0) {
+                if (authoredNormals != null && authoredNormals.length >= 3 && authoredNormals[0].length > 0) {
                     // The segment carries authored normals, so un-weld the mesh on its
                     // (vertex, normal) corner pairs and carry the authored normals through.
-                    mesh = buildExplodedMeshData(node, coords, normals);
+                    mesh = buildExplodedMeshData(node, coords, authoredNormals);
+                    if (normalMode == NormalMode.NORMALIZED) normalizeNormals(mesh.normals);
                 }
                 if (mesh == null) mesh = buildWeldedMeshData(node, coords);
             } catch (IllegalArgumentException exception) {
@@ -332,6 +374,26 @@ public class GltfExporter {
 
         accumulateSmoothNormals(m.positions, indices, m.normals);
         return m;
+    }
+
+    /**
+     * Rescale each normal in a packed {@code [x,y,z,x,y,z,...]} array to unit length
+     * in place. A vector shorter than {@code 1e-12} (or of non-finite length) becomes
+     * {@code [0,0,0]} rather than a blown-up direction, matching FerroJT's
+     * {@code normalize} in {@code flatten.rs}.
+     */
+    public static void normalizeNormals(float[] normals) {
+        for (int i = 0; i < normals.length; i += 3) {
+            float nx = normals[i], ny = normals[i + 1], nz = normals[i + 2];
+            float len = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+            if (len > 1e-12f && Float.isFinite(len)) {
+                normals[i]     = nx / len;
+                normals[i + 1] = ny / len;
+                normals[i + 2] = nz / len;
+            } else {
+                normals[i] = 0f; normals[i + 1] = 0f; normals[i + 2] = 0f;
+            }
+        }
     }
 
     /**
