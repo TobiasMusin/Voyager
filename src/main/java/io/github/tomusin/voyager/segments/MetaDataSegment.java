@@ -17,6 +17,7 @@ import io.github.tomusin.voyager.fileRecords.SegmentHeaderRecord;
 import io.github.tomusin.voyager.utils.BitByteBuffer;
 import io.github.tomusin.voyager.utils.ReadFromBufferUtils;
 import io.github.tomusin.voyager.utils.ReadNodesFromBufferUtils;
+import io.github.tomusin.voyager.utils.SegmentCompression;
 
 public class MetaDataSegment extends DataSegment {
 	ByteOrder fileByteOrder;
@@ -25,21 +26,16 @@ public class MetaDataSegment extends DataSegment {
 		super(segmentHeaderRecord);
 		this.fileByteOrder = fileByteOrder;
 		buffer.order(fileByteOrder);
-		// We have a LSG with Logical Element Header Compressed
-		Logger.info("LSGClassStartIndex: {}", segmentStartIndex + 16 + 4 + 4);
-		long compressionFlag = ReadFromBufferUtils.readUnsignedInt(buffer, segmentStartIndex + 16 + 4 + 4);
-		int compressedDataLength = buffer.getInt(segmentStartIndex + 16 + 4 + 4 + 4);
-		int compressionAlgorithm = ReadFromBufferUtils.readUnsignedByte(buffer, segmentStartIndex + 16 + 4 + 4 + 4 + 4);
-		Logger.info("CompressionFlag: {}, compressedDataLength: {}, compressionAlgorithm: {}", compressionFlag,	compressedDataLength, compressionAlgorithm);
+		// The compression envelope of a Meta Data segment tells us how its logical elements are stored.
+		byte[] decompressedLSGSegment = SegmentCompression.readSegmentPayload(
+				buffer, segmentStartIndex, segmentHeaderRecord.segmentLength(),
+				DataSegmentType.META_DATA.getTypeId());
 
-		if (compressionFlag == 3 && compressionAlgorithm == 3) {
+		if (decompressedLSGSegment != null) {
 			try {
-				Set<String> validGUIDS = ReadFromBufferUtils.formatGUIDs();
-				
-				byte[] decompressedLSGSegment = ReadFromBufferUtils.decompressLZMA2FromBuffer(buffer, segmentStartIndex + 16 + 4 + 4 + 4 + 4 + 1, compressedDataLength - 1, fileByteOrder);
-
 				BitByteBuffer decompressedLSGSegmentBuffer = new BitByteBuffer(ByteBuffer.wrap(decompressedLSGSegment).order(fileByteOrder));
 				Map<Integer ,LogicalElementHeaderRecord> logicalElementHeaderRecordMap = new HashMap<>();
+				Set<String> validGUIDS = ReadFromBufferUtils.formatGUIDs();
 				
 				int startIndex = 0;
 				Set<String> guidsUsed = new HashSet<>();
@@ -75,7 +71,7 @@ public class MetaDataSegment extends DataSegment {
 					}
 				}
 			} catch (Exception e) {
-				
+				Logger.error(e, "MetaDataSegment: Exception during parsing: {}", e.getMessage());
 			}
 		}
 	}

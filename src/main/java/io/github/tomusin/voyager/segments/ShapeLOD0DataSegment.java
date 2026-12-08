@@ -38,10 +38,14 @@ public class ShapeLOD0DataSegment extends DataSegment {
 
 			BitByteBuffer elementBuffer = new BitByteBuffer(buffer);
 			int elementBufferStartIndex = segmentStartIndex + 16 + 4 + 4;
+			// Shape segments have no compression envelope: their logical elements run to the declared segment end.
+			int segmentEndIndex = (int) Math.min(
+					(long) segmentStartIndex + segmentHeaderRecord.segmentLength(),
+					elementBuffer.capacity());
 
 			Map<Integer, LogicalElementHeaderRecord> logicalElementHeaderRecordMap = new HashMap<>();
 			int startIndex = elementBufferStartIndex;
-			while (startIndex < elementBuffer.capacity() - 25) {
+			while (startIndex < segmentEndIndex - 25) {
 				LogicalElementHeaderRecord logicalElementHeaderRecord =
 						ReadNodesFromBufferUtils.readLogicalElementHeader(elementBuffer, startIndex);
 				if (!"{FFFFFFFF-FFFF-FFFF-FF-FF-FF-FF-FF-FF-FF-FF}".equals(logicalElementHeaderRecord.objectTypeID())) {

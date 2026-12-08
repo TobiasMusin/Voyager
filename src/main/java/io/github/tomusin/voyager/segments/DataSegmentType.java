@@ -23,7 +23,10 @@ public enum DataSegmentType {
     LWPA(24, "LWPA", true),
     MULTI_XT_B_REP(30, "MultiXT B-Rep", true),
     INFO_SEGMENT(31, "InfoSegment", true),
-    STEP_B_REP(33, "STEP B-rep", true);
+    AEC_SHAPE(32, "AEC Shape", false),
+    STEP_B_REP(33, "STEP B-rep", true),
+    /** Any type ID a reader does not know, e.g. a damaged or vendor extended TOC row. */
+    UNKNOWN(0, "Unknown", false);
 
     private final int typeId;
     private final String contents;
@@ -47,12 +50,29 @@ public enum DataSegmentType {
         return compression;
     }
 
+    /**
+     * Returns the segment type for {@code typeId}, or {@link #UNKNOWN} when the
+     * file declares a type this reader does not know. Unknown types must not
+     * abort the whole table of contents: real writers emit type IDs that are
+     * not part of the published specification.
+     */
     public static DataSegmentType getByTypeId(int typeId) {
         for (DataSegmentType type : values()) {
             if (type.getTypeId() == typeId) {
                 return type;
             }
         }
-        throw new IllegalArgumentException("Invalid type ID: " + typeId);
+        return UNKNOWN;
+    }
+
+    /**
+     * True when a segment of {@code typeId} stores a compression envelope
+     * (compression flag, data length and algorithm) behind its header.
+     */
+    public static boolean hasCompressionEnvelope(int typeId) {
+        return switch (typeId) {
+            case 1, 2, 3, 4, 17, 18, 20, 24 -> true;
+            default -> false;
+        };
     }
 }

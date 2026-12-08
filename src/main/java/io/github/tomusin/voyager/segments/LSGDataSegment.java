@@ -1,6 +1,5 @@
 package io.github.tomusin.voyager.segments;
 
-import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.MappedByteBuffer;
@@ -37,6 +36,7 @@ import io.github.tomusin.voyager.fileRecords.SegmentHeaderRecord;
 import io.github.tomusin.voyager.utils.BitByteBuffer;
 import io.github.tomusin.voyager.utils.ReadFromBufferUtils;
 import io.github.tomusin.voyager.utils.ReadNodesFromBufferUtils;
+import io.github.tomusin.voyager.utils.SegmentCompression;
 
 public class LSGDataSegment extends DataSegment{
 	
@@ -57,19 +57,17 @@ public class LSGDataSegment extends DataSegment{
 		long startTime = System.nanoTime();
 		this.fileByteOrder = fileByteOrder;
 		buffer.order(fileByteOrder);
-		// We have a LSG with Logical Element Header Compressed
-		Logger.info("LSGClassStartIndex: {}", segmentStartIndex + 16 + 4 + 4);
-		long compressionFlag = ReadFromBufferUtils.readUnsignedInt(buffer, segmentStartIndex + 16 + 4 + 4);
-		int compressedDataLength = buffer.getInt(segmentStartIndex + 16 + 4 + 4 + 4);
-		int compressionAlgorithm = ReadFromBufferUtils.readUnsignedByte(buffer, segmentStartIndex + 16 + 4 + 4 + 4 + 4);
+		// The compression envelope of a LSG segment tells us how the logical elements are stored.
 		Logger.info("Length in segment header: {}", segmentHeaderRecord.segmentLength());
-		Logger.info("CompressionFlag: {}, compressedDataLength: {}, compressionAlgorithm: {}", compressionFlag,	compressedDataLength, compressionAlgorithm);
 
-		if (compressionFlag == 3 && compressionAlgorithm == 3) {
+		byte[] decompressedLSGSegment = SegmentCompression.readSegmentPayload(
+				buffer, segmentStartIndex, segmentHeaderRecord.segmentLength(),
+				DataSegmentType.LOGICAL_SCENE_GRAPH.getTypeId());
+
+		if (decompressedLSGSegment != null) {
 			try {
 				Set<String> validGUIDS = ReadFromBufferUtils.formatGUIDs();
-				
-				byte[] decompressedLSGSegment = ReadFromBufferUtils.decompressLZMA2FromBuffer(buffer, segmentStartIndex + 16 + 4 + 4 + 4 + 4 + 1, compressedDataLength - 1, fileByteOrder);
+
 				long endTimeUntilDecompressed = System.nanoTime();
 				Logger.info("Time until decompressed: {}", (endTimeUntilDecompressed - startTime)/ 1_000_000);
 				BitByteBuffer decompressedLSGSegmentBuffer = new BitByteBuffer(ByteBuffer.wrap(decompressedLSGSegment).order(fileByteOrder));
@@ -159,8 +157,8 @@ public class LSGDataSegment extends DataSegment{
 				    }
 				}
 				
-			} catch (IOException _) {
-				Logger.error("Could not decompress data segment");
+			} catch (Exception e) {
+				Logger.error(e, "Could not parse the logical scene graph segment: {}", e.getMessage());
 			}
 		}
 	}

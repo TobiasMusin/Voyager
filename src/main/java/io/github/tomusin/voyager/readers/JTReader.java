@@ -29,11 +29,17 @@ import io.github.tomusin.voyager.utils.ReadFromBufferUtils;
 public class JTReader {
 	
 	FileHeaderRecord fileHeaderRecord;
-	
-	// Seems most writers ignore the U64 Segment offset and write I32 instead
-	// Also 9.5 seems to have some problems for me, maybe documentation changed? -> investigate and fix later
-	private static Set<String> writersThatWriteI32SegmentOffset = Set.of("Version 10.5 JT  DM 10.3.1.2", "Version 10.3 JT  DM 9.4.0.0", "Version 9.5 JT  DM 8.0.7.0", "Version 10.5 JT  DM 10.6.0.3", "Version 10.6 JT  DM 10.5.0.0");
-	private String strippedVersionString;
+
+	/**
+	 * A TOC row is the 16 GUID bytes plus the segment offset, length and
+	 * attributes. JT 10.x widened the segment offset from 32 to 64 bits, which is
+	 * what makes a row 28 bytes below 10.x and 32 bytes from 10.x on. Reading a
+	 * 9.5 file with a 32-byte stride shifts every row and yields garbage GUIDs,
+	 * lengths and type IDs.
+	 */
+	private static final int TOC_ENTRY_SIZE_BEFORE_10 = 16 + 4 + 4 + 4;
+	private static final int TOC_ENTRY_SIZE_10_AND_UP = 16 + 8 + 4 + 4;
+
 	private ByteOrder fileByteOrder;
 
 	/** The LSG segment containing the scene graph tree */
@@ -69,9 +75,9 @@ public class JTReader {
 	        MappedByteBuffer buffer = fileChannel.map(FileChannel.MapMode.READ_ONLY, 0, fileChannel.size());
 	        setFileHeaderRecordFromFile(buffer);
 	        
-	        int[] tocStartIndices = generateTOCOffsets(fileHeaderRecord.tocOffset(), fileHeaderRecord.tocEntryCount());
+	        int[] tocStartIndices = generateTOCOffsets(fileHeaderRecord.tocOffset(), fileHeaderRecord.tocEntryCount(), fileHeaderRecord.version10OrUp());
 	        Map<String, TOCRecord> tocMap = new ConcurrentHashMap<>();
-	        Arrays.stream(tocStartIndices).parallel().forEach(tocStartIndex -> readTOCEntry(buffer, tocStartIndex, tocMap, writersThatWriteI32SegmentOffset.contains(strippedVersionString)));
+	        Arrays.stream(tocStartIndices).parallel().forEach(tocStartIndex -> readTOCEntry(buffer, tocStartIndex, tocMap, fileHeaderRecord.version10OrUp()));
 	        
 	        int[] segmentOffsets = tocMap.entrySet()
                     .stream()
@@ -179,24 +185,31 @@ public class JTReader {
 		};
 	}
 	
-	private void readTOCEntry(MappedByteBuffer buffer, int startIndex, Map<String, TOCRecord> tocMap, boolean i32InsteadOfU64) {
+	private void readTOCEntry(MappedByteBuffer buffer, int startIndex, Map<String, TOCRecord> tocMap, boolean version10OrUp) {
 		String segmentGUID = getGUID(buffer, startIndex);
 		long segmentOffset;
 		long segmentLength;
-		
-		if (i32InsteadOfU64) {
-			segmentOffset = buffer.getInt(startIndex + 16);
-			segmentLength = buffer.getInt(startIndex + 16 + 8);
-		} else {
+		int attributesOffset;
+
+		if (version10OrUp) {
 			segmentOffset = ReadFromBufferUtils.readUnsignedLong(buffer, startIndex + 16);
-			segmentLength = ReadFromBufferUtils.readUnsignedInt(buffer, startIndex + 16 + 8);			
+			segmentLength = ReadFromBufferUtils.readUnsignedInt(buffer, startIndex + 16 + 8);
+			attributesOffset = startIndex + 16 + 8 + 4;
+		} else {
+			// Below JT 10.x the segment offset is a signed 32 bit value.
+			segmentOffset = Integer.toUnsignedLong(buffer.getInt(startIndex + 16));
+			segmentLength = ReadFromBufferUtils.readUnsignedInt(buffer, startIndex + 16 + 4);
+			attributesOffset = startIndex + 16 + 4 + 4;
 		}
-		long segmentAttributes = ReadFromBufferUtils.readUnsignedInt(buffer, startIndex + 16 + 8 + 4);
-		tocMap.put(segmentGUID, new TOCRecord(segmentGUID, segmentOffset, segmentLength, segmentAttributes));
-		Logger.info("segmentOffset is: {}", segmentOffset);
-		Logger.info("Created TOCRecord: {}", tocMap.get(segmentGUID));
-		Logger.info("SegmentType: {} -> {}", tocMap.get(segmentGUID).getSegmentType(), DataSegmentType.getByTypeId((int) tocMap.get(segmentGUID).getSegmentType()).getContents());
-		Logger.info("Length in TOC Entry is: {}", tocMap.get(segmentGUID).segmentLength());
+		long segmentAttributes = ReadFromBufferUtils.readUnsignedInt(buffer, attributesOffset);
+		TOCRecord tocRecord = new TOCRecord(segmentGUID, segmentOffset, segmentLength, segmentAttributes);
+		tocMap.put(segmentGUID, tocRecord);
+		DataSegmentType segmentType = DataSegmentType.getByTypeId((int) tocRecord.getSegmentType());
+		if (segmentType == DataSegmentType.UNKNOWN) {
+			Logger.warn("TOC entry {} declares the unknown segment type {} at offset {}", segmentGUID,
+					tocRecord.getSegmentType(), segmentOffset);
+		}
+		Logger.info("Created TOCRecord: {} -> {}", tocRecord, segmentType.getContents());
 	}
 	
 	private void readSegmentHeaderEntry(MappedByteBuffer buffer, int startIndex, Map<String, SegmentHeaderRecord> segmentHeaderMap) {
@@ -205,14 +218,27 @@ public class JTReader {
 		int segmentLength = buffer.getInt(startIndex + 16 + 4);
 		segmentHeaderMap.put(segmentGUID, new SegmentHeaderRecord(segmentGUID, segmentType, segmentLength));
 
-		if (segmentType == 1) {
+		DataSegmentType type = DataSegmentType.getByTypeId(segmentType);
+		if (type == DataSegmentType.LOGICAL_SCENE_GRAPH) {
 			lsgSegment = new LSGDataSegment(segmentHeaderMap.get(segmentGUID), buffer.duplicate(), startIndex, fileByteOrder);
-		} else if (segmentType == 4) {
+		} else if (type == DataSegmentType.META_DATA) {
 			new MetaDataSegment(segmentHeaderMap.get(segmentGUID), buffer.duplicate(), startIndex, fileByteOrder);
-		} else if (segmentType == 7) {
+		} else if (isShapeSegment(type)) {
+			// Every shape segment (Shape, Shape LOD0..LOD9) holds one tessellation element.
 			ShapeLOD0DataSegment shapeSeg = new ShapeLOD0DataSegment(segmentHeaderMap.get(segmentGUID), buffer.duplicate(), startIndex, fileByteOrder);
 			shapeLOD0Segments.add(shapeSeg);
 		}
+	}
+
+	/**
+	 * True for the segment types whose payload is a shape element: Shape and Shape LOD0..LOD9.
+	 */
+	private static boolean isShapeSegment(DataSegmentType type) {
+		return switch (type) {
+			case SHAPE, SHAPE_LOD0, SHAPE_LOD1, SHAPE_LOD2, SHAPE_LOD3, SHAPE_LOD4,
+					SHAPE_LOD5, SHAPE_LOD6, SHAPE_LOD7, SHAPE_LOD8, SHAPE_LOD9 -> true;
+			default -> false;
+		};
 	}
 	
 	private void setFileHeaderRecordFromFile(MappedByteBuffer buffer) {
@@ -223,20 +249,16 @@ public class JTReader {
 		Logger.info("File Byte order is {}. Byte order matches Systems ByteOrder: {}", fileByteOrder, fileByteOrderIsSystemByteOrder);
 		buffer.order(fileByteOrder);
 
-		int emptyField = buffer.getInt(81);
+		int reservedField = buffer.getInt(81);
 
 		boolean version10OrUp = isVersion10OrUp(version);
-		strippedVersionString = version.strip();
 
-		int tocOffset = getTOCOffset(buffer, version10OrUp, writersThatWriteI32SegmentOffset.contains(version.strip()));
+		int tocOffset = getTOCOffset(buffer, version10OrUp);
 
-		// TODO: Research, do we really use the empty field as GUID if it is not 0? The format can not be the same as a I32 can not hold a valid GUID?
-		String guid;
-		if (emptyField == 0) {
-		    guid = getGUID(buffer, 93);
-		} else {
-		    guid = String.valueOf(emptyField);
-		}
+		// The LSG segment GUID directly follows the TOC offset, so it moves by four
+		// bytes once the offset is widened to 64 bits in JT 10.x.
+		int guidOffset = version10OrUp ? 93 : 89;
+		String guid = getGUID(buffer, guidOffset);
 
 		if (tocOffset < 0 || tocOffset > buffer.capacity() - Integer.BYTES) {
 		    throw new IllegalArgumentException("TOC offset is out of range of the file: " + tocOffset
@@ -244,7 +266,8 @@ public class JTReader {
 		}
 
 		int tocEntryCount = buffer.getInt(tocOffset);
-		long tocEndOffset = (long) tocOffset + Integer.BYTES + (long) tocEntryCount * 32;
+		int tocEntrySize = version10OrUp ? TOC_ENTRY_SIZE_10_AND_UP : TOC_ENTRY_SIZE_BEFORE_10;
+		long tocEndOffset = (long) tocOffset + Integer.BYTES + (long) Math.max(tocEntryCount, 0) * tocEntrySize;
 		if (tocEntryCount < 0 || tocEndOffset > buffer.capacity()) {
 			throw new IllegalArgumentException("TOC table is out of range: offset=" + tocOffset
 					+ " entries=" + tocEntryCount + " fileLength=" + buffer.capacity());
@@ -255,7 +278,7 @@ public class JTReader {
 		    version,
 		    fileByteOrder,
 		    fileByteOrderIsSystemByteOrder,
-		    emptyField,
+		    reservedField,
 		    version10OrUp,
 		    tocOffset,
 		    guid,
@@ -266,11 +289,11 @@ public class JTReader {
 		Logger.info("FileHeaderRecord is: {}", fileHeaderRecord);
 	}
 
-	private int getTOCOffset(MappedByteBuffer buffer, boolean version10OrUp, boolean nobodySeemsToImplementTheReference) {
-		int tocOffset = 0;
-		if (nobodySeemsToImplementTheReference || !version10OrUp) {
+	private int getTOCOffset(MappedByteBuffer buffer, boolean version10OrUp) {
+		int tocOffset;
+		if (!version10OrUp) {
 			// I32 is used in versions before 10
-			tocOffset = buffer.getInt(85);				
+			tocOffset = buffer.getInt(85);
 		} else {
 			long tocOffsetLong = ReadFromBufferUtils.readUnsignedLong(buffer, 85);
 			if (tocOffsetLong > Integer.MAX_VALUE) {
@@ -281,12 +304,12 @@ public class JTReader {
 		return tocOffset;
 	}
 	
-	public static int[] generateTOCOffsets(int tocOffset, int numEntries) {
+	public static int[] generateTOCOffsets(int tocOffset, int numEntries, boolean version10OrUp) {
         // Starting point
         int startPoint = tocOffset + 4;
 
-        // Size of each TOC entry
-        int tocEntrySize = 16 + 8 + 4 + 4;  // 32 bytes
+        // Size of each TOC entry: JT 10.x stores a 64 bit segment offset, older versions 32 bits
+        int tocEntrySize = version10OrUp ? TOC_ENTRY_SIZE_10_AND_UP : TOC_ENTRY_SIZE_BEFORE_10;
 
         // Create the array
         int[] tocOffsets = new int[numEntries];
@@ -296,6 +319,10 @@ public class JTReader {
 
         return tocOffsets;
     }
+
+	public static int[] generateTOCOffsets(int tocOffset, int numEntries) {
+		return generateTOCOffsets(tocOffset, numEntries, true);
+	}
 
 	private boolean isVersion10OrUp(String version) {
 		try {
