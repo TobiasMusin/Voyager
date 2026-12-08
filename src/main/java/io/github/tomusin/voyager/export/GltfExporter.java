@@ -7,7 +7,9 @@ import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 
 import com.dslplatform.json.DslJson;
 import com.dslplatform.json.JsonWriter;
@@ -31,11 +33,6 @@ public class GltfExporter {
             geometryNodes.addAll(root.findNodesWithGeometry());
         }
 
-        if (geometryNodes.isEmpty()) {
-            System.out.println("No geometry nodes found — nothing to export.");
-            return;
-        }
-
         List<MeshData> meshes = new ArrayList<>();
         for (TreeNode node : geometryNodes) {
             float[][] coords = node.getVertexCoordinates();
@@ -51,13 +48,22 @@ public class GltfExporter {
             meshes.add(buildMeshData(node, coords, indices));
         }
 
+        DslJson<Object> dslJson = new DslJson<>();
+        JsonWriter writer = dslJson.newWriter();
+
+        // No decodable triangles: still emit a valid glTF carrying the LSG scene
+        // graph (nodes/children/names, no meshes). Mirrors FerroJT, which exports
+        // an empty-but-valid glTF for PMI/metadata-only files rather than nothing.
         if (meshes.isEmpty()) {
-            System.out.println("No decodable triangle geometry found - nothing to export.");
+            System.out.println("No decodable triangle geometry found - exporting empty scene graph.");
+            writeEmptyGltf(writer, rootNodes);
+            try (FileOutputStream fos = new FileOutputStream(outputPath.toFile())) {
+                writer.toStream(fos);
+            }
+            System.out.printf("Exported empty scene graph to %s%n", outputPath);
             return;
         }
 
-        DslJson<Object> dslJson = new DslJson<>();
-        JsonWriter writer = dslJson.newWriter();
         writeGltf(writer, meshes);
 
         try (FileOutputStream fos = new FileOutputStream(outputPath.toFile())) {
@@ -231,6 +237,84 @@ public class GltfExporter {
         w.writeByte(JsonWriter.ARRAY_END);
 
         w.writeByte(JsonWriter.OBJECT_END);
+    }
+
+    /**
+     * Emit a valid glTF carrying only the LSG scene graph (nodes/children/names),
+     * with no meshes, accessors, bufferViews or buffers. Used for files that have
+     * structure but no decodable triangle geometry (e.g. PMI/metadata-only parts),
+     * mirroring FerroJT which exports an empty-but-valid glTF rather than nothing.
+     */
+    private static void writeEmptyGltf(JsonWriter w, List<TreeNode> rootNodes) {
+        List<TreeNode> flat = new ArrayList<>();
+        Map<TreeNode, Integer> index = new IdentityHashMap<>();
+        for (TreeNode root : rootNodes) {
+            collectPreOrder(root, flat, index);
+        }
+
+        w.writeByte(JsonWriter.OBJECT_START);
+
+        // asset
+        writeKey(w, "asset", false);
+        w.writeByte(JsonWriter.OBJECT_START);
+        writeKey(w, "version", false); w.writeString("2.0");
+        writeKey(w, "generator", true); w.writeString("Voyager JTReader");
+        w.writeByte(JsonWriter.OBJECT_END);
+
+        // scene
+        writeKey(w, "scene", true); NumberConverter.serialize(0, w);
+
+        // scenes — root scene references the top-level nodes
+        writeKey(w, "scenes", true);
+        w.writeByte(JsonWriter.ARRAY_START);
+        w.writeByte(JsonWriter.OBJECT_START);
+        writeKey(w, "name", false); w.writeString("Scene");
+        writeKey(w, "nodes", true);
+        w.writeByte(JsonWriter.ARRAY_START);
+        for (int i = 0; i < rootNodes.size(); i++) {
+            if (i > 0) w.writeByte(JsonWriter.COMMA);
+            NumberConverter.serialize(index.get(rootNodes.get(i)), w);
+        }
+        w.writeByte(JsonWriter.ARRAY_END);
+        w.writeByte(JsonWriter.OBJECT_END);
+        w.writeByte(JsonWriter.ARRAY_END);
+
+        // nodes — one glTF node per LSG node, with children indices
+        writeKey(w, "nodes", true);
+        w.writeByte(JsonWriter.ARRAY_START);
+        for (int i = 0; i < flat.size(); i++) {
+            if (i > 0) w.writeByte(JsonWriter.COMMA);
+            TreeNode node = flat.get(i);
+            w.writeByte(JsonWriter.OBJECT_START);
+            boolean wroteKey = false;
+            if (node.nodeName != null && !node.nodeName.isEmpty()) {
+                writeKey(w, "name", false); w.writeString(node.nodeName);
+                wroteKey = true;
+            }
+            if (!node.children.isEmpty()) {
+                writeKey(w, "children", wroteKey);
+                w.writeByte(JsonWriter.ARRAY_START);
+                for (int c = 0; c < node.children.size(); c++) {
+                    if (c > 0) w.writeByte(JsonWriter.COMMA);
+                    NumberConverter.serialize(index.get(node.children.get(c)), w);
+                }
+                w.writeByte(JsonWriter.ARRAY_END);
+            }
+            w.writeByte(JsonWriter.OBJECT_END);
+        }
+        w.writeByte(JsonWriter.ARRAY_END);
+
+        w.writeByte(JsonWriter.OBJECT_END);
+    }
+
+    /** Pre-order flatten of the LSG tree, recording each node's glTF node index. */
+    private static void collectPreOrder(TreeNode node, List<TreeNode> flat, Map<TreeNode, Integer> index) {
+        if (index.containsKey(node)) return;
+        index.put(node, flat.size());
+        flat.add(node);
+        for (TreeNode child : node.children) {
+            collectPreOrder(child, flat, index);
+        }
     }
 
     /** Write a JSON key with optional leading comma. */
