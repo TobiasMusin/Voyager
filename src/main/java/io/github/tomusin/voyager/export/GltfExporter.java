@@ -210,6 +210,7 @@ public class GltfExporter {
     private static class MeshData {
         String name;
         float[] positions;
+        float[] normals;
         int[] indices;
         int vertexCount;
         float[] min = new float[3];
@@ -222,6 +223,7 @@ public class GltfExporter {
         m.name = node.nodeName != null ? node.nodeName : "mesh_" + node.objectID;
         m.vertexCount = n;
         m.positions = new float[n * 3];
+        m.normals = new float[n * 3];
         m.indices = indices;
 
         m.min[0] = Float.MAX_VALUE; m.min[1] = Float.MAX_VALUE; m.min[2] = Float.MAX_VALUE;
@@ -238,7 +240,58 @@ public class GltfExporter {
             if (y < m.min[1]) m.min[1] = y; if (y > m.max[1]) m.max[1] = y;
             if (z < m.min[2]) m.min[2] = z; if (z > m.max[2]) m.max[2] = z;
         }
+
+        // Bake smooth per-vertex normals: accumulate each triangle's (area-weighted)
+        // face normal into its three corners, then normalise. A glTF carrying NORMAL
+        // tells a viewer to shade per-vertex (Gouraud) instead of flat, which is what
+        // makes a tessellated tube read as smooth - matching what JT2Go and FerroJT
+        // show. Area weighting (the raw cross product, not a unit normal) makes large
+        // faces contribute proportionally more, the standard smooth-normal recipe.
+        accumulateSmoothNormals(m.positions, indices, m.normals);
         return m;
+    }
+
+    /**
+     * Accumulate area-weighted face normals into per-vertex normals and normalise
+     * them in place. Mirrors FerroJT's {@code computed_normals} fallback in
+     * {@code flatten.rs} (cross product per face, summed per corner, then unit
+     * length), which it uses whenever a primitive has no authored normals.
+     */
+    private static void accumulateSmoothNormals(float[] positions, int[] indices, float[] normals) {
+        for (int t = 0; t + 2 < indices.length; t += 3) {
+            int i0 = indices[t], i1 = indices[t + 1], i2 = indices[t + 2];
+            if (i0 < 0 || i1 < 0 || i2 < 0
+                    || i0 * 3 + 2 >= positions.length
+                    || i1 * 3 + 2 >= positions.length
+                    || i2 * 3 + 2 >= positions.length) {
+                continue;
+            }
+            float ax = positions[i0 * 3],     ay = positions[i0 * 3 + 1], az = positions[i0 * 3 + 2];
+            float bx = positions[i1 * 3],     by = positions[i1 * 3 + 1], bz = positions[i1 * 3 + 2];
+            float cx = positions[i2 * 3],     cy = positions[i2 * 3 + 1], cz = positions[i2 * 3 + 2];
+            float e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+            float e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+            // Area-weighted face normal (cross product, not normalised).
+            float nx = e1y * e2z - e1z * e2y;
+            float ny = e1z * e2x - e1x * e2z;
+            float nz = e1x * e2y - e1y * e2x;
+            for (int vi : new int[] { i0, i1, i2 }) {
+                normals[vi * 3]     += nx;
+                normals[vi * 3 + 1] += ny;
+                normals[vi * 3 + 2] += nz;
+            }
+        }
+        for (int i = 0; i < normals.length; i += 3) {
+            float nx = normals[i], ny = normals[i + 1], nz = normals[i + 2];
+            float len = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+            if (len > 1e-12f && Float.isFinite(len)) {
+                normals[i]     = nx / len;
+                normals[i + 1] = ny / len;
+                normals[i + 2] = nz / len;
+            } else {
+                normals[i] = 0f; normals[i + 1] = 0f; normals[i + 2] = 0f;
+            }
+        }
     }
 
     private static void writeGltf(JsonWriter w, List<MeshData> meshes) {
@@ -288,9 +341,10 @@ public class GltfExporter {
             w.writeByte(JsonWriter.OBJECT_START);
             writeKey(w, "attributes", false);
             w.writeByte(JsonWriter.OBJECT_START);
-            writeKey(w, "POSITION", false); NumberConverter.serialize(i * 2, w);
+            writeKey(w, "POSITION", false); NumberConverter.serialize(i * 3, w);
+            writeKey(w, "NORMAL", true); NumberConverter.serialize(i * 3 + 1, w);
             w.writeByte(JsonWriter.OBJECT_END);
-            writeKey(w, "indices", true); NumberConverter.serialize(i * 2 + 1, w);
+            writeKey(w, "indices", true); NumberConverter.serialize(i * 3 + 2, w);
             writeKey(w, "mode", true); NumberConverter.serialize(4, w); // TRIANGLES
             w.writeByte(JsonWriter.OBJECT_END);
             w.writeByte(JsonWriter.ARRAY_END);
@@ -305,7 +359,7 @@ public class GltfExporter {
             MeshData m = meshes.get(i);
             if (i > 0) w.writeByte(JsonWriter.COMMA);
             w.writeByte(JsonWriter.OBJECT_START);
-            writeKey(w, "bufferView", false); NumberConverter.serialize(i * 2, w);
+            writeKey(w, "bufferView", false); NumberConverter.serialize(i * 3, w);
             writeKey(w, "componentType", true); NumberConverter.serialize(5126, w); // FLOAT
             writeKey(w, "count", true); NumberConverter.serialize(m.vertexCount, w);
             writeKey(w, "type", true); w.writeString("VEC3");
@@ -314,7 +368,14 @@ public class GltfExporter {
             w.writeByte(JsonWriter.OBJECT_END);
             w.writeByte(JsonWriter.COMMA);
             w.writeByte(JsonWriter.OBJECT_START);
-            writeKey(w, "bufferView", false); NumberConverter.serialize(i * 2 + 1, w);
+            writeKey(w, "bufferView", false); NumberConverter.serialize(i * 3 + 1, w);
+            writeKey(w, "componentType", true); NumberConverter.serialize(5126, w); // FLOAT
+            writeKey(w, "count", true); NumberConverter.serialize(m.vertexCount, w);
+            writeKey(w, "type", true); w.writeString("VEC3");
+            w.writeByte(JsonWriter.OBJECT_END);
+            w.writeByte(JsonWriter.COMMA);
+            w.writeByte(JsonWriter.OBJECT_START);
+            writeKey(w, "bufferView", false); NumberConverter.serialize(i * 3 + 2, w);
             writeKey(w, "componentType", true); NumberConverter.serialize(5125, w); // UNSIGNED_INT
             writeKey(w, "count", true); NumberConverter.serialize(m.indices.length, w);
             writeKey(w, "type", true); w.writeString("SCALAR");
@@ -341,6 +402,14 @@ public class GltfExporter {
             w.writeByte(JsonWriter.OBJECT_START);
             writeKey(w, "buffer", false); NumberConverter.serialize(0, w);
             writeKey(w, "byteOffset", true); NumberConverter.serialize(byteOffset, w);
+            writeKey(w, "byteLength", true); NumberConverter.serialize(byteLength, w);
+            writeKey(w, "target", true); NumberConverter.serialize(34962, w); // ARRAY_BUFFER (NORMAL)
+            w.writeByte(JsonWriter.OBJECT_END);
+            byteOffset += byteLength;
+            w.writeByte(JsonWriter.COMMA);
+            w.writeByte(JsonWriter.OBJECT_START);
+            writeKey(w, "buffer", false); NumberConverter.serialize(0, w);
+            writeKey(w, "byteOffset", true); NumberConverter.serialize(byteOffset, w);
             writeKey(w, "byteLength", true); NumberConverter.serialize(m.indices.length * 4, w);
             writeKey(w, "target", true); NumberConverter.serialize(34963, w); // ELEMENT_ARRAY_BUFFER
             w.writeByte(JsonWriter.OBJECT_END);
@@ -349,10 +418,14 @@ public class GltfExporter {
         w.writeByte(JsonWriter.ARRAY_END);
 
         // buffers — single buffer, base64-embedded
-        int totalBytes = meshes.stream().mapToInt(m -> m.vertexCount * 3 * 4 + m.indices.length * 4).sum();
+        int totalBytes = meshes.stream()
+                .mapToInt(m -> m.vertexCount * 3 * 4 * 2 + m.indices.length * 4).sum();
         ByteBuffer binBuf = ByteBuffer.allocate(totalBytes).order(ByteOrder.LITTLE_ENDIAN);
         for (MeshData m : meshes) {
             for (float v : m.positions) {
+                binBuf.putFloat(v);
+            }
+            for (float v : m.normals) {
                 binBuf.putFloat(v);
             }
             for (int index : m.indices) {
