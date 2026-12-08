@@ -251,7 +251,7 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 			// ========== STANDARD HEADER (Types 0, 1, 3) ==========
 			codeTextLengthBits = buffer.getInt(startIndex + 5);
 			
-			Logger.trace("CDP Header at byte {}: valueCount={}, codecType={}, codeTextLengthBits={}", 
+			Logger.trace("CDP HDR at byte {}: valueCount={}, codecType={}, codeTextLengthBits={}", 
 			           startIndex, valueCount, codecType, codeTextLengthBits);
 			
 			int codeTextWordBytes = ((codeTextLengthBits + 31) / 32) * 4;
@@ -302,12 +302,17 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 		case 0 -> decodeNullCodec(buffer, encodedDataStartBit, codeTextLengthBits, 
 		                            decodedValues, (int) valueCount);
 		case 1 -> decodeBitlengthCodec(buffer, encodedDataStartBit, codeTextLengthBits,
-		                                decodedValues, (int) valueCount);
+		                                decodedValues, (int) valueCount,
+		                                buffer.getMajorVersion() >= 10);
 		case 3 -> {
 			int probCtxStartBit = endByte * 8;
 			Int32ProbabilityContextRecord ctx = Int32ProbabilityContextRecord.fromBitBuffer(buffer, probCtxStartBit);
 			int probCtxEndByte = (ctx.jtEndBitIndex() + 7) / 8;
-			boolean hasEscape = ctx.entries().stream().anyMatch(Int32ProbabilityContextTableEntryRecord::isEscapeSymbol);
+			// FerroJT cdp.rs: has_escape = !is_v10 || contexts[0].has_escape().
+			// For JT < 10 (mark 2 tables) an out-of-band package is ALWAYS present.
+			boolean tableHasEscape = ctx.entries() != null
+					&& ctx.entries().stream().anyMatch(Int32ProbabilityContextTableEntryRecord::isEscapeSymbol);
+			boolean hasEscape = buffer.getMajorVersion() < 10 || tableHasEscape;
 			int[] oobValues = null;
 			if (hasEscape) {
 				VecI32 oobCdp = readInt32CDP(buffer, probCtxEndByte, recursionDepth + 1, true);
@@ -379,60 +384,130 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 	 * 
 	 * Values are encoded relative to a mean value to reduce bit requirements.
 	 */
+	/**
+	 * Decodes Bitlength CODEC (codec type 1) for a MARK 2 package.
+	 *
+	 * Mirrors FerroJT's {@code codecs::bitlength2}. The topologically-compressed
+	 * shape LOD reads every integer package with {@code load2}, so codec type 1
+	 * here is always the mark 2 bitlength codec (never the mark 1 variant). The
+	 * JT 10.x nibbler framing is selected by {@code isV10}.
+	 */
 	private static void decodeBitlengthCodec(BitByteBuffer buffer, int startBit, int lengthBits,
-	                                          int[] outValues, int valueCount) {
+	                                          int[] outValues, int valueCount, boolean isV10) {
 		if (valueCount <= 0 || valueCount > 1000000) {
 			Logger.error("Bitlength CODEC: Invalid valueCount {}", valueCount);
 			return;
 		}
-		
+
 		try {
 			int startByte = startBit / 8;
 			CodeTextBitReader reader = new CodeTextBitReader(buffer, startByte, lengthBits);
-			
-			int formatTag = reader.readBit();
-			
-			if (formatTag == 0) {
-				// ===== FIXED-WIDTH FORMAT =====
-				int minSymbol = reader.nibblerGetSigned();
-				int maxSymbol = reader.nibblerGetSigned();
-				int valSpanBits = bitsize(maxSymbol - minSymbol);
-				
-				for (int i = 0; i < valueCount; i++) {
-					int value = reader.readBits(valSpanBits);
-					outValues[i] = value + minSymbol;
-				}
+
+			if (isV10) {
+				decodeBitlength2V10(reader, outValues, valueCount);
+			} else if (reader.readBit() != 0) {
+				decodeBitlength2Variable(reader, outValues, valueCount);
 			} else {
-				// ===== VARIABLE-WIDTH FORMAT (Block-based) =====
-				int meanValue = reader.nibblerGetSigned();
-				
-				final int cBlkValBits = 4;
-				final int cBlkLenBits = 4;
-				final int maxFieldIncr = (1 << (cBlkValBits - 1)) - 1;
-				final int maxFieldDecr = -(1 << (cBlkValBits - 1));
-				
-				int cCurFieldWidth = 0;
-				int ii = 0;
-				
-				while (ii < valueCount) {
-					int cDeltaFieldWidth;
-					do {
-						cDeltaFieldWidth = reader.readSignedBits(cBlkValBits);
-						cCurFieldWidth += cDeltaFieldWidth;
-					} while (cDeltaFieldWidth == maxFieldDecr || cDeltaFieldWidth == maxFieldIncr);
-					
-					int cRunLen = reader.readBits(cBlkLenBits);
-					
-					for (int k = 0; k < cRunLen && ii + k < valueCount; k++) {
-						int value = reader.readSignedBits(cCurFieldWidth);
-						outValues[ii + k] = value + meanValue;
-					}
-					
-					ii += cRunLen;
-				}
+				decodeBitlength2Fixed(reader, outValues, valueCount);
 			}
 		} catch (Exception e) {
 			Logger.error("Bitlength CODEC decoding failed: {}", e.getMessage());
+		}
+	}
+
+	/** JT 10.x mark 2 bitlength (FerroJT bitlength2_v10). */
+	private static void decodeBitlength2V10(CodeTextBitReader reader, int[] out, int count) {
+		if (reader.readBit() == 0) {
+			int min = reader.nibblerGetSigned();
+			int max = reader.nibblerGetSigned();
+			int span = max - min;
+			int width = 0;
+			while (span != 0) {
+				width++;
+				span >>>= 1;
+			}
+			for (int i = 0; i < count; i++) {
+				int residual = width == 0 ? 0 : reader.readBits(width);
+				out[i] = residual + min;
+			}
+			return;
+		}
+
+		int mean = reader.nibblerGetSigned();
+		int fieldWidth = 0;
+		int produced = 0;
+		while (produced < count) {
+			int change;
+			do {
+				change = reader.readSignedBits(4);
+				fieldWidth += change;
+			} while (change == -8 || change == 7);
+			int runLen = reader.readBits(4);
+			int runEnd = Math.min(produced + runLen, count);
+			if (fieldWidth < 0) {
+				throw new IllegalArgumentException("bitlength2 (v10): field width went negative (" + fieldWidth + ")");
+			}
+			while (produced < runEnd) {
+				int residual = fieldWidth == 0 ? 0 : reader.readSignedBits(fieldWidth);
+				out[produced++] = residual + mean;
+			}
+		}
+	}
+
+	/** Pre-JT 10.x mark 2 bitlength, fixed-width format (FerroJT bitlength2_fixed). */
+	private static void decodeBitlength2Fixed(CodeTextBitReader reader, int[] out, int count) {
+		int minBits = reader.readBits(6);
+		int maxBits = reader.readBits(6);
+		if (minBits > 32 || maxBits > 32) {
+			throw new IllegalArgumentException("bitlength2: symbol widths " + minBits + "/" + maxBits + " exceed 32 bits");
+		}
+		int min = reader.readSignedBits(minBits);
+		int max = reader.readSignedBits(maxBits);
+		int range = max - min;
+		if (range <= 0) {
+			Arrays.fill(out, 0, count, min);
+			return;
+		}
+		int fieldWidth = 1;
+		int rest = range >> 1;
+		while (rest != 0) {
+			fieldWidth++;
+			rest >>= 1;
+		}
+		for (int i = 0; i < count; i++) {
+			int residual = reader.readBits(fieldWidth);
+			out[i] = residual + min;
+		}
+	}
+
+	/** Pre-JT 10.x mark 2 bitlength, variable-width format (FerroJT bitlength2_variable). */
+	private static void decodeBitlength2Variable(CodeTextBitReader reader, int[] out, int count) {
+		int mean = reader.readSignedBits(32);
+		int changeBits = reader.readBits(3);
+		int runBits = reader.readBits(3);
+		if (changeBits == 0 || runBits == 0) {
+			throw new IllegalArgumentException("bitlength2: control widths " + changeBits + "/" + runBits + " must not be zero");
+		}
+		int half = 1 << (changeBits - 1);
+		int maxDecrease = -half;
+		int maxIncrease = half - 1;
+
+		int fieldWidth = 0;
+		int produced = 0;
+		while (produced < count) {
+			int change;
+			do {
+				change = reader.readSignedBits(changeBits);
+				fieldWidth += change;
+			} while (change == maxDecrease || change == maxIncrease);
+			int runLen = reader.readBits(runBits);
+			int runEnd = produced + runLen;
+			if (fieldWidth < 0) {
+				throw new IllegalArgumentException("bitlength2: field width went negative (" + fieldWidth + ")");
+			}
+			while (produced < runEnd && produced < count) {
+				out[produced++] = fieldWidth == 0 ? mean : reader.readSignedBits(fieldWidth) + mean;
+			}
 		}
 	}
 	
@@ -807,9 +882,6 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 		
 		// startIndex is in BYTES (consistent with rest of codebase)
 		// readInt32CDP expects BYTES and handles bit conversion internally
-		Logger.info("===== TopologicallyCompressedRepDataRecord.fromByteBuffer =====");
-		Logger.info("Called with startIndex={} bytes, buffer capacity={} bytes", startIndex, buffer.capacity());
-		
 		VecI32[] faceDegrees = new VecI32[8];
 		int byteOffset = startIndex;
 		
@@ -837,16 +909,26 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 		// Read 8 Face Attribute Masks arrays (byte offsets)
 		VecI32[] faceAttributeMasks = new VecI32[8];
 		byteOffset = vertexFlags.jtEndIndex();
-		Logger.debug("=== Starting faceAttributeMasks at byte {}", byteOffset);
 		for (int i = 0; i < 8; i++) {
 			faceAttributeMasks[i] = readInt32CDP(buffer, byteOffset, PredictorType.PredNULL);
 			int nextOffset = faceAttributeMasks[i].jtEndIndex();
-			Logger.debug("  faceAttributeMasks[{}]: count={}, offset {}→{}", i, faceAttributeMasks[i].count(), byteOffset, nextOffset);
 			byteOffset = nextOffset;
 		}
 		
 		VecI32 faceAttributeMask8 = readInt32CDP(buffer, byteOffset, PredictorType.PredNULL);
-		Logger.debug("faceAttributeMask8 count={}, endOffset={}", faceAttributeMask8.count(), faceAttributeMask8.jtEndIndex());
+
+		// JT 9.x and below store the wide attribute mask as a PAIR of packages: the
+		// high mask (faceAttributeMask8) plus an auxiliary "masks_extra" package. JT
+		// 10.x stores only the single high mask. Mirrors FerroJT's MeshInput::load
+		// (auxiliary_pair = major < 10; masks_extra = load2 when auxiliary_pair).
+		VecI32 masksExtra = null;
+		int attrMasksLargeOffset = faceAttributeMask8.jtEndIndex();
+		if (buffer.getMajorVersion() < 10) {
+			masksExtra = readInt32CDP(buffer, faceAttributeMask8.jtEndIndex(), PredictorType.PredNULL);
+			Logger.debug("masks_extra (JT 9.x) count={}, endOffset={}", masksExtra.count(), masksExtra.jtEndIndex());
+			attrMasksLargeOffset = masksExtra.jtEndIndex();
+		}
+
 		VecU32 highDegreeFaceAttributeMasks = null;
 		VecI32 splitFaceSyms = null;
 		VecI32 splitFacePositions = null;
@@ -855,7 +937,7 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 		
 		try {
 			// Use byte-aligned read since data is LE byte-aligned
-			highDegreeFaceAttributeMasks = VecU32.fromByteBufferAligned(buffer, faceAttributeMask8.jtEndIndex());
+			highDegreeFaceAttributeMasks = VecU32.fromByteBufferAligned(buffer, attrMasksLargeOffset);
 			Logger.debug("highDegreeFaceAttributeMasks count={}, endOffset={}", highDegreeFaceAttributeMasks.count(), highDegreeFaceAttributeMasks.jtEndIndex());
 			splitFaceSyms = readInt32CDP(buffer, highDegreeFaceAttributeMasks.jtEndIndex());
 			Logger.debug("splitFaceSyms count={}, endOffset={}", splitFaceSyms.count(), splitFaceSyms.jtEndIndex());

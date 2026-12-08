@@ -164,9 +164,7 @@ public class JTReader {
 	private TreeNode findLateLoadedShapeNode(Map<Integer, TreeNode> treeNodeMap, String segmentGuid) {
 		return treeNodeMap.values().stream()
 				.filter(node -> "TRI_STRIP_SET_SHAPE_NODE_ELEMENT".equals(node.nodeType))
-				.filter(node -> node.attributes.entrySet().stream().anyMatch(attribute ->
-						attribute.getKey().startsWith("JT_LLPROP_SHAPEIMPL")
-								&& segmentGuid.equalsIgnoreCase(attribute.getValue())))
+				.filter(node -> node.lateLoadGuids.stream().anyMatch(segmentGuid::equalsIgnoreCase))
 				.findFirst()
 				.orElse(null);
 	}

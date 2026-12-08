@@ -68,6 +68,68 @@ public record Int32ProbabilityContextTableEntryRecord(
 	}
 	
 	/**
+	 * Deserialize a mark 2 probability context table entry (JT 9.x arithmetic codec).
+	 * 
+	 * The mark 2 layout differs from mark 3: instead of a 1-bit escape flag, each
+	 * entry stores a fixed-width symbol id. The symbol id is read as an unsigned
+	 * value and then offset by -2, so a raw value of 0 yields symbol -2, which is
+	 * the reserved ESCAPE symbol (see FerroJT prob.rs::read_mark2 / read()).
+	 * 
+	 * Layout (per entry):
+	 * - U32{symbolBits}: Symbol id (raw); escape when (raw - 2) == -2, i.e. raw == 0
+	 * - U32{occurrenceCountBits}: Occurrence Count
+	 * - I32{numberValueBits}: Associated Value (Min Value added back when used)
+	 * - U32{nextContextBits}: Next context id (0 bits for mark 2)
+	 * 
+	 * @param buffer BitByteBuffer to read from
+	 * @param startBitIndex Bit index to start reading from
+	 * @param symbolBits Number of bits used to encode the symbol id
+	 * @param numberOccurrenceCountBits Number of bits used to encode occurrence count
+	 * @param numberValueBits Number of bits used to encode values
+	 * @param nextContextBits Number of bits used to encode the next context id (0 for mark 2)
+	 * @return Deserialized entry
+	 */
+	public static Int32ProbabilityContextTableEntryRecord fromBitBufferMark2(
+			BitByteBuffer buffer,
+			int startBitIndex,
+			int symbolBits,
+			int numberOccurrenceCountBits,
+			int numberValueBits,
+			int nextContextBits) {
+		
+		int currentBitIndex = startBitIndex;
+		
+		// Read: U32{symbolBits} - Symbol id (raw). ESCAPE when (raw - 2) == -2.
+		int symbolRaw = buffer.readBitsAt(currentBitIndex, symbolBits);
+		currentBitIndex += symbolBits;
+		int symbol = symbolRaw - 2;
+		boolean isEscapeSymbol = (symbol == -2);
+		Logger.debug("    Entry(mark2): symbolRaw={}, symbol={}, isEscapeSymbol={}", symbolRaw, symbol, isEscapeSymbol);
+		
+		// Read: U32{numberOccurrenceCountBits} - Occurrence Count
+		int occurrenceCount = buffer.readBitsAt(currentBitIndex, numberOccurrenceCountBits);
+		currentBitIndex += numberOccurrenceCountBits;
+		
+		// Read: I32{numberValueBits} - Associated Value (Min Value added back when used)
+		int associatedValue = buffer.readBitsAt(currentBitIndex, numberValueBits);
+		currentBitIndex += numberValueBits;
+		
+		// Read: U32{nextContextBits} - Next context id (0 bits for mark 2)
+		if (nextContextBits > 0) {
+			buffer.readBitsAt(currentBitIndex, nextContextBits);
+			currentBitIndex += nextContextBits;
+		}
+		
+		int totalBits = symbolBits + numberOccurrenceCountBits + numberValueBits + nextContextBits;
+		
+		return new Int32ProbabilityContextTableEntryRecord(
+				isEscapeSymbol,
+				occurrenceCount,
+				associatedValue,
+				totalBits);
+	}
+	
+	/**
 	 * Get the total bits read for this entry (used internally for offset tracking).
 	 * 
 	 * @return Number of bits consumed by this entry

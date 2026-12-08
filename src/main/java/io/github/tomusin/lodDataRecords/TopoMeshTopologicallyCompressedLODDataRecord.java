@@ -4,6 +4,7 @@ package io.github.tomusin.lodDataRecords;
 import io.github.tomusin.voyager.datastructures.BufferDeserializable;
 import io.github.tomusin.voyager.utils.BitByteBuffer;
 import io.github.tomusin.voyager.utils.ReadFromBufferUtils;
+import io.github.tomusin.voyager.utils.ReadNodesFromBufferUtils;
 
 // Page 96, Figure 91
 public record TopoMeshTopologicallyCompressedLODDataRecord(
@@ -13,8 +14,11 @@ public record TopoMeshTopologicallyCompressedLODDataRecord(
 		) implements BufferDeserializable {
 
 	public static TopoMeshTopologicallyCompressedLODDataRecord fromByteBuffer(BitByteBuffer buffer, int startIndex) {
-		int versionNumber = ReadFromBufferUtils.readUnsignedByte(buffer, startIndex);
-		TopoMeshLODDataRecord topoMeshLODDataRecord = TopoMeshLODDataRecord.fromByteBuffer(buffer, startIndex + 1);
+		// The mesh version is I16 for JT 9.x and below, U8 for JT 10.0 and up
+		// (FerroJT read_shape_lod_data: mesh_version read_version() for major < 10).
+		int versionWidth = ReadNodesFromBufferUtils.versionWidth(buffer);
+		int versionNumber = ReadNodesFromBufferUtils.readElementVersion(buffer, startIndex);
+		TopoMeshLODDataRecord topoMeshLODDataRecord = TopoMeshLODDataRecord.fromByteBuffer(buffer, startIndex + versionWidth);
 		int topoCompRepDataByteOffset = topoMeshLODDataRecord.jtEndIndex();
 		if (hasEmbeddedLogicalElementHeader(buffer, topoCompRepDataByteOffset)) {
 			topoCompRepDataByteOffset += 25;

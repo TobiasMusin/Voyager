@@ -50,25 +50,48 @@ public record Int32ProbabilityContextRecord(
 		
 		int currentBitIndex = startBitIndex;
 		
+		boolean isMark2 = buffer.getMajorVersion() > 0 && buffer.getMajorVersion() < 10;
+		
 		int entryCount = buffer.readBitsAt(currentBitIndex, 16);
 		currentBitIndex += 16;
 		
-		int numberOccurrenceCountBits = buffer.readBitsAt(currentBitIndex, 6);
-		currentBitIndex += 6;
-		
+		int symbolWidth;
+		int numberOccurrenceCountBits;
 		int numberValueBits;
-		if (valueBitsFromFirstContext != null) {
-			numberValueBits = valueBitsFromFirstContext;
+		int nextContextWidth;
+		int minValue;
+		
+		if (isMark2) {
+			// mark 2 header (JT 9.x): count(16), symbol_bits(6), occ_bits(6), value_bits(6),
+			// next_bits(0), min_value(32). The width fields are read from the stream and
+			// used as the per-entry widths (FerroJT prob.rs::read_mark2 = read(16,6,6,6,0,32)).
+			symbolWidth = buffer.readBitsAt(currentBitIndex, 6);
+			currentBitIndex += 6;
+			numberOccurrenceCountBits = buffer.readBitsAt(currentBitIndex, 6);
+			currentBitIndex += 6;
+			numberValueBits = buffer.readBitsAt(currentBitIndex, 6);
+			currentBitIndex += 6;
+			nextContextWidth = 0;
+			minValue = buffer.readBitsAt(currentBitIndex, 32);
+			currentBitIndex += 32;
 		} else {
-			numberValueBits = buffer.readUnsignedBitsAt(currentBitIndex, 7);
-			currentBitIndex += 7;
+			// mark 3 header (JT 10.x): count(16), occ_bits(6), value_bits(7), min_value(32).
+			symbolWidth = 0;
+			numberOccurrenceCountBits = buffer.readBitsAt(currentBitIndex, 6);
+			currentBitIndex += 6;
+			if (valueBitsFromFirstContext != null) {
+				numberValueBits = valueBitsFromFirstContext;
+			} else {
+				numberValueBits = buffer.readUnsignedBitsAt(currentBitIndex, 7);
+				currentBitIndex += 7;
+			}
+			nextContextWidth = 0;
+			minValue = buffer.readBitsAt(currentBitIndex, 32);
+			currentBitIndex += 32;
 		}
 		
-		int minValue = buffer.readBitsAt(currentBitIndex, 32);
-		currentBitIndex += 32;
-		
-		Logger.debug("ProbCtx: entryCount={}, occBits={}, valBits={}, minValue={}", 
-				entryCount, numberOccurrenceCountBits, numberValueBits, minValue);
+		Logger.debug("ProbCtx: mark2={}, entryCount={}, symBits={}, occBits={}, valBits={}, minValue={}", 
+				isMark2, entryCount, symbolWidth, numberOccurrenceCountBits, numberValueBits, minValue);
 		
 		Int32ProbabilityContextRecord result;
 		if ( numberOccurrenceCountBits < 0 || numberOccurrenceCountBits > 32
@@ -86,7 +109,9 @@ public record Int32ProbabilityContextRecord(
 		List<Int32ProbabilityContextTableEntryRecord> entries = new ArrayList<>();
 		
 		for (int i = 0; i < entryCount; i++) {
-				Int32ProbabilityContextTableEntryRecord entry = Int32ProbabilityContextTableEntryRecord.fromBitBuffer(buffer, currentBitIndex, numberOccurrenceCountBits, numberValueBits);
+				Int32ProbabilityContextTableEntryRecord entry = isMark2
+						? Int32ProbabilityContextTableEntryRecord.fromBitBufferMark2(buffer, currentBitIndex, symbolWidth, numberOccurrenceCountBits, numberValueBits, nextContextWidth)
+						: Int32ProbabilityContextTableEntryRecord.fromBitBuffer(buffer, currentBitIndex, numberOccurrenceCountBits, numberValueBits);
 				entries.add(entry);
 				currentBitIndex += entry.getTotalBitsRead();
 			}

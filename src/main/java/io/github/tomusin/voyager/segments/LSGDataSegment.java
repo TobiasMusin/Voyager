@@ -262,6 +262,13 @@ public class LSGDataSegment extends DataSegment{
 		                    LogicalElementHeaderRecord valueHeader = logicalElementHeaderRecordMap.get(valueID);
 		                    BufferDeserializable keyObj = elementMap.get(keyHeader);
 		                    BufferDeserializable valueObj = elementMap.get(valueHeader);
+		                    // A late-loaded property atom value is a reference to another segment
+		                    // (e.g. JT_LLPROP_SHAPEIMPL -> a ShapeLOD segment). Record its GUID so
+		                    // geometry can be linked without depending on the (often mojibake) key
+		                    // string. Mirrors FerroJT's NodeBase::late_loads.
+		                    if (valueObj instanceof LateLoadedPropertyAtomElementRecord lateLoad) {
+		                        node.lateLoadGuids.add(lateLoad.GUID());
+		                    }
 		                    String key = extractValue(keyObj);
 		                    String value = extractValue(valueObj);
 		                    node.addAttribute(key, value);

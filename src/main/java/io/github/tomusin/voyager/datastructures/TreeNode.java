@@ -2,8 +2,10 @@ package io.github.tomusin.voyager.datastructures;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import io.github.tomusin.lodDataRecords.CompressedVertexCoordinateArrayRecord;
 import io.github.tomusin.lodDataRecords.DualVFMeshTopologyDecoder;
@@ -17,6 +19,13 @@ public class TreeNode {
     public List<TreeNode> children = new ArrayList<>();
     public Map<String, String> attributes = new HashMap<>();
     public String nodeName;
+
+    /**
+     * GUIDs of late-loaded property atoms referenced by this node (from the property
+     * table). Mirrors FerroJT's {@code NodeBase::late_loads}: a shape node's
+     * JT_LLPROP_SHAPEIMPL late-load points at the ShapeLOD segment holding its geometry.
+     */
+    public final Set<String> lateLoadGuids = new HashSet<>();
 
     /** The deserialized element backing this node (may be null for property atoms etc.) */
     private BufferDeserializable element;

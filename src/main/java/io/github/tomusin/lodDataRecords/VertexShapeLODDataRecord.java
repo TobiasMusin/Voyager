@@ -3,6 +3,7 @@ package io.github.tomusin.lodDataRecords;
 import io.github.tomusin.voyager.datastructures.BufferDeserializable;
 import io.github.tomusin.voyager.utils.BitByteBuffer;
 import io.github.tomusin.voyager.utils.ReadFromBufferUtils;
+import io.github.tomusin.voyager.utils.ReadNodesFromBufferUtils;
 
 // Page 90, Figure 85
 public record VertexShapeLODDataRecord(
@@ -16,11 +17,14 @@ public record VertexShapeLODDataRecord(
 	public static VertexShapeLODDataRecord fromByteBuffer(BitByteBuffer buffer, int startIndex, boolean shapeIsTriStripSetShapeNodeElement) {
 		BaseShapeLODDataRecord baseShapeLODData = BaseShapeLODDataRecord.fromByteBuffer(buffer, startIndex);
 		int baseEndIndex = baseShapeLODData.jtEndIndex();
+		// The shape LOD version is I16 for JT 9.x and below, U8 for JT 10.0 and up
+		// (FerroJT read_shape_lod_data: read_version() after the LOD base version).
+		int versionWidth = ReadNodesFromBufferUtils.versionWidth(buffer);
 		int versionByteOffset = baseEndIndex;
-		int vertexBindingsOffset = baseEndIndex + 1;
-		int topoStartOffset = baseEndIndex + 1 + 8;
+		int vertexBindingsOffset = baseEndIndex + versionWidth;
+		int topoStartOffset = vertexBindingsOffset + 8;
 		
-		int versionNumber = buffer.get(versionByteOffset);	
+		int versionNumber = ReadNodesFromBufferUtils.readElementVersion(buffer, versionByteOffset);	
 		long vertexBindings = ReadFromBufferUtils.readUnsignedLong(buffer, vertexBindingsOffset);
 		
 		TopoMeshTopologicallyCompressedLODDataRecord topoMeshTopologicallyCompressedLODDataRecord = null;

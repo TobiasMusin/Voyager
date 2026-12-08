@@ -57,7 +57,9 @@ class TopologicallyCompressedVertexRecordsTest {
     
     @Test
     void dequantizationProducesCorrectValues() {
-        // Test the dequantization formula: value = min + code * (max - min) / (2^bits - 1)
+        // FerroJT vertex.rs (Scheme::Quantized): divisor is 2^bits (not 2^bits-1) and
+        // each code is shifted by half a cell to land in the middle of its interval:
+        //   value = min + (code - 0.5) * (max - min) / 2^bits
         UniformQuantizerDataRecord xq = new UniformQuantizerDataRecord(0.0f, 255.0f, 8, 'x', 9);
         UniformQuantizerDataRecord yq = new UniformQuantizerDataRecord(-10.0f, 10.0f, 8, 'y', 18);
         UniformQuantizerDataRecord zq = new UniformQuantizerDataRecord(0.0f, 1.0f, 8, 'z', 27);
@@ -69,23 +71,30 @@ class TopologicallyCompressedVertexRecordsTest {
         var zCodes = new io.github.tomusin.voyager.datastructures.VecI32(3, new int[]{0, 127, 255}, 0);
         
         CompressedVertexCoordinateArrayRecord rec = new CompressedVertexCoordinateArrayRecord(
-            3, 3, pqd, null, new io.github.tomusin.voyager.datastructures.VecI32[]{xCodes, yCodes, zCodes}, 0, 100
+            3, 3, pqd, null, new io.github.tomusin.voyager.datastructures.VecI32[]{xCodes, yCodes, zCodes}, null, 0, 100
         );
         
         float[][] coords = rec.dequantize();
         
-        // X: min=0, max=255, code 0 -> 0, code 127 -> 127, code 255 -> 255
-        assertEquals(0.0f, coords[0][0], 0.01f);
-        assertEquals(127.0f, coords[0][1], 0.01f);
-        assertEquals(255.0f, coords[0][2], 0.01f);
+        // X: min=0, max=255, bits=8 -> mult = 255/256 = 0.99609375
+        //   code 0   -> (0-0.5)*mult   = -0.498046875
+        //   code 127 -> (127-0.5)*mult = 126.005859375
+        //   code 255 -> (255-0.5)*mult = 253.505859375
+        assertEquals(-0.498046875f, coords[0][0], 0.01f);
+        assertEquals(126.005859375f, coords[0][1], 0.01f);
+        assertEquals(253.505859375f, coords[0][2], 0.01f);
         
-        // Y: min=-10, max=10, code 0 -> -10, code 127 -> ~-0.08, code 255 -> 10
-        assertEquals(-10.0f, coords[1][0], 0.01f);
-        assertEquals(10.0f, coords[1][2], 0.01f);
+        // Y: min=-10, max=10, bits=8 -> mult = 20/256 = 0.078125
+        //   code 0   -> -10 + (0-0.5)*mult   = -10.0390625
+        //   code 255 -> -10 + (255-0.5)*mult = 9.8828125
+        assertEquals(-10.0390625f, coords[1][0], 0.01f);
+        assertEquals(9.8828125f, coords[1][2], 0.01f);
         
-        // Z: min=0, max=1, code 0 -> 0, code 255 -> 1
-        assertEquals(0.0f, coords[2][0], 0.01f);
-        assertEquals(1.0f, coords[2][2], 0.01f);
+        // Z: min=0, max=1, bits=8 -> mult = 1/256 = 0.00390625
+        //   code 0   -> (0-0.5)*mult   = -0.001953125
+        //   code 255 -> (255-0.5)*mult = 0.994140625
+        assertEquals(-0.001953125f, coords[2][0], 0.01f);
+        assertEquals(0.994140625f, coords[2][2], 0.01f);
     }
 
     @Test
