@@ -117,7 +117,7 @@ public class JTGeometryViewer {
      * Launch the viewer with all geometry from the given tree nodes.
     * Merges all vertex arrays into one indexed triangle mesh.
      */
-    public static void showAll(java.util.List<io.github.tomusin.voyager.datastructures.TreeNode> geometryNodes) {
+    public static void showAll(java.util.List<io.github.tomusin.voyager.core.model.TreeNode> geometryNodes) {
         if (geometryNodes.isEmpty()) {
             System.out.println("No geometry nodes to render.");
             return;
@@ -170,7 +170,7 @@ public class JTGeometryViewer {
     }
 
     /** Launch the viewer with the parsed JT scene hierarchy retained for rendering. */
-    public static void showScene(List<io.github.tomusin.voyager.datastructures.TreeNode> roots) {
+    public static void showScene(List<io.github.tomusin.voyager.core.model.TreeNode> roots) {
         new JTGeometryViewer().launchWithScene(roots);
     }
 
@@ -202,7 +202,7 @@ public class JTGeometryViewer {
         cleanup();
     }
 
-    private void launchWithScene(List<io.github.tomusin.voyager.datastructures.TreeNode> roots) {
+    private void launchWithScene(List<io.github.tomusin.voyager.core.model.TreeNode> roots) {
         renderScene = RenderScene.fromRoots(roots);
         if (renderScene.visibleGeometryNodes().isEmpty()) {
             System.out.println("No decodable triangle geometry found to render.");

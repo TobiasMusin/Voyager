@@ -1,9 +1,10 @@
-package io.github.tomusin.voyager.datastructures;
+package io.github.tomusin.voyager.core.model;
 
 import java.util.Arrays;
 import java.util.Optional;
 import java.util.function.BiFunction;
 
+import io.github.tomusin.voyager.datastructures.BufferDeserializable;
 import io.github.tomusin.voyager.core.codec.TriStripSetShapeLODElementRecord;
 import io.github.tomusin.voyager.core.codec.BaseNodeElementRecord;
 import io.github.tomusin.voyager.core.codec.BaseShapeNodeElement;

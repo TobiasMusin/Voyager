@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
-import io.github.tomusin.voyager.datastructures.TreeNode;
+import io.github.tomusin.voyager.core.model.TreeNode;
 
 /** A viewer-owned node that retains source hierarchy and mutable render state. */
 public final class RenderSceneNode {

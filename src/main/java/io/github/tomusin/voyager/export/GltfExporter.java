@@ -19,7 +19,7 @@ import com.dslplatform.json.JsonWriter;
 import com.dslplatform.json.NumberConverter;
 
 import io.github.tomusin.voyager.core.geometry.MeshView;
-import io.github.tomusin.voyager.datastructures.TreeNode;
+import io.github.tomusin.voyager.core.model.TreeNode;
 
 /**
  * Exports JT geometry tree nodes to a glTF 2.0 (.gltf) file using DSL-JSON.

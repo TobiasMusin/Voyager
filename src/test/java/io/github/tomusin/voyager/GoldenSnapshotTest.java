@@ -1,7 +1,7 @@
 package io.github.tomusin.voyager;
 
 import io.github.tomusin.voyager.core.codec.DualVFMeshTopologyDecoder;
-import io.github.tomusin.voyager.datastructures.TreeNode;
+import io.github.tomusin.voyager.core.model.TreeNode;
 import io.github.tomusin.voyager.readers.JTReader;
 import org.junit.jupiter.api.DynamicNode;
 import org.junit.jupiter.api.TestFactory;

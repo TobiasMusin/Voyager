@@ -13,7 +13,7 @@ import java.util.Map;
 import java.util.Objects;
 
 import io.github.tomusin.voyager.core.geometry.GeometryRef;
-import io.github.tomusin.voyager.datastructures.TreeNode;
+import io.github.tomusin.voyager.core.model.TreeNode;
 import io.github.tomusin.voyager.fileRecords.FileHeaderRecord;
 
 /**
@@ -111,14 +111,6 @@ public final class JtSnapshot implements AutoCloseable {
         this.byObjectId = Map.copyOf(objectIndex);
         this.segmentByGuid = Map.copyOf(guidIndex);
         this.nodeBySegmentGuid = builder.segmentToNode();
-
-        // The legacy nodes point back at this snapshot so both APIs describe one graph. Until the
-        // remaining consumers are migrated, code holding a TreeNode can reach the same facts.
-        for (int i = 0; i < nodeCount; i++) {
-            if (legacyNodes[i] != null) {
-                legacyNodes[i].attachToSnapshot(this, i);
-            }
-        }
     }
 
     /** The file this snapshot was read from. */

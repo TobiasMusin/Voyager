@@ -16,7 +16,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 import io.github.tomusin.voyager.core.geometry.MeshView;
-import io.github.tomusin.voyager.datastructures.TreeNode;
+import io.github.tomusin.voyager.core.model.TreeNode;
 import io.github.tomusin.voyager.readers.JTReader;
 import io.github.tomusin.voyager.segments.MetaDataSegment;
 

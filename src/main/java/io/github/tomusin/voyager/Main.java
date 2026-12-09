@@ -15,7 +15,7 @@ import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.JtReadOptions;
 import io.github.tomusin.voyager.core.JtSnapshot;
 import io.github.tomusin.voyager.core.NodeHandle;
-import io.github.tomusin.voyager.datastructures.TreeNode;
+import io.github.tomusin.voyager.core.model.TreeNode;
 import io.github.tomusin.voyager.export.GltfExporter;
 import io.github.tomusin.voyager.viewer.JTGeometryViewer;
 

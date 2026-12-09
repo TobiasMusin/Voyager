@@ -8,7 +8,7 @@ import java.util.List;
 import java.util.Map;
 
 import io.github.tomusin.voyager.core.geometry.GeometryRef;
-import io.github.tomusin.voyager.datastructures.TreeNode;
+import io.github.tomusin.voyager.core.model.TreeNode;
 import io.github.tomusin.voyager.fileRecords.FileHeaderRecord;
 
 /**

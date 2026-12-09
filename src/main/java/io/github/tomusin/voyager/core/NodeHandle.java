@@ -122,7 +122,7 @@ public final class NodeHandle {
      * {@code TreeNode} consumers are being migrated; it goes away with the adapter.
      */
     @Deprecated
-    public io.github.tomusin.voyager.datastructures.TreeNode legacyNode() {
+    public io.github.tomusin.voyager.core.model.TreeNode legacyNode() {
         return snapshot.legacyNodes[id.index()];
     }
 
