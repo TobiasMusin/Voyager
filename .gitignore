@@ -95,5 +95,11 @@ nb-configuration.xml
 ##############################
 # All resource files (jt, stp, images, json dumps, cpp reference snippets)
 # are kept locally only and must not be committed to the public repository.
+# Patterns are module-agnostic since the core/viewer/cli split; the sample fixtures
+# already tracked under core/src/main/resources stay tracked (ignore rules do not
+# untrack them), but new samples in any module are excluded. Real module resources
+# such as viewer/src/main/resources/META-INF/services must remain committable.
 src/main/resources/
+**/src/main/resources/**/*.jt
+**/src/main/resources/**/*.stp
 src/main/java/io/github/tomusin/codec/

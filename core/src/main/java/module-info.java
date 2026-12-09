@@ -1,0 +1,18 @@
+/**
+ * Voyager Core: JT parsing, the immutable snapshot API and export.
+ *
+ * <p>Deliberately free of any rendering dependency. The only entry points intended for
+ * general use are {@code core} (the snapshot API) and {@code core.model} (the legacy
+ * node view). Everything else is an implementation detail of the decoder and stays
+ * encapsulated.
+ */
+module io.github.tomusin.voyager.core {
+    exports io.github.tomusin.voyager.core;
+    exports io.github.tomusin.voyager.core.model;
+    exports io.github.tomusin.voyager.core.geometry;
+    exports io.github.tomusin.voyager.core.export;
+
+    requires org.tukaani.xz;
+    requires org.tinylog.api;
+    requires dsl.json;
+}
