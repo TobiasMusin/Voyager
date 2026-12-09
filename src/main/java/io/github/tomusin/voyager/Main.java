@@ -11,14 +11,15 @@ import org.tinylog.Logger;
 import org.tinylog.configuration.Configuration;
 
 import io.github.tomusin.voyager.CliArgs.Mode;
+import io.github.tomusin.voyager.core.JtFile;
+import io.github.tomusin.voyager.core.JtReadOptions;
+import io.github.tomusin.voyager.core.JtSnapshot;
+import io.github.tomusin.voyager.core.NodeHandle;
 import io.github.tomusin.voyager.datastructures.TreeNode;
 import io.github.tomusin.voyager.export.GltfExporter;
-import io.github.tomusin.voyager.readers.JTReader;
 import io.github.tomusin.voyager.viewer.JTGeometryViewer;
 
 public class Main {
-
-	private record FileResult(String path, JTReader reader) {}
 
 	public static void main(String[] args) {
 
@@ -58,18 +59,17 @@ public class Main {
 			} catch (Exception ignored) { /* best-effort */ }
 		}
 
-		List<FileResult> results = new ArrayList<>();
+		final JtReadOptions options = JtReadOptions.defaults();
+		List<JtSnapshot> snapshots = Collections.synchronizedList(new ArrayList<>());
 		List<Exception> errors = Collections.synchronizedList(new ArrayList<>());
 
 		if (cli.parallel()) {
 			List<Thread> threads = new ArrayList<>();
 			for (String filePath : cli.filePaths()) {
-				JTReader reader = new JTReader();
-				results.add(new FileResult(filePath, reader));
 				Thread t = Thread.ofVirtual().start(() -> {
 					try {
 						Logger.info("Reading: {}", filePath);
-						reader.startReading(Path.of(filePath));
+						snapshots.add(JtFile.open(Path.of(filePath), options));
 					} catch (Exception e) {
 						Logger.error(e, "Failed to read: {}", filePath);
 						errors.add(e);
@@ -85,80 +85,94 @@ public class Main {
 		} else {
 			for (String filePath : cli.filePaths()) {
 				Logger.info("Reading: {}", filePath);
-				JTReader reader = new JTReader();
 				try {
-					reader.startReading(Path.of(filePath));
+					snapshots.add(JtFile.open(Path.of(filePath), options));
 				} catch (Exception e) {
 					Logger.error(e, "Failed to read: {}", filePath);
 					errors.add(e);
-					continue;
 				}
-				results.add(new FileResult(filePath, reader));
 			}
 		}
 
 		if (!errors.isEmpty())
 			Logger.warn("{} file(s) failed to read", errors.size());
 
-		List<TreeNode> allRoots = new ArrayList<>();
-		for (FileResult r : results) allRoots.addAll(r.reader().getRootNodes());
+		try {
+			List<TreeNode> allRoots = new ArrayList<>();
+			for (JtSnapshot snapshot : snapshots) allRoots.addAll(legacyRoots(snapshot));
 
-		if (allRoots.isEmpty()) {
-			Logger.warn("No scene graph found.");
-			return 1;
-		}
-
-		// Collect geometry nodes once
-		List<TreeNode> allGeoNodes = new ArrayList<>();
-		for (TreeNode root : allRoots) allGeoNodes.addAll(root.findNodesWithGeometry());
-
-		// Print geometry summary in PARSE mode, or when verbose
-		if (cli.mode() == Mode.PARSE || cli.verbose()) {
-			for (TreeNode node : allGeoNodes) {
-				float[][] coords = node.getVertexCoordinates();
-				System.out.printf("Node %d (%s): %d vertices%n",
-						node.objectID, node.nodeName, coords != null && coords.length > 0 ? coords[0].length : 0);
+			if (allRoots.isEmpty()) {
+				Logger.warn("No scene graph found.");
+				return 1;
 			}
-		}
 
-		switch (cli.mode()) {
-			case RENDER -> {
-				if (!allGeoNodes.isEmpty()) {
-					JTGeometryViewer.showScene(allRoots);
-				} else {
-					Logger.warn("No renderable geometry found.");
-					return 1;
+			// Collect geometry nodes once
+			List<TreeNode> allGeoNodes = new ArrayList<>();
+			for (TreeNode root : allRoots) allGeoNodes.addAll(root.findNodesWithGeometry());
+
+			// Print geometry summary in PARSE mode, or when verbose
+			if (cli.mode() == Mode.PARSE || cli.verbose()) {
+				for (TreeNode node : allGeoNodes) {
+					var view = node.mesh();
+					System.out.printf("Node %d (%s): %d vertices%n",
+							node.objectID, node.nodeName, view != null ? view.vertexCount() : 0);
 				}
 			}
-			case EXPORT -> {
-				Path outDir = cli.outputFile() != null ? Path.of(cli.outputFile()) : null;
-				boolean outIsDir = outDir != null && Files.isDirectory(outDir);
-				if (outDir != null && !outIsDir && results.size() == 1) {
-					try {
-						GltfExporter.export(allRoots, outDir, cli.lod(), GltfExporter.NormalMode.parse(cli.normals()));
-					} catch (IOException e) {
-						Logger.error(e, "Failed to export glTF: {}", e.getMessage());
+
+			switch (cli.mode()) {
+				case RENDER -> {
+					if (!allGeoNodes.isEmpty()) {
+						JTGeometryViewer.showScene(allRoots);
+					} else {
+						Logger.warn("No renderable geometry found.");
 						return 1;
 					}
-				} else {
-					for (FileResult r : results) {
-						List<TreeNode> roots = r.reader().getRootNodes();
-						if (roots.isEmpty()) continue;
-						Path inputPath = Path.of(r.path());
-						String baseName = inputPath.getFileName().toString().replaceFirst("\\.[^.]+$", "");
-						Path parent = outDir != null ? outDir : inputPath.getParent();
-						Path gltfPath = parent.resolve(baseName + ".gltf");
+				}
+				case EXPORT -> {
+					Path outDir = cli.outputFile() != null ? Path.of(cli.outputFile()) : null;
+					boolean outIsDir = outDir != null && Files.isDirectory(outDir);
+					if (outDir != null && !outIsDir && snapshots.size() == 1) {
 						try {
-							GltfExporter.export(roots, gltfPath, cli.lod(), GltfExporter.NormalMode.parse(cli.normals()));
+							GltfExporter.export(legacyRoots(snapshots.get(0)), outDir, cli.lod(),
+									GltfExporter.NormalMode.parse(cli.normals()));
 						} catch (IOException e) {
-							Logger.error(e, "Failed to export {}", gltfPath);
+							Logger.error(e, "Failed to export glTF: {}", e.getMessage());
 							return 1;
+						}
+					} else {
+						for (JtSnapshot snapshot : snapshots) {
+							List<TreeNode> roots = legacyRoots(snapshot);
+							if (roots.isEmpty()) continue;
+							Path inputPath = snapshot.path();
+							String baseName = inputPath.getFileName().toString().replaceFirst("\\.[^.]+$", "");
+							Path parent = outDir != null ? outDir : inputPath.getParent();
+							Path gltfPath = parent.resolve(baseName + ".gltf");
+							try {
+								GltfExporter.export(roots, gltfPath, cli.lod(), GltfExporter.NormalMode.parse(cli.normals()));
+							} catch (IOException e) {
+								Logger.error(e, "Failed to export {}", gltfPath);
+								return 1;
+							}
 						}
 					}
 				}
+				case PARSE -> { /* already printed summary above */ }
 			}
-			case PARSE -> { /* already printed summary above */ }
+			return errors.isEmpty() ? 0 : 1;
+		} finally {
+			// The snapshots own the decoded geometry and the arenas backing it.
+			for (JtSnapshot snapshot : snapshots) snapshot.close();
 		}
-		return errors.isEmpty() ? 0 : 1;
+	}
+
+	/**
+	 * The scene-graph roots of a snapshot as legacy nodes. The viewer and the glTF writer
+	 * still walk {@link TreeNode}, so they are handed the nodes the snapshot was built from;
+	 * they must not outlive the snapshot.
+	 */
+	private static List<TreeNode> legacyRoots(JtSnapshot snapshot) {
+		List<TreeNode> roots = new ArrayList<>();
+		for (NodeHandle root : snapshot.roots()) roots.add(root.legacyNode());
+		return roots;
 	}
 }

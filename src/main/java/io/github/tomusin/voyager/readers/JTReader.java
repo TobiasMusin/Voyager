@@ -16,6 +16,7 @@ import java.util.stream.IntStream;
 
 import org.tinylog.Logger;
 
+import io.github.tomusin.voyager.core.JtParseException;
 import io.github.tomusin.voyager.core.codec.TriStripSetShapeLODElementRecord;
 import io.github.tomusin.voyager.datastructures.BufferDeserializable;
 import io.github.tomusin.voyager.datastructures.TreeNode;
@@ -28,6 +29,14 @@ import io.github.tomusin.voyager.segments.MetaDataSegment;
 import io.github.tomusin.voyager.segments.ShapeLOD0DataSegment;
 import io.github.tomusin.voyager.utils.ReadFromBufferUtils;
 
+/**
+ * Legacy JT parse pipeline: reads segments into mutable records and a {@link TreeNode} graph.
+ *
+ * <p>Superseded by {@link io.github.tomusin.voyager.core.JtFile}, which reads a file straight into
+ * an immutable {@link io.github.tomusin.voyager.core.JtSnapshot}. This class remains the parser the
+ * snapshot is built from and is still used directly by the tests that assert on segment records.
+ */
+@Deprecated(forRemoval = true)
 public class JTReader {
 	
 	FileHeaderRecord fileHeaderRecord;
@@ -100,6 +109,11 @@ public class JTReader {
 		return lsgSegment != null ? lsgSegment.getTreeNodeMap() : Map.of();
 	}
 
+	/**
+	 * Reads a JT file: header, table of contents, segment headers and the logical scene graph.
+	 *
+	 * @throws JtParseException the file could not be read or parsed
+	 */
 	public void startReading(Path filename) {
 		long startTime = System.nanoTime();
 	    try (RandomAccessFile file = new RandomAccessFile(filename.toAbsolutePath().toString(), "r");
@@ -146,10 +160,11 @@ public class JTReader {
 	        linkGeometryToTree();
 
 	    } catch (Exception e) {
-	        Logger.error(e, "Failed to read file: {}", filename);
+	        throw new JtParseException("Failed to read " + filename, -1, null, e);
+	    } finally {
+	        long endTime = System.nanoTime();
+	        Logger.info("Total time: {} ms", (endTime - startTime) / 1_000_000);
 	    }
-	    long endTime = System.nanoTime();
-	    Logger.info("Total time: {} ms", (endTime - startTime) / 1_000_000);
 	}
 	
 	/**

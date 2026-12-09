@@ -108,14 +108,13 @@ public final class NodeHandle {
     }
 
     /** Children in file order. */
-    public List<NodeId> children() {
+    public List<NodeHandle> children() {
         return snapshot.children(id);
     }
 
     /** Parent, or null for a root. */
-    public NodeId parent() {
-        int parent = snapshot.parentIndex(id);
-        return parent < 0 ? null : new NodeId(parent);
+    public NodeHandle parent() {
+        return snapshot.parent(id);
     }
 
     /**

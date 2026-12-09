@@ -1,13 +1,25 @@
 package io.github.tomusin.voyager.datastructures;
 
+import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import io.github.tomusin.voyager.core.Attributes;
+import io.github.tomusin.voyager.core.BoundingBox;
+import io.github.tomusin.voyager.core.JtFile;
+import io.github.tomusin.voyager.core.JtSnapshot;
+import io.github.tomusin.voyager.core.Matrix4x4f;
+import io.github.tomusin.voyager.core.NodeHandle;
+import io.github.tomusin.voyager.core.NodeId;
+import io.github.tomusin.voyager.core.NodeKind;
 import io.github.tomusin.voyager.core.codec.CompressedVertexCoordinateArrayRecord;
 import io.github.tomusin.voyager.core.codec.DualVFMeshTopologyDecoder;
 import io.github.tomusin.voyager.core.codec.TopologicallyCompressedRepDataRecord;
@@ -16,10 +28,23 @@ import io.github.tomusin.voyager.core.geometry.GeometryCodec;
 import io.github.tomusin.voyager.core.geometry.GeometryRef;
 import io.github.tomusin.voyager.core.geometry.MeshView;
 
+/**
+ * Mutable scene-graph node produced by the legacy reader.
+ *
+ * <p>Superseded by {@link NodeHandle}, the immutable view over the snapshot tables that
+ * {@link JtFile} builds. {@code TreeNode} stays as the adapter the viewer and the glTF writer
+ * still walk, and it keeps the same vocabulary as {@link NodeHandle} ({@link #kind()},
+ * {@link #attributeView()}, {@link #mesh()}), so callers can switch types without rewriting
+ * their traversal. New code should read a file with {@link JtFile#open} instead of driving this
+ * class.
+ */
+@Deprecated(forRemoval = true)
 public class TreeNode {
     public int objectID;
     public String nodeType;
     public List<TreeNode> children = new ArrayList<>();
+    /** Reverse edge maintained by {@link #addChild(TreeNode)}; null for a root node. */
+    private TreeNode parent;
     public Map<String, String> attributes = new HashMap<>();
     public String nodeName;
 
@@ -54,8 +79,13 @@ public class TreeNode {
         this.nodeName = nodeName;
     }
 
+    /**
+     * Links {@code child} below this node and records the parent edge. The edge is kept so the
+     * Core accessors ({@link #parentNode()}, {@link #pathNodes()}) don't have to search the graph.
+     */
     public void addChild(TreeNode child) {
         children.add(child);
+        child.parent = this;
     }
 
     public void addAttribute(String key, String value) {
@@ -85,11 +115,22 @@ public class TreeNode {
      * arena holding the result.
      */
     public GeometryRef geometry() {
-        if (lodGeometry == null) {
+        return geometry(lodGeometry, null, null);
+    }
+
+    /**
+     * Variant used by the snapshot, which already knows the owning arena and the segment the
+     * geometry came from. The node never allocates an arena of its own in that case, so closing
+     * the snapshot frees the geometry exactly once. Not for consumers: use {@link #geometry()}.
+     */
+    public GeometryRef geometry(TriStripSetShapeLODElementRecord lod, Arena arena, String segmentGuid) {
+        if (lod == null) {
             return null;
         }
         if (geometryRef == null) {
-            geometryRef = new GeometryRef(lodGeometry);
+            geometryRef = arena == null
+                    ? new GeometryRef(lod)
+                    : new GeometryRef(lod, arena, segmentGuid);
         }
         return geometryRef;
     }
@@ -188,5 +229,130 @@ public class TreeNode {
         for (TreeNode child : children) {
             child.collectGeometryNodes(result);
         }
+    }
+
+    // ---------------------------------------------------------------------------
+    // Core adapter
+    //
+    // These accessors mirror {@link NodeHandle} so that code migrating to the snapshot API can
+    // switch types without switching vocabulary. A node read through {@code JtFile} delegates to
+    // the snapshot's tables; a node built by the legacy reader answers from its own mutable
+    // fields, which is why the derived values are computed per call rather than stored.
+    // ---------------------------------------------------------------------------
+
+    /** Snapshot owning this node, set only when it was built through the Core API. */
+    JtSnapshot snapshot;
+    int snapshotIndex = -1;
+
+    /**
+     * Links this node to the snapshot that owns it, so {@link #handle()} and {@link #snapshot()}
+     * work on the legacy object too. Called while a snapshot is constructed; not for consumers.
+     */
+    public void attachToSnapshot(JtSnapshot owningSnapshot, int index) {
+        this.snapshot = owningSnapshot;
+        this.snapshotIndex = index;
+    }
+
+    /** Object id of this node in the JT file. */
+    public int objectId() {
+        return objectID;
+    }
+
+    /** What role this node plays in the scene graph. */
+    public NodeKind kind() {
+        return NodeKind.fromElementTypeName(nodeType);
+    }
+
+    /** Attributes as an immutable map, matching {@link NodeHandle#attributes()}. */
+    public Attributes attributeView() {
+        return Attributes.of(attributes);
+    }
+
+    /**
+     * Local transform. JT stores transforms in segments the reader has not parsed into the graph
+     * yet, so this is the identity until that lands; it never fabricates a value.
+     */
+    public Matrix4x4f localTransform() {
+        return Matrix4x4f.IDENTITY;
+    }
+
+    /**
+     * Node bounds. JT keeps these in the optional bounding-box segments, which are not part of
+     * the graph tables yet, so this is empty rather than a guess from the vertex data.
+     */
+    public BoundingBox bounds() {
+        return BoundingBox.EMPTY;
+    }
+
+    /** JT has no per-node visibility flag in the parsed LSG elements, so every node is visible. */
+    public boolean visible() {
+        return true;
+    }
+
+    /** Children in the order the scene graph declared them. */
+    public List<TreeNode> childNodes() {
+        return List.copyOf(children);
+    }
+
+    /** The parent node, or null for a root. Maintained by {@link #addChild(TreeNode)}. */
+    public TreeNode parentNode() {
+        return parent;
+    }
+
+    /** Ancestors from the root down to this node's parent, then this node. */
+    public List<TreeNode> pathNodes() {
+        List<TreeNode> reversed = new ArrayList<>();
+        TreeNode current = this;
+        Set<TreeNode> seen = new HashSet<>();
+        while (current != null && seen.add(current)) {
+            reversed.add(current);
+            current = current.parent;
+        }
+        Collections.reverse(reversed);
+        return reversed;
+    }
+
+    /** True when {@code other} is this node or appears below it. */
+    public boolean isDescendantOf(TreeNode other) {
+        if (other == null) {
+            return false;
+        }
+        Deque<TreeNode> frontier = new ArrayDeque<>(other.children);
+        Set<TreeNode> seen = new HashSet<>();
+        while (!frontier.isEmpty()) {
+            TreeNode node = frontier.poll();
+            if (node == this) {
+                return true;
+            }
+            if (seen.add(node)) {
+                frontier.addAll(node.children);
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The snapshot this node belongs to, or null when it came from the legacy reader. Use it to
+     * reach the TOC, raw segments, metadata and the other nodes' handles.
+     */
+    public JtSnapshot snapshot() {
+        return snapshot;
+    }
+
+    /** This node's id within {@link #snapshot()}, or -1 when it is not part of a snapshot. */
+    public int snapshotIndex() {
+        return snapshotIndex;
+    }
+
+    /**
+     * This node as a {@link NodeHandle}. Only snapshot-backed nodes can be viewed that way: the
+     * handle is immutable, and a legacy node is still being mutated by the reader.
+     */
+    public NodeHandle handle() {
+        if (snapshot == null || snapshotIndex < 0) {
+            throw new IllegalStateException("This node was not read through JtFile; "
+                    + "use JtFile.open(path) to get handles");
+        }
+        return snapshot.node(new NodeId(snapshotIndex));
     }
 }

@@ -61,8 +61,7 @@ class JtSnapshotTest {
             assertEquals(reader.getRootNodes().size(), snapshot.roots().size());
             int reachable = 0;
             Set<Integer> reachableIds = new HashSet<>();
-            for (NodeId rootId : snapshot.roots()) {
-                NodeHandle root = snapshot.node(rootId);
+            for (NodeHandle root : snapshot.roots()) {
                 assertNull(root.parent(), "root " + root.objectId() + " has a parent");
                 reachable += assertSubtree(snapshot, root, reachableIds);
             }
@@ -101,9 +100,8 @@ class JtSnapshotTest {
             NodeHandle current = stack.remove(stack.size() - 1);
             assertTrue(seen.add(current.objectId()), "cycle at " + current.objectId());
             visited++;
-            for (NodeId childId : current.children()) {
-                NodeHandle child = snapshot.node(childId);
-                assertEquals(current.id(), child.parent(), "parent of " + child.objectId());
+            for (NodeHandle child : current.children()) {
+                assertEquals(current.id(), child.parent().id(), "parent of " + child.objectId());
                 stack.add(child);
             }
         }

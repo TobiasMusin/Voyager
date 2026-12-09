@@ -116,13 +116,21 @@ public final class JtFile {
 
         for (TreeNode node : ordered) {
             GeometryRef ref = null;
+            String rejection = null;
             if (options.decodeGeometry()) {
                 TriStripSetShapeLODElementRecord lod = node.getLodGeometry();
                 if (lod != null) {
-                    ref = new GeometryRef(lod, builder.arena, guidByObjectId.get(node.objectID));
+                    // Reuse the node's own handle so the legacy accessors and the snapshot share one
+                    // decode and one arena, instead of decoding the same segment twice.
+                    GeometryRef candidate = node.geometry(lod, builder.arena,
+                            guidByObjectId.get(node.objectID));
+                    rejection = validate(candidate, options);
+                    if (rejection == null) {
+                        ref = candidate;
+                    }
                 }
             }
-            builder.addNode(node.objectID,
+            int index = builder.addNode(node.objectID,
                     NodeKind.fromElementTypeName(node.nodeType),
                     node.nodeName,
                     node.nodeType,
@@ -130,6 +138,12 @@ public final class JtFile {
                     Attributes.of(node.attributes),
                     ref,
                     node);
+            if (rejection != null) {
+                // The node stays in the graph; only its unusable mesh is dropped, and the reason is
+                // reported instead of silently handing the caller garbage (P4).
+                diagnostics.add(new Diagnostic(Diagnostic.Severity.ERROR, "geometry.rejected",
+                        rejection, new NodeId(index), guidByObjectId.get(node.objectID)));
+            }
         }
 
         // Pass 2: declare the hierarchy. Children are the ones the LSG parser attached, in the
@@ -193,6 +207,23 @@ public final class JtFile {
             return null;
         }
         return TYPE_GUIDS.get(nodeType);
+    }
+
+    /**
+     * Decodes a mesh far enough to judge it, and says why it must not be handed to a caller. A
+     * stream that fails to decode at all counts as a rejection for the same reason: keeping the
+     * reference would only move the failure to whoever reads it.
+     */
+    private static String validate(GeometryRef ref, JtReadOptions options) {
+        if (!options.strictGeometry()) {
+            return null;
+        }
+        try {
+            return GeometryValidator.rejectionReason(ref.mesh());
+        } catch (RuntimeException e) {
+            String message = e.getMessage();
+            return message == null || message.isBlank() ? e.getClass().getSimpleName() : message;
+        }
     }
 
     private static int[] trimTo(int[] values, int length) {

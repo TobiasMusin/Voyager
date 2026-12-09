@@ -111,6 +111,14 @@ public final class JtSnapshot implements AutoCloseable {
         this.byObjectId = Map.copyOf(objectIndex);
         this.segmentByGuid = Map.copyOf(guidIndex);
         this.nodeBySegmentGuid = builder.segmentToNode();
+
+        // The legacy nodes point back at this snapshot so both APIs describe one graph. Until the
+        // remaining consumers are migrated, code holding a TreeNode can reach the same facts.
+        for (int i = 0; i < nodeCount; i++) {
+            if (legacyNodes[i] != null) {
+                legacyNodes[i].attachToSnapshot(this, i);
+            }
+        }
     }
 
     /** The file this snapshot was read from. */
@@ -145,10 +153,10 @@ public final class JtSnapshot implements AutoCloseable {
     }
 
     /** Root nodes of the normalised graph, in file order. */
-    public List<NodeId> roots() {
-        List<NodeId> out = new ArrayList<>(roots.length);
+    public List<NodeHandle> roots() {
+        List<NodeHandle> out = new ArrayList<>(roots.length);
         for (int root : roots) {
-            out.add(new NodeId(root));
+            out.add(new NodeHandle(this, new NodeId(root)));
         }
         return out;
     }
@@ -181,7 +189,7 @@ public final class JtSnapshot implements AutoCloseable {
     }
 
     /** Children of a node, in file order. */
-    public List<NodeId> children(NodeId id) {
+    public List<NodeHandle> children(NodeId id) {
         Objects.requireNonNull(id, "id");
         checkBounds(id);
         int index = id.index();
@@ -190,19 +198,19 @@ public final class JtSnapshot implements AutoCloseable {
         if (count <= 0) {
             return List.of();
         }
-        List<NodeId> out = new ArrayList<>(count);
+        List<NodeHandle> out = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            out.add(new NodeId(childSlots[first + i]));
+            out.add(new NodeHandle(this, new NodeId(childSlots[first + i])));
         }
         return out;
     }
 
     /** Parent of a node, or null when it is a root. */
-    public NodeId parent(NodeId id) {
+    public NodeHandle parent(NodeId id) {
         Objects.requireNonNull(id, "id");
         checkBounds(id);
         int parent = parentIndex(id);
-        return parent < 0 ? null : new NodeId(parent);
+        return parent < 0 ? null : new NodeHandle(this, new NodeId(parent));
     }
 
     /**
