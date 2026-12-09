@@ -88,6 +88,11 @@ public enum NodeElementType {
         return deserializer.apply(buffer, startIndex);
     }
 
+    /** The lower-cased JT GUID of this element type, in brace form. */
+    public String guid() {
+        return guid;
+    }
+
     public static Optional<NodeElementType> fromGuid(String guid) {
         return Arrays.stream(values())
             .filter(t -> t.guid.equalsIgnoreCase(guid))

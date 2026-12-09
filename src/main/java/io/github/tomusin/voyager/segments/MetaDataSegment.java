@@ -3,8 +3,10 @@ package io.github.tomusin.voyager.segments;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.MappedByteBuffer;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -21,7 +23,18 @@ import io.github.tomusin.voyager.utils.SegmentCompression;
 
 public class MetaDataSegment extends DataSegment {
 	ByteOrder fileByteOrder;
-	
+
+	/**
+	 * Every logical element deserialized from this segment, in the order the element headers were
+	 * walked. Callers need these to expose metadata through the snapshot; previously they were
+	 * parsed and thrown away.
+	 */
+	private final List<BufferDeserializable> elements = new ArrayList<>();
+
+	public List<BufferDeserializable> getElements() {
+		return elements;
+	}
+
 	public MetaDataSegment(SegmentHeaderRecord segmentHeaderRecord, MappedByteBuffer buffer, int segmentStartIndex, ByteOrder fileByteOrder, int majorVersion) {
 		super(segmentHeaderRecord);
 		this.fileByteOrder = fileByteOrder;
@@ -63,6 +76,7 @@ public class MetaDataSegment extends DataSegment {
 								.ifPresentOrElse(nodeElementType -> {
 									BufferDeserializable obj = nodeElementType.deserialize(decompressedLSGSegmentBuffer,
 											logicalElementHeaderRecord.jtEndIndex());
+									elements.add(obj);
 									Logger.info("Deserialized object is: {}", obj);
 								}, () -> Logger.warn("Unknown objectTypeID: {}",
 										logicalElementHeaderRecord.objectTypeID()));

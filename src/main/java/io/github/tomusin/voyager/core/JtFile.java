@@ -1,0 +1,206 @@
+package io.github.tomusin.voyager.core;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import io.github.tomusin.voyager.core.codec.TriStripSetShapeLODElementRecord;
+import io.github.tomusin.voyager.core.geometry.GeometryRef;
+import io.github.tomusin.voyager.datastructures.BufferDeserializable;
+import io.github.tomusin.voyager.datastructures.NodeElementType;
+import io.github.tomusin.voyager.datastructures.TreeNode;
+import io.github.tomusin.voyager.fileRecords.TOCRecord;
+import io.github.tomusin.voyager.readers.JTReader;
+import io.github.tomusin.voyager.segments.DataSegmentType;
+import io.github.tomusin.voyager.segments.MetaDataSegment;
+
+/**
+ * Entry point of Voyager Core. {@link #open(Path)} reads a JT file once and returns an immutable
+ * {@link JtSnapshot}: the scene graph, the decoded geometry, the segment table of contents and the
+ * metadata, all addressable by {@link NodeId} and all off-heap.
+ *
+ * <p>The snapshot owns its memory. It must be closed, so the intended shape is try-with-resources:
+ *
+ * <pre>{@code
+ * try (JtSnapshot snapshot = JtFile.open(Path.of("gear.jt"))) {
+ *     for (NodeHandle root : snapshot.roots()) {
+ *         System.out.println(root.name() + " -> " + root.children().size() + " children");
+ *     }
+ * }
+ * }</pre>
+ *
+ * <p>Everything the reader has always done — parsing the table of contents, building the logical
+ * scene graph, matching ShapeLOD segments to nodes — still happens in {@link JTReader}. This class
+ * is the layer that turns those mutable parse products into the frozen, index-addressed form the
+ * rest of the system consumes.
+ */
+public final class JtFile {
+
+    /** Element type name to its JT GUID, resolved once rather than per node. */
+    private static final Map<String, String> TYPE_GUIDS = new HashMap<>();
+
+    static {
+        for (NodeElementType type : NodeElementType.values()) {
+            TYPE_GUIDS.put(type.name(), type.guid());
+        }
+    }
+
+    private JtFile() {
+    }
+
+    /** Opens a JT file with the default options. */
+    public static JtSnapshot open(Path path) throws IOException {
+        return open(path, JtReadOptions.defaults());
+    }
+
+    /**
+     * Opens a JT file.
+     *
+     * @param path    the {@code .jt} file to read
+     * @param options decode policy: LOD tiers, normal handling, whether to decode geometry at all
+     * @throws IOException      the file could not be read
+     * @throws JtParseException the file is not a JT file Voyager can parse
+     */
+    public static JtSnapshot open(Path path, JtReadOptions options) throws IOException {
+        if (path == null) {
+            throw new JtParseException("No JT file given");
+        }
+        if (!Files.isReadable(path)) {
+            throw new JtParseException("Cannot read " + path);
+        }
+        JtReadOptions effective = options == null ? JtReadOptions.defaults() : options;
+
+        JTReader reader = new JTReader();
+        try {
+            reader.startReading(path);
+        } catch (RuntimeException e) {
+            throw new JtParseException("Failed to read " + path, -1, null, e);
+        }
+        return toSnapshot(reader, path, effective);
+    }
+
+    /**
+     * Freezes the reader's parse products into a snapshot. Package-private so the CLI and tests can
+     * reuse it after driving {@link JTReader} directly.
+     */
+    static JtSnapshot toSnapshot(JTReader reader, Path path, JtReadOptions options) {
+        List<Diagnostic> diagnostics = new ArrayList<>();
+        Map<Integer, TreeNode> treeNodeMap = reader.getTreeNodeMap();
+        if (treeNodeMap.isEmpty()) {
+            diagnostics.add(Diagnostic.warning("no-scene-graph",
+                    "No logical scene graph nodes were parsed"));
+        }
+
+        SnapshotBuilder builder = new SnapshotBuilder();
+
+        // Object id -> the GUID of the Shape segment whose geometry landed on it. Built once here so
+        // tagging each geometry reference is O(1) instead of a scan of the whole segment table.
+        Map<Integer, String> guidByObjectId = new HashMap<>();
+        for (Map.Entry<String, Integer> link : reader.getSegmentToObjectId().entrySet()) {
+            guidByObjectId.putIfAbsent(link.getValue(), link.getKey());
+        }
+
+        // Pass 1: reserve a dense id for every node. Iterating the map's values in a fixed order
+        // keeps ids stable for a given file, which is what makes a recorded golden run comparable.
+        List<TreeNode> ordered = new ArrayList<>(treeNodeMap.size());
+        for (TreeNode node : treeNodeMap.values()) {
+            if (node != null) {
+                ordered.add(node);
+            }
+        }
+        ordered.sort((a, b) -> Integer.compare(a.objectID, b.objectID));
+
+        for (TreeNode node : ordered) {
+            GeometryRef ref = null;
+            if (options.decodeGeometry()) {
+                TriStripSetShapeLODElementRecord lod = node.getLodGeometry();
+                if (lod != null) {
+                    ref = new GeometryRef(lod, builder.arena, guidByObjectId.get(node.objectID));
+                }
+            }
+            builder.addNode(node.objectID,
+                    NodeKind.fromElementTypeName(node.nodeType),
+                    node.nodeName,
+                    node.nodeType,
+                    typeGuid(node.nodeType),
+                    Attributes.of(node.attributes),
+                    ref,
+                    node);
+        }
+
+        // Pass 2: declare the hierarchy. Children are the ones the LSG parser attached, in the
+        // order it attached them; the builder resolves them to ids and drops repeats.
+        for (TreeNode node : ordered) {
+            int index = builder.indexOf(node.objectID);
+            if (node.children.isEmpty()) {
+                continue;
+            }
+            int[] childIds = new int[node.children.size()];
+            int written = 0;
+            for (TreeNode child : node.children) {
+                if (child != null) {
+                    childIds[written++] = child.objectID;
+                }
+            }
+            builder.linkChildren(index, written == childIds.length ? childIds : trimTo(childIds, written));
+        }
+
+        int[] rootIds = new int[reader.getRootNodes().size()];
+        int rootCount = 0;
+        for (TreeNode root : reader.getRootNodes()) {
+            if (root != null) {
+                rootIds[rootCount++] = root.objectID;
+            }
+        }
+        builder.setRoots(trimTo(rootIds, rootCount));
+
+        for (TOCRecord row : reader.getTOCRecords()) {
+            int typeId = (int) row.getSegmentType();
+            builder.addSegment(new SegmentInfo(row.guid(), typeId,
+                    DataSegmentType.getByTypeId(typeId), row.segmentOffset(), row.segmentLength()));
+        }
+
+        for (Map.Entry<String, Integer> link : reader.getSegmentToObjectId().entrySet()) {
+            Integer nodeIndex = link.getValue() == null ? null : builder.indexOf(link.getValue());
+            if (nodeIndex != null && nodeIndex >= 0) {
+                builder.mapSegmentToNode(link.getKey(), nodeIndex);
+            }
+        }
+
+        builder.setMetadata(metadataStore(reader));
+        builder.setPmi(PmiStore.empty());
+        for (Diagnostic diagnostic : diagnostics) {
+            builder.addDiagnostic(diagnostic);
+        }
+
+        return builder.build(path, reader.getFileHeaderRecord(), options);
+    }
+
+    private static MetadataStore metadataStore(JTReader reader) {
+        List<BufferDeserializable> elements = new ArrayList<>();
+        for (MetaDataSegment segment : reader.getMetaDataSegments()) {
+            elements.addAll(segment.getElements());
+        }
+        return new MetadataStore(elements, Map.of());
+    }
+
+    private static String typeGuid(String nodeType) {
+        if (nodeType == null) {
+            return null;
+        }
+        return TYPE_GUIDS.get(nodeType);
+    }
+
+    private static int[] trimTo(int[] values, int length) {
+        if (length == values.length) {
+            return values;
+        }
+        int[] out = new int[length];
+        System.arraycopy(values, 0, out, 0, length);
+        return out;
+    }
+}

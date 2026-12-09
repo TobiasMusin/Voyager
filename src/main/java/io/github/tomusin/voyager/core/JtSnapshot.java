@@ -1,0 +1,338 @@
+package io.github.tomusin.voyager.core;
+
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.nio.channels.FileChannel;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+import io.github.tomusin.voyager.core.geometry.GeometryRef;
+import io.github.tomusin.voyager.datastructures.TreeNode;
+import io.github.tomusin.voyager.fileRecords.FileHeaderRecord;
+
+/**
+ * An immutable, fully decoded snapshot of one JT file.
+ * <p>
+ * The snapshot owns everything the scene needs: the graph (as integer tables), the node names and
+ * attributes, the metadata, the segment table, and the off-heap storage for every tessellation
+ * decoded from it. It is built once by {@link JtFile#open} and never changes afterwards, so it can
+ * be read from any number of threads without synchronisation.
+ * <p>
+ * The graph is stored as plain {@code int} arrays indexed by {@link NodeId} — parent, first child
+ * and child count per node, with each node's children contiguous in ID order. Traversal is a tight
+ * integer loop with no object graph and no pointer chasing; {@link NodeHandle} is a thin view over
+ * those tables.
+ * <p>
+ * Decoded geometry is allocated in a single shared {@link Arena} owned by the snapshot. Closing the
+ * snapshot releases the graph's native memory, the raw file mapping and every decoded mesh at once,
+ * which is why the snapshot is {@link AutoCloseable} and why there are no finalizers.
+ */
+public final class JtSnapshot implements AutoCloseable {
+
+    private final Path path;
+    private final FileHeaderRecord fileHeader;
+    private final JtReadOptions options;
+
+    // Graph tables, indexed by NodeId.index(). Children of a node occupy a contiguous
+    // run of IDs, so a node needs only (firstChild, childCount).
+    final int[] parents;
+    final int[] firstChild;
+    final int[] childCount;
+    /** All child IDs, laid out so node {@code i}'s children are {@code childSlots[firstChild[i] .. firstChild[i]+childCount[i])}. */
+    final int[] childSlots;
+    final int[] objectIdByIndex;
+    final NodeKind[] kinds;
+    final String[] names;
+    final String[] nodeTypes;
+    final String[] typeGuids;
+    final Attributes[] attributes;
+    final GeometryRef[] geometryRefs;
+    /** Legacy nodes, present only while {@code TreeNode} consumers are being migrated. */
+    final TreeNode[] legacyNodes;
+
+    private final int[] roots;
+    private final Map<Integer, NodeId> byObjectId;
+    private final int nodeCount;
+
+    private final List<SegmentInfo> segments;
+    private final Map<String, SegmentInfo> segmentByGuid;
+    private final Map<String, Integer> nodeBySegmentGuid;
+    private final MetadataStore metadata;
+    private final PmiStore pmi;
+    private final List<Diagnostic> diagnostics;
+
+    /** Backing store for every decoded mesh in this snapshot. */
+    final Arena arena;
+
+    private MemorySegment fileMapping;
+    private boolean closed;
+
+    JtSnapshot(Path path, FileHeaderRecord fileHeader, JtReadOptions options, SnapshotBuilder builder,
+               int[] parents, int[] firstChild, int[] childCount, int[] childSlots, int[] objectIdByIndex,
+               NodeKind[] kinds, String[] names, String[] nodeTypes, String[] typeGuids,
+               Attributes[] attributes, GeometryRef[] geometryRefs, TreeNode[] legacyNodes, int[] roots) {
+        this.path = path;
+        this.fileHeader = fileHeader;
+        this.options = options;
+        this.nodeCount = builder.size();
+        this.parents = parents;
+        this.firstChild = firstChild;
+        this.childCount = childCount;
+        this.childSlots = childSlots;
+        this.objectIdByIndex = objectIdByIndex;
+        this.kinds = kinds;
+        this.names = names;
+        this.nodeTypes = nodeTypes;
+        this.typeGuids = typeGuids;
+        this.attributes = attributes;
+        this.geometryRefs = geometryRefs;
+        this.legacyNodes = legacyNodes;
+        this.roots = roots;
+        this.segments = builder.segments();
+        this.metadata = builder.metadata();
+        this.pmi = PmiStore.empty();
+        this.diagnostics = List.copyOf(builder.diagnostics());
+        this.arena = builder.arena;
+
+        Map<Integer, NodeId> objectIndex = new HashMap<>(Math.max(16, nodeCount * 2));
+        Map<String, SegmentInfo> guidIndex = new HashMap<>(Math.max(16, segments.size() * 2));
+        for (int i = 0; i < nodeCount; i++) {
+            objectIndex.putIfAbsent(objectIdByIndex[i], new NodeId(i));
+        }
+        for (SegmentInfo segment : segments) {
+            guidIndex.putIfAbsent(segment.guid(), segment);
+        }
+        this.byObjectId = Map.copyOf(objectIndex);
+        this.segmentByGuid = Map.copyOf(guidIndex);
+        this.nodeBySegmentGuid = builder.segmentToNode();
+    }
+
+    /** The file this snapshot was read from. */
+    public Path path() {
+        return path;
+    }
+
+    /** Options this snapshot was built with. */
+    public JtReadOptions options() {
+        return options;
+    }
+
+    /** Parsed JT file header, including version, byte order and TOC layout. */
+    public FileHeaderRecord fileHeader() {
+        return fileHeader;
+    }
+
+    /** Number of nodes in the graph. */
+    public int nodeCount() {
+        return nodeCount;
+    }
+
+    /** Number of nodes carrying geometry. */
+    public int geometryCount() {
+        int count = 0;
+        for (GeometryRef ref : geometryRefs) {
+            if (ref != null) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /** Root nodes of the normalised graph, in file order. */
+    public List<NodeId> roots() {
+        List<NodeId> out = new ArrayList<>(roots.length);
+        for (int root : roots) {
+            out.add(new NodeId(root));
+        }
+        return out;
+    }
+
+    /** Convenience handle for the first root, or null for an empty file. */
+    public NodeHandle root() {
+        return roots.length == 0 ? null : node(new NodeId(roots[0]));
+    }
+
+    /** Handle for a node. */
+    public NodeHandle node(NodeId id) {
+        Objects.requireNonNull(id, "id");
+        checkBounds(id);
+        return new NodeHandle(this, id);
+    }
+
+    /** Handle for a node by its file-local object ID, or null when absent. */
+    public NodeHandle byObjectId(int objectId) {
+        NodeId id = byObjectId.get(objectId);
+        return id == null ? null : new NodeHandle(this, id);
+    }
+
+    /** Every node in ID order. */
+    public List<NodeHandle> nodes() {
+        List<NodeHandle> out = new ArrayList<>(nodeCount);
+        for (int i = 0; i < nodeCount; i++) {
+            out.add(new NodeHandle(this, new NodeId(i)));
+        }
+        return out;
+    }
+
+    /** Children of a node, in file order. */
+    public List<NodeId> children(NodeId id) {
+        Objects.requireNonNull(id, "id");
+        checkBounds(id);
+        int index = id.index();
+        int first = firstChild[index];
+        int count = childCount[index];
+        if (count <= 0) {
+            return List.of();
+        }
+        List<NodeId> out = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            out.add(new NodeId(childSlots[first + i]));
+        }
+        return out;
+    }
+
+    /** Parent of a node, or null when it is a root. */
+    public NodeId parent(NodeId id) {
+        Objects.requireNonNull(id, "id");
+        checkBounds(id);
+        int parent = parentIndex(id);
+        return parent < 0 ? null : new NodeId(parent);
+    }
+
+    /**
+     * Handle for the node a ShapeLOD segment's geometry was linked to, or null when the segment is
+     * not geometry or was not linked. Shape segments are matched to nodes by object ID, by late-load
+     * GUID, or by child reference, so this is the reverse of that lookup.
+     */
+    public NodeHandle nodeForSegment(String guid) {
+        Integer index = guid == null ? null : nodeBySegmentGuid.get(guid);
+        return index == null ? null : new NodeHandle(this, new NodeId(index));
+    }
+
+    /** Every segment row in the file's table of contents, in file order. */
+    public List<SegmentInfo> segments() {
+        return segments;
+    }
+
+    /**
+     * Undecoded segment bytes, read-only, valid for the lifetime of the snapshot. This is the
+     * escape hatch that makes "full access to the data" true even for JT features Voyager has not
+     * modelled: any segment can be inspected or re-parsed independently.
+     */
+    public MemorySegment rawSegment(SegmentInfo segment) {
+        Objects.requireNonNull(segment, "segment");
+        ensureOpen();
+        MemorySegment mapping = fileMapping();
+        long offset = segment.offset();
+        long length = segment.length();
+        if (offset < 0 || length < 0 || offset + length > mapping.byteSize()) {
+            throw new JtParseException("Segment " + segment.guid() + " range [" + offset + ", "
+                    + (offset + length) + ") is outside the file (" + mapping.byteSize() + " bytes)",
+                    offset, segment.guid());
+        }
+        return mapping.asSlice(offset, length);
+    }
+
+    /** Undecoded bytes of the segment with the given GUID, see {@link #rawSegment(SegmentInfo)}. */
+    public MemorySegment rawSegment(String guid) {
+        SegmentInfo segment = segmentByGuid.get(guid);
+        if (segment == null) {
+            throw new JtParseException("No segment with GUID " + guid, -1, guid);
+        }
+        return rawSegment(segment);
+    }
+
+    /** File-level metadata and the metadata attached to individual nodes. */
+    public MetadataStore metadata() {
+        return metadata;
+    }
+
+    /** PMI annotations. Empty until PMI decoding lands; the segment rows are already exposed. */
+    public PmiStore pmi() {
+        return pmi;
+    }
+
+    /** Non-fatal problems found while reading: unsupported elements, damaged geometry, etc. */
+    public List<Diagnostic> diagnostics() {
+        return diagnostics;
+    }
+
+    /**
+     * Releases the snapshot's native memory: the file mapping and every decoded mesh. Idempotent.
+     * Handles, {@link GeometryRef}s and {@code MeshView}s must not be used afterwards.
+     */
+    @Override
+    public void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        for (GeometryRef ref : geometryRefs) {
+            if (ref != null) {
+                ref.close();
+            }
+        }
+        arena.close();
+    }
+
+    boolean isClosed() {
+        return closed;
+    }
+
+    // --- table accessors used by NodeHandle -----------------------------------------------------
+
+    int parentIndex(NodeId id) {
+        return parents[id.index()];
+    }
+
+    int firstChild(NodeId id) {
+        return firstChild[id.index()];
+    }
+
+    int childCount(NodeId id) {
+        return childCount[id.index()];
+    }
+
+    int objectId(NodeId id) {
+        return objectIdByIndex[id.index()];
+    }
+
+    private synchronized MemorySegment fileMapping() {
+        if (fileMapping != null) {
+            return fileMapping;
+        }
+        try (RandomAccessFile file = new RandomAccessFile(path.toFile(), "r");
+             FileChannel channel = file.getChannel()) {
+            fileMapping = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena);
+            return fileMapping;
+        } catch (IOException e) {
+            throw new JtParseException("Cannot re-map " + path + " for raw segment access: "
+                    + e.getMessage(), -1, null, e);
+        }
+    }
+
+    private void ensureOpen() {
+        if (closed) {
+            throw new IllegalStateException("Snapshot of " + path + " is closed");
+        }
+    }
+
+    private void checkBounds(NodeId id) {
+        if (id.index() >= nodeCount) {
+            throw new JtParseException("Node " + id.index() + " is out of range (" + nodeCount
+                    + " nodes in " + path + ")", -1, null);
+        }
+    }
+
+    @Override
+    public String toString() {
+        return "JtSnapshot[" + path.getFileName() + ", " + nodeCount + " nodes, " + geometryCount()
+                + " with geometry, " + segments.size() + " segments]";
+    }
+}

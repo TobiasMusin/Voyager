@@ -29,6 +29,9 @@ public final class GeometryRef implements AutoCloseable {
 
     private final TriStripSetShapeLODElementRecord lodGeometry;
     private final Arena arena;
+    /** True only for the single-argument constructor; an injected arena is closed by its owner. */
+    private final boolean ownsArena;
+    private final String segmentGuid;
 
     // Stage 1: vertex attributes.
     private MemorySegment positions = GeometryCodec.NULL;
@@ -45,21 +48,45 @@ public final class GeometryRef implements AutoCloseable {
     private boolean topologyDecoded;
 
     public GeometryRef(TriStripSetShapeLODElementRecord lodGeometry) {
-        this(lodGeometry, Arena.ofShared());
+        this(lodGeometry, Arena.ofShared(), null, true);
     }
 
     /**
      * Creates a handle that allocates its decoded geometry in a caller-supplied arena. A caller
-     * that loads many files can hand down one arena per file and release everything at once.
+     * that loads many files can hand down one arena per file and release everything at once; the
+     * arena is then <em>not</em> closed by {@link #close()}.
      */
     public GeometryRef(TriStripSetShapeLODElementRecord lodGeometry, Arena arena) {
+        this(lodGeometry, arena, null, false);
+    }
+
+    /**
+     * As {@link #GeometryRef(TriStripSetShapeLODElementRecord, Arena)} but also names the ShapeLOD
+     * segment the element came from, which is the only stable identity a geometry handle has.
+     */
+    public GeometryRef(TriStripSetShapeLODElementRecord lodGeometry, Arena arena, String segmentGuid) {
+        this(lodGeometry, arena, segmentGuid, false);
+    }
+
+    private GeometryRef(TriStripSetShapeLODElementRecord lodGeometry, Arena arena, String segmentGuid,
+                        boolean ownsArena) {
         this.lodGeometry = Objects.requireNonNull(lodGeometry, "lodGeometry");
         this.arena = Objects.requireNonNull(arena, "arena");
+        this.segmentGuid = segmentGuid;
+        this.ownsArena = ownsArena;
     }
 
     /** The compressed ShapeLOD element this handle decodes. */
     public TriStripSetShapeLODElementRecord lodGeometry() {
         return lodGeometry;
+    }
+
+    /**
+     * GUID of the ShapeLOD segment this geometry was read from, or {@code null} when unknown. JT
+     * identifies nodes by object ID, so this segment GUID is the durable identity of a mesh.
+     */
+    public String guid() {
+        return segmentGuid;
     }
 
     /**
@@ -232,6 +259,8 @@ public final class GeometryRef implements AutoCloseable {
         normalCount = 0;
         attributesDecoded = false;
         topologyDecoded = false;
-        arena.close();
+        if (ownsArena) {
+            arena.close();
+        }
     }
 }

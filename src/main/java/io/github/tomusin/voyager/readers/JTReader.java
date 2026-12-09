@@ -9,8 +9,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.IntStream;
 
 import org.tinylog.Logger;
 
@@ -46,6 +48,42 @@ public class JTReader {
 	private LSGDataSegment lsgSegment;
 	/** All parsed ShapeLOD0 segments */
 	private final List<ShapeLOD0DataSegment> shapeLOD0Segments = new ArrayList<>();
+	/** Every table-of-contents row, in file order. */
+	private final List<TOCRecord> tocRecords = new ArrayList<>();
+	/** Segment header of every segment named in the table of contents, keyed by GUID. */
+	private final Map<String, SegmentHeaderRecord> segmentHeaders = new ConcurrentHashMap<>();
+	/** Every Meta Data segment parsed, so the Core snapshot can expose its elements. */
+	private final List<MetaDataSegment> metaDataSegments = new ArrayList<>();
+	/** Shape segment GUID to the object ID of the node its geometry was attached to. */
+	private final Map<String, Integer> segmentToObjectId = new ConcurrentHashMap<>();
+
+	/** Table-of-contents rows in file order, available after {@link #startReading(Path)}. */
+	public List<TOCRecord> getTOCRecords() {
+		return tocRecords;
+	}
+
+	/** The parsed file header, available after {@link #startReading(Path)}. */
+	public FileHeaderRecord getFileHeaderRecord() {
+		return fileHeaderRecord;
+	}
+
+	/** Segment header per GUID, available after {@link #startReading(Path)}. */
+	public Map<String, SegmentHeaderRecord> getSegmentHeaders() {
+		return segmentHeaders;
+	}
+
+	/** Parsed Meta Data segments, available after {@link #startReading(Path)}. */
+	public List<MetaDataSegment> getMetaDataSegments() {
+		return metaDataSegments;
+	}
+
+	/**
+	 * Maps a Shape/ShapeLOD segment GUID to the object ID of the tree node its geometry ended up
+	 * on, which is the reverse of the three-way matching in {@link #linkGeometryToTree()}.
+	 */
+	public Map<String, Integer> getSegmentToObjectId() {
+		return segmentToObjectId;
+	}
 
 	/**
 	 * Returns the root nodes of the scene graph tree with geometry linked.
@@ -70,6 +108,10 @@ public class JTReader {
 	        // Reset state from previous file reads
 	        lsgSegment = null;
 	        shapeLOD0Segments.clear();
+	        tocRecords.clear();
+	        segmentHeaders.clear();
+	        metaDataSegments.clear();
+	        segmentToObjectId.clear();
 	        
 	        // Map the file into memory
 	        MappedByteBuffer buffer = fileChannel.map(FileChannel.MapMode.READ_ONLY, 0, fileChannel.size());
@@ -77,8 +119,12 @@ public class JTReader {
 	        
 	        int[] tocStartIndices = generateTOCOffsets(fileHeaderRecord.tocOffset(), fileHeaderRecord.tocEntryCount(), fileHeaderRecord.version10OrUp());
 	        Map<String, TOCRecord> tocMap = new ConcurrentHashMap<>();
-	        Arrays.stream(tocStartIndices).parallel().forEach(tocStartIndex -> readTOCEntry(buffer, tocStartIndex, tocMap, fileHeaderRecord.version10OrUp()));
-	        
+	        // Rows are read in parallel but must be reported in file order, so each one lands in its own slot.
+	        TOCRecord[] tocRows = new TOCRecord[tocStartIndices.length];
+	        IntStream.range(0, tocStartIndices.length).parallel()
+	                .forEach(row -> readTOCEntry(buffer, tocStartIndices[row], tocMap, tocRows, row, fileHeaderRecord.version10OrUp()));
+	        tocRecords.addAll(Arrays.stream(tocRows).filter(Objects::nonNull).toList());
+
 	        int[] segmentOffsets = tocMap.entrySet()
                     .stream()
                     .mapToLong(entry -> entry.getValue().segmentOffset())
@@ -94,6 +140,7 @@ public class JTReader {
 	        Logger.info("----------------------------------------------------------");
 
 	        Arrays.stream(segmentOffsets).forEach(segmentHeaderOffset -> readSegmentHeaderEntry(buffer, segmentHeaderOffset, segmentHeaderMap));
+	        segmentHeaders.putAll(segmentHeaderMap);
 
 	        // Link ShapeLOD0 geometry to tree nodes
 	        linkGeometryToTree();
@@ -126,6 +173,7 @@ public class JTReader {
 					TreeNode lateLoadedNode = findLateLoadedShapeNode(treeNodeMap, segmentGuid);
 					if (lateLoadedNode != null) {
 						lateLoadedNode.setLodGeometry(lodElement);
+						segmentToObjectId.put(segmentGuid, lateLoadedNode.objectID);
 						Logger.debug("Linked geometry to tree node {} ({}) via ShapeLOD segment {}",
 								lateLoadedNode.objectID, lateLoadedNode.nodeType, segmentGuid);
 						continue;
@@ -135,6 +183,7 @@ public class JTReader {
 					TreeNode node = treeNodeMap.get(objectID);
 					if (node != null) {
 						node.setLodGeometry(lodElement);
+						segmentToObjectId.put(segmentGuid, node.objectID);
 						Logger.debug("Linked geometry to tree node {} ({})", objectID, node.nodeType);
 						continue;
 					}
@@ -147,6 +196,7 @@ public class JTReader {
 						Set<Integer> childIDs = getChildObjectIDs(element);
 						if (childIDs.contains(objectID)) {
 							treeNode.setLodGeometry(lodElement);
+							segmentToObjectId.put(segmentGuid, treeNode.objectID);
 							Logger.debug("Linked geometry to parent tree node {} ({}) via child ref {}",
 									treeNode.objectID, treeNode.nodeType, objectID);
 							break;
@@ -183,7 +233,8 @@ public class JTReader {
 		};
 	}
 	
-	private void readTOCEntry(MappedByteBuffer buffer, int startIndex, Map<String, TOCRecord> tocMap, boolean version10OrUp) {
+	private void readTOCEntry(MappedByteBuffer buffer, int startIndex, Map<String, TOCRecord> tocMap,
+			TOCRecord[] rows, int row, boolean version10OrUp) {
 		String segmentGUID = getGUID(buffer, startIndex);
 		long segmentOffset;
 		long segmentLength;
@@ -202,6 +253,7 @@ public class JTReader {
 		long segmentAttributes = ReadFromBufferUtils.readUnsignedInt(buffer, attributesOffset);
 		TOCRecord tocRecord = new TOCRecord(segmentGUID, segmentOffset, segmentLength, segmentAttributes);
 		tocMap.put(segmentGUID, tocRecord);
+		rows[row] = tocRecord;
 		DataSegmentType segmentType = DataSegmentType.getByTypeId((int) tocRecord.getSegmentType());
 		if (segmentType == DataSegmentType.UNKNOWN) {
 			Logger.warn("TOC entry {} declares the unknown segment type {} at offset {}", segmentGUID,
@@ -221,7 +273,7 @@ public class JTReader {
 		if (type == DataSegmentType.LOGICAL_SCENE_GRAPH) {
 			lsgSegment = new LSGDataSegment(segmentHeaderMap.get(segmentGUID), buffer.duplicate(), startIndex, fileByteOrder, majorVersion);
 		} else if (type == DataSegmentType.META_DATA) {
-			new MetaDataSegment(segmentHeaderMap.get(segmentGUID), buffer.duplicate(), startIndex, fileByteOrder, majorVersion);
+			metaDataSegments.add(new MetaDataSegment(segmentHeaderMap.get(segmentGUID), buffer.duplicate(), startIndex, fileByteOrder, majorVersion));
 		} else if (isShapeSegment(type)) {
 			// Every shape segment (Shape, Shape LOD0..LOD9) holds one tessellation element.
 			ShapeLOD0DataSegment shapeSeg = new ShapeLOD0DataSegment(segmentHeaderMap.get(segmentGUID), buffer.duplicate(), startIndex, fileByteOrder, majorVersion);

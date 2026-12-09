@@ -1,0 +1,278 @@
+package io.github.tomusin.voyager.core;
+
+import java.lang.foreign.Arena;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import io.github.tomusin.voyager.core.geometry.GeometryRef;
+import io.github.tomusin.voyager.datastructures.TreeNode;
+import io.github.tomusin.voyager.fileRecords.FileHeaderRecord;
+
+/**
+ * The only way a {@link JtSnapshot} is produced. Package-private on purpose: the snapshot is
+ * immutable to callers, so the graph is assembled here and then frozen, never patched through a
+ * public setter. The same shape is what a future {@code JtWriter} will fill from the authoring
+ * side, which is why construction is explicit rather than a constructor with twenty parameters.
+ *
+ * <p>Construction is two-phase: {@link #addNode} reserves a dense {@link NodeId} for every node,
+ * then {@link #linkChildren} states the hierarchy. Indices are assigned in the order nodes are
+ * added and are never reordered afterwards, so a {@link NodeId} stays valid for the snapshot's
+ * whole lifetime.
+ */
+final class SnapshotBuilder {
+
+    static final int NO_PARENT = -1;
+
+    /** One arena per snapshot; every {@link GeometryRef} decodes into it. */
+    final Arena arena = Arena.ofShared();
+
+    private int[] parents = new int[64];
+    private int[] firstChild = new int[64];
+    private int[] childCount = new int[64];
+    private int[] objectIdByIndex = new int[64];
+    private NodeKind[] kinds = new NodeKind[64];
+    private String[] names = new String[64];
+    private String[] nodeTypes = new String[64];
+    private String[] typeGuids = new String[64];
+    private Attributes[] attributes = new Attributes[64];
+    private GeometryRef[] geometryRefs = new GeometryRef[64];
+    private TreeNode[] legacyNodes = new TreeNode[64];
+
+    /** Child object ids per node index, resolved to indices by {@link #linkPendingChildren()}. */
+    private final List<int[]> pendingChildIds = new ArrayList<>();
+    private final Map<Integer, Integer> indexByObjectId = new HashMap<>();
+
+    private int size;
+    private int[] rootIds = new int[0];
+    private int rootCount;
+    private final List<SegmentInfo> segments = new ArrayList<>();
+    private final Map<String, Integer> segmentToNode = new HashMap<>();
+    private final List<Diagnostic> diagnostics = new ArrayList<>();
+    private MetadataStore metadata = MetadataStore.empty();
+    private PmiStore pmi = PmiStore.empty();
+
+    SnapshotBuilder() {
+    }
+
+    int size() {
+        return size;
+    }
+
+    /** Reserves the next {@link NodeId} for a node with the given JT object id. */
+    int addNode(int objectId, NodeKind kind, String name, String nodeType, String typeGuid,
+                Attributes nodeAttributes, GeometryRef geometry, TreeNode legacyNode) {
+        int index = size++;
+        ensureCapacity(size);
+        parents[index] = NO_PARENT;
+        firstChild[index] = 0;
+        childCount[index] = 0;
+        objectIdByIndex[index] = objectId;
+        kinds[index] = kind == null ? NodeKind.UNKNOWN : kind;
+        names[index] = name;
+        nodeTypes[index] = nodeType;
+        typeGuids[index] = typeGuid;
+        attributes[index] = nodeAttributes == null ? Attributes.EMPTY : nodeAttributes;
+        geometryRefs[index] = geometry;
+        legacyNodes[index] = legacyNode;
+        while (pendingChildIds.size() < size) {
+            pendingChildIds.add(null);
+        }
+        pendingChildIds.set(index, new int[0]);
+        indexByObjectId.put(objectId, index);
+        return index;
+    }
+
+    int indexOf(int objectId) {
+        Integer index = indexByObjectId.get(objectId);
+        return index == null ? NO_PARENT : index;
+    }
+
+    /**
+     * Declares the children of a node in traversal order. A child already attached somewhere else
+     * is skipped: JT allows a logical element to be referenced more than once, and the first
+     * reference wins, which is the rule the viewer has always applied.
+     */
+    void linkChildren(int parentIndex, int[] childObjectIds) {
+        if (childObjectIds == null || childObjectIds.length == 0) {
+            return;
+        }
+        pendingChildIds.set(parentIndex, childObjectIds);
+    }
+
+    void setRoots(int[] objectIds) {
+        rootIds = new int[objectIds.length];
+        rootCount = 0;
+        for (int objectId : objectIds) {
+            int index = indexOf(objectId);
+            if (index != NO_PARENT) {
+                rootIds[rootCount++] = index;
+            }
+        }
+    }
+
+    void addSegment(SegmentInfo segment) {
+        segments.add(segment);
+    }
+
+    /**
+     * Records which node a ShapeLOD segment's geometry was attached to, so a caller can go from a
+     * segment in the table of contents back to the node that renders it.
+     */
+    void mapSegmentToNode(String segmentGuid, int nodeIndex) {
+        if (segmentGuid != null) {
+            segmentToNode.put(segmentGuid.toLowerCase(), nodeIndex);
+        }
+    }
+
+    void setMetadata(MetadataStore store) {
+        this.metadata = store == null ? MetadataStore.empty() : store;
+    }
+
+    void setPmi(PmiStore store) {
+        this.pmi = store == null ? PmiStore.empty() : store;
+    }
+
+    void addDiagnostic(Diagnostic diagnostic) {
+        diagnostics.add(diagnostic);
+    }
+
+    /**
+     * Freezes the staged tables into a snapshot. Child lists are concatenated into one flat array
+     * so a node's children are a contiguous {@code (firstChild, childCount)} range, which is the
+     * layout the renderer will read straight off the graph tables.
+     */
+    JtSnapshot build(Path path, FileHeaderRecord fileHeader, JtReadOptions options) {
+        int[] childSlots = new int[size];
+        int cursor = 0;
+        for (int index = 0; index < size; index++) {
+            int[] childObjectIds = pendingChildIds.get(index);
+            int written = 0;
+            for (int objectId : childObjectIds) {
+                int childIndex = indexOf(objectId);
+                if (childIndex == NO_PARENT || parents[childIndex] != NO_PARENT) {
+                    continue;
+                }
+                parents[childIndex] = index;
+                childSlots[cursor + written++] = childIndex;
+            }
+            firstChild[index] = cursor;
+            childCount[index] = written;
+            cursor += written;
+        }
+
+        int[] trimmedRoots = new int[rootCount];
+        System.arraycopy(rootIds, 0, trimmedRoots, 0, rootCount);
+        int[] trimmedSlots = new int[cursor];
+        System.arraycopy(childSlots, 0, trimmedSlots, 0, cursor);
+
+        return new JtSnapshot(path, fileHeader, options, this,
+                trim(parents), trim(firstChild), trim(childCount), trimmedSlots, trim(objectIdByIndex),
+                trim(kinds), trim(names), trim(nodeTypes), trim(typeGuids),
+                trim(attributes), trim(geometryRefs), trim(legacyNodes),
+                trimmedRoots);
+    }
+
+    private int[] trim(int[] values) {
+        return java.util.Arrays.copyOf(values, size);
+    }
+
+    private <T> T[] trim(T[] values) {
+        @SuppressWarnings("unchecked")
+        T[] out = (T[]) java.lang.reflect.Array.newInstance(values.getClass().getComponentType(), size);
+        System.arraycopy(values, 0, out, 0, size);
+        return out;
+    }
+
+    private void ensureCapacity(int required) {
+        if (required <= parents.length) {
+            return;
+        }
+        int next = parents.length * 2;
+        while (next < required) {
+            next *= 2;
+        }
+        parents = java.util.Arrays.copyOf(parents, next);
+        firstChild = java.util.Arrays.copyOf(firstChild, next);
+        childCount = java.util.Arrays.copyOf(childCount, next);
+        objectIdByIndex = java.util.Arrays.copyOf(objectIdByIndex, next);
+        kinds = java.util.Arrays.copyOf(kinds, next);
+        names = java.util.Arrays.copyOf(names, next);
+        nodeTypes = java.util.Arrays.copyOf(nodeTypes, next);
+        typeGuids = java.util.Arrays.copyOf(typeGuids, next);
+        attributes = java.util.Arrays.copyOf(attributes, next);
+        geometryRefs = java.util.Arrays.copyOf(geometryRefs, next);
+        legacyNodes = java.util.Arrays.copyOf(legacyNodes, next);
+    }
+
+    // Package-private table access for JtSnapshot's constructor.
+    int[] parentsTable() {
+        return parents;
+    }
+
+    int[] firstChildTable() {
+        return firstChild;
+    }
+
+    int[] childCountTable() {
+        return childCount;
+    }
+
+    int[] objectIdTable() {
+        return objectIdByIndex;
+    }
+
+    NodeKind[] kindTable() {
+        return kinds;
+    }
+
+    String[] nameTable() {
+        return names;
+    }
+
+    String[] nodeTypeTable() {
+        return nodeTypes;
+    }
+
+    String[] typeGuidTable() {
+        return typeGuids;
+    }
+
+    Attributes[] attributeTable() {
+        return attributes;
+    }
+
+    GeometryRef[] geometryTable() {
+        return geometryRefs;
+    }
+
+    TreeNode[] legacyTable() {
+        return legacyNodes;
+    }
+
+    int[] rootIds() {
+        return rootIds;
+    }
+
+    List<SegmentInfo> segments() {
+        return segments;
+    }
+
+    Map<String, Integer> segmentToNode() {
+        return segmentToNode;
+    }
+
+    MetadataStore metadata() {
+        return metadata;
+    }
+
+    PmiStore pmi() {
+        return pmi;
+    }
+
+    List<Diagnostic> diagnostics() {
+        return diagnostics;
+    }
+}
