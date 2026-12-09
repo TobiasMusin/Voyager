@@ -18,7 +18,7 @@ import com.dslplatform.json.DslJson;
 import com.dslplatform.json.JsonWriter;
 import com.dslplatform.json.NumberConverter;
 
-import io.github.tomusin.lodDataRecords.DualVFMeshTopologyDecoder;
+import io.github.tomusin.voyager.core.codec.DualVFMeshTopologyDecoder;
 import io.github.tomusin.voyager.datastructures.TreeNode;
 
 /**

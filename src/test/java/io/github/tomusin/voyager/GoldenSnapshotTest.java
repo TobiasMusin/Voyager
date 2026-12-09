@@ -1,0 +1,293 @@
+package io.github.tomusin.voyager;
+
+import io.github.tomusin.voyager.core.codec.DualVFMeshTopologyDecoder;
+import io.github.tomusin.voyager.datastructures.TreeNode;
+import io.github.tomusin.voyager.readers.JTReader;
+import org.junit.jupiter.api.DynamicNode;
+import org.junit.jupiter.api.TestFactory;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.DynamicContainer.dynamicContainer;
+import static org.junit.jupiter.api.DynamicTest.dynamicTest;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+/**
+ * Freezes what the reader currently produces, so the Voyager Core refactor (decode-once
+ * geometry, {@code JtSnapshot}, parallel parse) can be checked for behavioural parity instead
+ * of eyeballed render comparisons.
+ *
+ * <p>Per fixture it records structural counts plus an order-independent checksum of the
+ * dequantized position and normal buffers. Expected values live in
+ * {@code src/test/resources/golden/geometry-golden.txt} and are committed; the fixtures
+ * themselves are not all committed, so the external corpus is only checked when
+ * {@code -Dvoyager.fixtures=<dir>} points at it.</p>
+ *
+ * <p>Run {@code -Dvoyager.golden.update=true} to rewrite the golden file after an intentional
+ * change, then review the diff.</p>
+ */
+class GoldenSnapshotTest {
+
+	/** System property naming the directory holding the uncommitted JT corpus. */
+	static final String FIXTURES_PROP = "voyager.fixtures";
+	/** Set to {@code true} to regenerate the golden file instead of verifying it. */
+	static final String UPDATE_PROP = "voyager.golden.update";
+
+	private static final Path GOLDEN_FILE =
+			Path.of("src", "test", "resources", "golden", "geometry-golden.txt");
+
+	/**
+	 * Fixtures that ship with the repository, so the test always has something real to check
+	 * without the external corpus. Listed explicitly rather than globbed: the ten
+	 * {@code example_block_jt10.3 - Kopie (N).jt} files are byte-identical duplicates and
+	 * scoring the same bytes ten times only inflates the signal.
+	 */
+	private static final List<String> COMMITTED_FIXTURES = List.of(
+			"src/main/resources/9.5/CoffeeMaker.jt",
+			"src/main/resources/example_block_jt10.3.jt");
+
+	/**
+	 * Subtrees of the external corpus that mirror others byte-for-byte, skipped so the same
+	 * bytes are not measured twice. Mirrors the dedup the render-parity harness does.
+	 */
+	private static final List<String> EXCLUDED_CORPUS_DIRS = List.of("CAD-Files");
+
+	@TestFactory
+	Stream<DynamicNode> goldenSnapshots() throws IOException {
+		List<Path> fixtures = resolveFixtures();
+		assumeTrue(!fixtures.isEmpty(),
+				"No JT fixtures found; set -D" + FIXTURES_PROP + "=<dir> to include the external corpus.");
+
+		// Snapshots are taken up front so that rewriting the golden file cannot race the
+		// dynamic tests that assert against it.
+		Map<String, Snapshot> actual = new LinkedHashMap<>();
+		for (Path fixture : fixtures) {
+			actual.put(fixtureKey(fixture), takeSnapshot(fixture));
+		}
+
+		if (Boolean.getBoolean(UPDATE_PROP)) {
+			writeGoldenFile(actual);
+			List<DynamicNode> done = List.of(
+					dynamicTest("captured " + actual.size() + " fixtures", () -> { }));
+			return Stream.of(dynamicContainer("golden snapshots (golden file rewritten)",
+					done.stream()));
+		}
+
+		Map<String, Snapshot> expected = readGoldenFile();
+		List<DynamicNode> tests = new ArrayList<>();
+		for (Map.Entry<String, Snapshot> entry : actual.entrySet()) {
+			String key = entry.getKey();
+			Snapshot shot = entry.getValue();
+			Snapshot want = expected.get(key);
+			tests.add(dynamicTest(key, () -> {
+				assumeTrue(want != null, () -> "No golden entry for " + key + " yet; run with -D"
+						+ UPDATE_PROP + "=true to capture it.");
+				assertEquals(want, shot, () -> "Geometry drift for fixture " + key);
+			}));
+		}
+		return Stream.of(dynamicContainer("golden snapshots", tests.stream()));
+	}
+
+	// ---- fixture discovery ----------------------------------------------------------------
+
+	private static List<Path> resolveFixtures() {
+		List<Path> fixtures = new ArrayList<>();
+		for (String relative : COMMITTED_FIXTURES) {
+			Path p = Path.of(relative);
+			if (Files.isRegularFile(p)) fixtures.add(p);
+		}
+
+		String dir = System.getProperty(FIXTURES_PROP);
+		if (dir != null && !dir.isBlank()) {
+			Path root = Path.of(dir);
+			assumeTrue(Files.isDirectory(root), "Corpus directory " + root + " does not exist.");
+			try (Stream<Path> walk = Files.walk(root)) {
+				walk.filter(Files::isRegularFile)
+						.filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".jt"))
+						.filter(p -> containsNoExcludedDir(root.relativize(p)))
+						.sorted(Comparator.comparing(GoldenSnapshotTest::fixtureKey))
+						.forEach(fixtures::add);
+			} catch (IOException e) {
+				throw new UncheckedIOException("Failed to walk corpus " + root, e);
+			}
+		}
+		return fixtures;
+	}
+
+	private static boolean containsNoExcludedDir(Path relative) {
+		for (Path part : relative) {
+			if (EXCLUDED_CORPUS_DIRS.contains(part.toString())) return false;
+		}
+		return true;
+	}
+
+	/**
+	 * Stable identity for a fixture. Corpus files are keyed by file name only, so moving a file
+	 * inside the corpus does not orphan its golden entry; committed fixtures keep their path
+	 * because their names are generic.
+	 */
+	private static String fixtureKey(Path fixture) {
+		boolean committed = COMMITTED_FIXTURES.stream()
+				.anyMatch(c -> Path.of(c).normalize().toString()
+						.equalsIgnoreCase(fixture.normalize().toString()));
+		return committed
+				? fixture.normalize().toString().replace('\\', '/')
+				: fixture.getFileName().toString();
+	}
+
+	// ---- snapshot --------------------------------------------------------------------------
+
+	private record Snapshot(int nodes,
+	                        String nodeTypes,
+	                        int geometryNodes,
+	                        int vertices,
+	                        int triangles,
+	                        int corners,
+	                        int normalVertices,
+	                        long positionHash,
+	                        long normalHash) {
+
+		String toLine() {
+			return String.join("\t",
+					"nodes=" + nodes,
+					"types=" + nodeTypes,
+					"geom=" + geometryNodes,
+					"verts=" + vertices,
+					"tris=" + triangles,
+					"corners=" + corners,
+					"normals=" + normalVertices,
+					"pos=" + Long.toHexString(positionHash),
+					"norm=" + Long.toHexString(normalHash));
+		}
+
+		static Snapshot fromLine(String line) {
+			Map<String, String> f = new TreeMap<>();
+			for (String token : line.split("\t")) {
+				int eq = token.indexOf('=');
+				if (eq > 0) f.put(token.substring(0, eq), token.substring(eq + 1));
+			}
+			return new Snapshot(
+					Integer.parseInt(f.get("nodes")),
+					f.get("types"),
+					Integer.parseInt(f.get("geom")),
+					Integer.parseInt(f.get("verts")),
+					Integer.parseInt(f.get("tris")),
+					Integer.parseInt(f.getOrDefault("corners", "0")),
+					Integer.parseInt(f.get("normals")),
+					Long.parseUnsignedLong(f.get("pos"), 16),
+					Long.parseUnsignedLong(f.get("norm"), 16));
+		}
+	}
+
+	private static Snapshot takeSnapshot(Path fixture) {
+		JTReader reader = new JTReader();
+		reader.startReading(fixture);
+
+		Map<Integer, TreeNode> allNodes = reader.getTreeNodeMap();
+		Map<String, Integer> typeCounts = new TreeMap<>();
+		for (TreeNode node : allNodes.values()) {
+			typeCounts.merge(node.nodeType, 1, Integer::sum);
+		}
+
+		List<TreeNode> withGeometry = new ArrayList<>();
+		for (TreeNode root : reader.getRootNodes()) {
+			withGeometry.addAll(root.findNodesWithGeometry());
+		}
+
+		int vertices = 0, triangles = 0, corners = 0, normalVertices = 0;
+		long posHash = 0, normHash = 0;
+
+		for (TreeNode node : withGeometry) {
+			float[][] pos = node.getVertexCoordinates();
+			if (pos != null && pos.length == 3) {
+				vertices += pos[0].length;
+				posHash = mix(posHash, pos);
+			}
+			int[] idx = node.getTriangleIndices();
+			if (idx != null) triangles += idx.length / 3;
+
+			DualVFMeshTopologyDecoder.CornerIndices ci = node.getCornerIndices();
+			if (ci != null) corners += ci.normalIndices().length;
+
+			float[][] nrm = node.getVertexNormals();
+			if (nrm != null && nrm.length == 3) {
+				normalVertices += nrm[0].length;
+				normHash = mix(normHash, nrm);
+			}
+		}
+
+		String types = typeCounts.entrySet().stream()
+				.map(e -> e.getKey() + ":" + e.getValue())
+				.reduce((a, b) -> a + "," + b)
+				.orElse("");
+
+		return new Snapshot(allNodes.size(), types, withGeometry.size(),
+				vertices, triangles, corners, normalVertices, posHash, normHash);
+	}
+
+	/**
+	 * FNV-1a per vertex over the raw IEEE-754 bits of its components, summed into the seed.
+	 * Summation is commutative, so the checksum is independent of vertex order: it guards the
+	 * decoded values, not the traversal order. A refactor that reorders vertices without
+	 * changing their coordinates still matches; one that flips a single bit anywhere does not.
+	 */
+	private static long mix(long seed, float[][] buffer) {
+		int components = buffer.length;
+		if (components == 0) return seed;
+		int vertexCount = buffer[0].length;
+		long sum = seed;
+		for (int i = 0; i < vertexCount; i++) {
+			long h = 0xcbf29ce484222325L;
+			for (int c = 0; c < components; c++) {
+				h ^= (Float.floatToRawIntBits(buffer[c][i]) & 0xffffffffL);
+				h *= 0x100000001b3L;
+			}
+			sum += h;
+		}
+		return sum;
+	}
+
+	// ---- golden file -----------------------------------------------------------------------
+
+	private static Map<String, Snapshot> readGoldenFile() throws IOException {
+		Map<String, Snapshot> map = new LinkedHashMap<>();
+		if (!Files.isRegularFile(GOLDEN_FILE)) return map;
+		for (String line : Files.readAllLines(GOLDEN_FILE, StandardCharsets.UTF_8)) {
+			String s = line.trim();
+			if (s.isEmpty() || s.startsWith("#")) continue;
+			int tab = s.indexOf('\t');
+			if (tab < 0) continue;
+			map.put(s.substring(0, tab), Snapshot.fromLine(s.substring(tab + 1)));
+		}
+		return map;
+	}
+
+	private static void writeGoldenFile(Map<String, Snapshot> snapshots) {
+		try {
+			Files.createDirectories(GOLDEN_FILE.getParent());
+			StringBuilder sb = new StringBuilder();
+			sb.append("# Voyager geometry golden snapshot.\n");
+			sb.append("# Fields are tab separated. One line per fixture: <key>\tnodes=..\ttypes=..\tgeom=..\tverts=..\ttris=..\tcorners=..\tnormals=..\tpos=..\tnorm=..\n");
+			sb.append("# Regenerate with -D").append(UPDATE_PROP).append("=true and review the diff before committing.\n");
+			for (Map.Entry<String, Snapshot> e : snapshots.entrySet()) {
+				sb.append(e.getKey()).append('\t').append(e.getValue().toLine()).append('\n');
+			}
+			Files.writeString(GOLDEN_FILE, sb.toString(), StandardCharsets.UTF_8);
+		} catch (IOException e) {
+			throw new UncheckedIOException(e);
+		}
+	}
+}

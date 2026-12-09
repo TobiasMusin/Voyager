@@ -7,12 +7,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import io.github.tomusin.lodDataRecords.CompressedVertexCoordinateArrayRecord;
-import io.github.tomusin.lodDataRecords.CompressedVertexNormalArrayRecord;
-import io.github.tomusin.lodDataRecords.DualVFMeshTopologyDecoder;
-import io.github.tomusin.lodDataRecords.TopologicallyCompressedRepDataRecord;
-import io.github.tomusin.lodDataRecords.VertexShapeLODDataRecord;
-import io.github.tomusin.lodElements.TriStripSetShapeLODElementRecord;
+import io.github.tomusin.voyager.core.codec.CompressedVertexCoordinateArrayRecord;
+import io.github.tomusin.voyager.core.codec.CompressedVertexNormalArrayRecord;
+import io.github.tomusin.voyager.core.codec.DualVFMeshTopologyDecoder;
+import io.github.tomusin.voyager.core.codec.TopologicallyCompressedRepDataRecord;
+import io.github.tomusin.voyager.core.codec.VertexShapeLODDataRecord;
+import io.github.tomusin.voyager.core.codec.TriStripSetShapeLODElementRecord;
 
 public class TreeNode {
     public int objectID;

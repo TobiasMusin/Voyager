@@ -7,11 +7,11 @@ import java.util.Set;
 
 import org.tinylog.Logger;
 
-import io.github.tomusin.lsgDataRecords.BaseNodeDataRecord;
-import io.github.tomusin.lsgDataRecords.BaseShapeDataRecord;
-import io.github.tomusin.lsgDataRecords.GroupNodeDataRecord;
-import io.github.tomusin.lsgElements.PartitionNodeElementRecord;
-import io.github.tomusin.lsgElements.PropertyAtomElements.BasePropertyAtomDataRecord;
+import io.github.tomusin.voyager.core.codec.BaseNodeDataRecord;
+import io.github.tomusin.voyager.core.codec.BaseShapeDataRecord;
+import io.github.tomusin.voyager.core.codec.GroupNodeDataRecord;
+import io.github.tomusin.voyager.core.codec.PartitionNodeElementRecord;
+import io.github.tomusin.voyager.core.codec.BasePropertyAtomDataRecord;
 import io.github.tomusin.voyager.datastructures.BBoxF32;
 import io.github.tomusin.voyager.datastructures.LogicalElementHeaderRecord;
 import io.github.tomusin.voyager.datastructures.NodeCountRangeRecord;

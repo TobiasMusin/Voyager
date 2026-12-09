@@ -1,6 +1,6 @@
 package io.github.tomusin.voyager.viewer;
 
-import io.github.tomusin.lodDataRecords.CompressedVertexCoordinateArrayRecord;
+import io.github.tomusin.voyager.core.codec.CompressedVertexCoordinateArrayRecord;
 
 import org.joml.Matrix4f;
 import org.joml.Vector3f;

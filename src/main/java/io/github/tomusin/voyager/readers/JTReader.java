@@ -14,7 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import org.tinylog.Logger;
 
-import io.github.tomusin.lodElements.TriStripSetShapeLODElementRecord;
+import io.github.tomusin.voyager.core.codec.TriStripSetShapeLODElementRecord;
 import io.github.tomusin.voyager.datastructures.BufferDeserializable;
 import io.github.tomusin.voyager.datastructures.TreeNode;
 import io.github.tomusin.voyager.fileRecords.FileHeaderRecord;
@@ -174,11 +174,11 @@ public class JTReader {
 	 */
 	private Set<Integer> getChildObjectIDs(BufferDeserializable obj) {
 		return switch (obj) {
-			case io.github.tomusin.lsgElements.GroupNodeElementRecord g -> g.grouNodeDataRecord().childNodeObjectIDSet();
-			case io.github.tomusin.lsgElements.MetaDataNodeElementRecord m -> m.metaDataNodeDataRecord().groupNodeDataRecord().childNodeObjectIDSet();
-			case io.github.tomusin.lsgElements.PartitionNodeElementRecord p -> p.groupNodeDataRecord().childNodeObjectIDSet();
-			case io.github.tomusin.lsgElements.PartNodeElementRecord p -> p.metaDataNodeDataRecord().groupNodeDataRecord().childNodeObjectIDSet();
-			case io.github.tomusin.lsgElements.RangeLODNodeElementRecord r -> r.lodNodeDataRecord().groupNodeDataRecord().childNodeObjectIDSet();
+			case io.github.tomusin.voyager.core.codec.GroupNodeElementRecord g -> g.grouNodeDataRecord().childNodeObjectIDSet();
+			case io.github.tomusin.voyager.core.codec.MetaDataNodeElementRecord m -> m.metaDataNodeDataRecord().groupNodeDataRecord().childNodeObjectIDSet();
+			case io.github.tomusin.voyager.core.codec.PartitionNodeElementRecord p -> p.groupNodeDataRecord().childNodeObjectIDSet();
+			case io.github.tomusin.voyager.core.codec.PartNodeElementRecord p -> p.metaDataNodeDataRecord().groupNodeDataRecord().childNodeObjectIDSet();
+			case io.github.tomusin.voyager.core.codec.RangeLODNodeElementRecord r -> r.lodNodeDataRecord().groupNodeDataRecord().childNodeObjectIDSet();
 			default -> Set.of();
 		};
 	}
