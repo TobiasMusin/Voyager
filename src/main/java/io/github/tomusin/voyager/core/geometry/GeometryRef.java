@@ -1,0 +1,237 @@
+package io.github.tomusin.voyager.core.geometry;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.util.Objects;
+
+import org.tinylog.Logger;
+
+import io.github.tomusin.voyager.core.codec.CompressedVertexCoordinateArrayRecord;
+import io.github.tomusin.voyager.core.codec.CompressedVertexNormalArrayRecord;
+import io.github.tomusin.voyager.core.codec.DualVFMeshTopologyDecoder;
+import io.github.tomusin.voyager.core.codec.TopologicallyCompressedRepDataRecord;
+import io.github.tomusin.voyager.core.codec.TriStripSetShapeLODElementRecord;
+
+/**
+ * Handle on the geometry of one ShapeLOD element.
+ *
+ * <p>The compressed records stay as they were parsed; the expensive work (dequantizing the
+ * coordinate and normal streams and rebuilding the dual VFMesh) happens at most once per tier
+ * and its result is kept off-heap in an {@link Arena} owned by this handle. Every accessor on
+ * the tree reads from that memoised result instead of decoding again.
+ *
+ * <p>Decoding is split in two stages so that a file with damaged topology streams still yields
+ * its coordinates: reading positions and normals never touches the topology decoder, while the
+ * index streams do. A stage that fails is not cached, so a retry re-attempts it and reports the
+ * same error.
+ */
+public final class GeometryRef implements AutoCloseable {
+
+    private final TriStripSetShapeLODElementRecord lodGeometry;
+    private final Arena arena;
+
+    // Stage 1: vertex attributes.
+    private MemorySegment positions = GeometryCodec.NULL;
+    private MemorySegment normals = GeometryCodec.NULL;
+    private int vertexCount;
+    private int positionComponentCount;
+    private int normalCount;
+    private boolean attributesDecoded;
+
+    // Stage 2: index streams.
+    private MemorySegment triangles = GeometryCodec.NULL;
+    private MemorySegment corners = GeometryCodec.NULL;
+    private MemorySegment cornerNormals = GeometryCodec.NULL;
+    private boolean topologyDecoded;
+
+    public GeometryRef(TriStripSetShapeLODElementRecord lodGeometry) {
+        this(lodGeometry, Arena.ofShared());
+    }
+
+    /**
+     * Creates a handle that allocates its decoded geometry in a caller-supplied arena. A caller
+     * that loads many files can hand down one arena per file and release everything at once.
+     */
+    public GeometryRef(TriStripSetShapeLODElementRecord lodGeometry, Arena arena) {
+        this.lodGeometry = Objects.requireNonNull(lodGeometry, "lodGeometry");
+        this.arena = Objects.requireNonNull(arena, "arena");
+    }
+
+    /** The compressed ShapeLOD element this handle decodes. */
+    public TriStripSetShapeLODElementRecord lodGeometry() {
+        return lodGeometry;
+    }
+
+    /**
+     * Number of LOD tiers reachable from this element. A topological ShapeLOD element carries a
+     * single tier; coarser levels are separate ShapeLOD segments linked to their own tree nodes.
+     */
+    public int lodCount() {
+        return 1;
+    }
+
+    /**
+     * The fully decoded mesh: positions, authored normals and both index streams. Null when this
+     * element carries no topological representation, which is a shape the format allows; a
+     * representation that fails to decode is an error and is reported as one.
+     */
+    public MeshView mesh() {
+        if (representation() == null) return null;
+        ensureTopology();
+        return new MeshView(PrimitiveTopology.TRIANGLES, vertexCount, positionComponentCount,
+                normalCount, positions, normals, triangles, corners, cornerNormals);
+    }
+
+    /** Decodes the mesh of tier {@code tier}. Only tier 0 exists for a ShapeLOD element. */
+    public MeshView decode(int tier) {
+        if (tier < 0 || tier >= lodCount()) {
+            throw new IllegalArgumentException("LOD tier " + tier + " out of range for " + lodCount() + " tier(s)");
+        }
+        MeshView mesh = mesh();
+        if (mesh == null) throw new IllegalArgumentException("Topological representation is missing");
+        return mesh;
+    }
+
+    /** Number of vertices in the position stream. Decodes the coordinates if needed. */
+    public synchronized int vertexCount() {
+        ensureAttributes();
+        return vertexCount;
+    }
+
+    /** Number of authored normals in the normal stream. Decodes the coordinates if needed. */
+    public synchronized int normalCount() {
+        ensureAttributes();
+        return normalCount;
+    }
+
+    /**
+     * Number of coordinate components actually stored per vertex. JT allows fewer than three;
+     * consumers treat anything below three as "no usable positions".
+     */
+    public synchronized int positionComponentCount() {
+        ensureAttributes();
+        return positionComponentCount;
+    }
+
+    /**
+     * Planar position stream, {@code [x..., y..., z...]}, or {@link MemorySegment#NULL} when the
+     * element carries no coordinates.
+     */
+    public synchronized MemorySegment positions() {
+        ensureAttributes();
+        return positions;
+    }
+
+    /**
+     * Planar authored-normal stream, or {@link MemorySegment#NULL} when the element carries no
+     * normal array. The common case: most JT files store only positions.
+     */
+    public synchronized MemorySegment normals() {
+        ensureAttributes();
+        return normals;
+    }
+
+    /** Triangle vertex indices, or {@link MemorySegment#NULL} when the topology cannot be decoded. */
+    public synchronized MemorySegment triangles() {
+        ensureTopology();
+        return triangles;
+    }
+
+    /** Corner vertex indices, or {@link MemorySegment#NULL} when the topology cannot be decoded. */
+    public synchronized MemorySegment corners() {
+        ensureTopology();
+        return corners;
+    }
+
+    /**
+     * Corner normal indices, parallel to {@link #corners()}; a negative entry means the corner
+     * carries no authored normal.
+     */
+    public synchronized MemorySegment cornerNormals() {
+        ensureTopology();
+        return cornerNormals;
+    }
+
+    /** The raw corner index streams, for callers that want them on the heap. */
+    public synchronized DualVFMeshTopologyDecoder.CornerIndices cornerIndices() {
+        ensureTopology();
+        return new DualVFMeshTopologyDecoder.CornerIndices(readInts(corners), readInts(cornerNormals));
+    }
+
+    /** The topological representation of this element, or null when it has none. */
+    public TopologicallyCompressedRepDataRecord representation() {
+        if (lodGeometry.vertexShapeLODDataRecord() == null) return null;
+        if (lodGeometry.vertexShapeLODDataRecord().topoMeshTopologicallyCompressedLODDataRecord() == null) return null;
+        return lodGeometry.vertexShapeLODDataRecord().topoMeshTopologicallyCompressedLODDataRecord()
+                .topologicallyCompressedRepDataRecord();
+    }
+
+    private void ensureAttributes() {
+        if (attributesDecoded) return;
+        TopologicallyCompressedRepDataRecord rep = representation();
+        CompressedVertexCoordinateArrayRecord coordArray = null;
+        CompressedVertexNormalArrayRecord normalArray = null;
+        if (rep != null && rep.topologicallyCompressedVertexRecords() != null) {
+            coordArray = rep.topologicallyCompressedVertexRecords().compressedVertexCoordinateArray();
+            normalArray = rep.topologicallyCompressedVertexRecords().compressedVertexNormalArray();
+        }
+
+        float[][] coords = coordArray != null ? coordArray.dequantize() : null;
+        float[][] norms = normalArray != null ? normalArray.dequantize() : null;
+
+        // The first component is authoritative for the vertex count: every consumer bounds its
+        // reads by it, so a stream whose other components differ in length is padded or trimmed
+        // to it rather than read out of bounds. The component count is kept separately because a
+        // stream may carry fewer than three axes, and consumers treat that as "no positions".
+        vertexCount = (coords != null && coords.length > 0 && coords[0] != null) ? coords[0].length : 0;
+        positionComponentCount = coords == null ? 0 : coords.length;
+        normalCount = (norms != null && norms.length > 0 && norms[0] != null) ? norms[0].length : 0;
+
+        positions = vertexCount > 0 ? GeometryCodec.putPlanarFloats(arena, coords, vertexCount) : GeometryCodec.NULL;
+        normals = normalCount > 0 ? GeometryCodec.putPlanarFloats(arena, norms, normalCount) : GeometryCodec.NULL;
+        attributesDecoded = true;
+
+        Logger.debug("Decoded vertex attributes of node geometry: {} vertices, {} authored normals",
+                vertexCount, normalCount);
+    }
+
+    private void ensureTopology() {
+        if (topologyDecoded) return;
+        ensureAttributes();
+        TopologicallyCompressedRepDataRecord rep = representation();
+        if (rep == null) {
+            throw new IllegalArgumentException("Topological representation is missing");
+        }
+        int[] triangleIndices = DualVFMeshTopologyDecoder.decodeTriangleIndices(rep, vertexCount);
+        DualVFMeshTopologyDecoder.CornerIndices cornerIndices = DualVFMeshTopologyDecoder.decodeCornerIndices(rep);
+
+        triangles = GeometryCodec.putInts(arena, triangleIndices);
+        corners = GeometryCodec.putInts(arena, cornerIndices.vertexIndices());
+        cornerNormals = GeometryCodec.putInts(arena, cornerIndices.normalIndices());
+        topologyDecoded = true;
+
+        Logger.debug("Decoded topology of node geometry: {} vertices, {} triangles, {} corners",
+                vertexCount, triangleIndices.length / 3, cornerIndices.vertexIndices().length);
+    }
+
+    private static int[] readInts(MemorySegment segment) {
+        if (segment == GeometryCodec.NULL) return new int[0];
+        return segment.toArray(GeometryCodec.JAVA_INT);
+    }
+
+    /** Releases the off-heap memory holding the decoded mesh. */
+    @Override
+    public void close() {
+        positions = GeometryCodec.NULL;
+        normals = GeometryCodec.NULL;
+        triangles = GeometryCodec.NULL;
+        corners = GeometryCodec.NULL;
+        cornerNormals = GeometryCodec.NULL;
+        vertexCount = 0;
+        positionComponentCount = 0;
+        normalCount = 0;
+        attributesDecoded = false;
+        topologyDecoded = false;
+        arena.close();
+    }
+}

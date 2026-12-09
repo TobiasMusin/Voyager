@@ -1,5 +1,6 @@
 package io.github.tomusin.voyager.datastructures;
 
+import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -8,11 +9,12 @@ import java.util.Map;
 import java.util.Set;
 
 import io.github.tomusin.voyager.core.codec.CompressedVertexCoordinateArrayRecord;
-import io.github.tomusin.voyager.core.codec.CompressedVertexNormalArrayRecord;
 import io.github.tomusin.voyager.core.codec.DualVFMeshTopologyDecoder;
 import io.github.tomusin.voyager.core.codec.TopologicallyCompressedRepDataRecord;
-import io.github.tomusin.voyager.core.codec.VertexShapeLODDataRecord;
 import io.github.tomusin.voyager.core.codec.TriStripSetShapeLODElementRecord;
+import io.github.tomusin.voyager.core.geometry.GeometryCodec;
+import io.github.tomusin.voyager.core.geometry.GeometryRef;
+import io.github.tomusin.voyager.core.geometry.MeshView;
 
 public class TreeNode {
     public int objectID;
@@ -33,6 +35,13 @@ public class TreeNode {
 
     /** Geometry from the ShapeLOD0 segment linked to this node (set by JTReader) */
     private TriStripSetShapeLODElementRecord lodGeometry;
+
+    /**
+     * Memoising handle for this node's geometry. Decoding each stream once and keeping it
+     * off-heap is what stops every consumer from re-running the dequantizers and the
+     * dual-mesh topology solver.
+     */
+    private GeometryRef geometryRef;
 
     public TreeNode(int objectID, String type) {
         this.objectID = objectID;
@@ -63,6 +72,7 @@ public class TreeNode {
 
     public void setLodGeometry(TriStripSetShapeLODElementRecord lodGeometry) {
         this.lodGeometry = lodGeometry;
+        this.geometryRef = null;
     }
 
     public TriStripSetShapeLODElementRecord getLodGeometry() {
@@ -70,52 +80,74 @@ public class TreeNode {
     }
 
     /**
+     * Returns the memoising geometry handle for this node, or null when the node carries no
+     * ShapeLOD geometry. The handle decodes each stream at most once and owns the off-heap
+     * arena holding the result.
+     */
+    public GeometryRef geometry() {
+        if (lodGeometry == null) {
+            return null;
+        }
+        if (geometryRef == null) {
+            geometryRef = new GeometryRef(lodGeometry);
+        }
+        return geometryRef;
+    }
+
+    /**
+     * Returns this node's decoded mesh, or null when the node has no topological
+     * representation. Positions, normals and indices live off-heap; see {@link MeshView}.
+     */
+    public MeshView mesh() {
+        GeometryRef ref = geometry();
+        return ref == null || ref.representation() == null ? null : ref.mesh();
+    }
+
+    /**
      * Returns the dequantized vertex coordinates if this node has geometry.
      * Result is float[numComponents][numVertices] (typically [3][N] for X,Y,Z).
-     * Returns null if no geometry is available.
+     * Returns an empty array when no geometry is available.
      */
     public float[][] getVertexCoordinates() {
-        CompressedVertexCoordinateArrayRecord coordArray = getCompressedVertexCoordinateArray();
-        return coordArray != null ? coordArray.dequantize() : null;
+        GeometryRef ref = geometry();
+        return ref == null ? new float[0][0]
+                : GeometryCodec.toPlanarArrays(ref.positions(), ref.positionComponentCount(), ref.vertexCount());
     }
 
     /**
      * Returns the compressed vertex coordinate array record if geometry is available.
      */
     public CompressedVertexCoordinateArrayRecord getCompressedVertexCoordinateArray() {
-        if (lodGeometry != null) {
-            VertexShapeLODDataRecord lod = lodGeometry.vertexShapeLODDataRecord();
-            if (lod.topoMeshTopologicallyCompressedLODDataRecord() != null) {
-                TopologicallyCompressedRepDataRecord rep = lod.topoMeshTopologicallyCompressedLODDataRecord()
-                        .topologicallyCompressedRepDataRecord();
-                if (rep != null && rep.topologicallyCompressedVertexRecords() != null) {
-                    return rep.topologicallyCompressedVertexRecords().compressedVertexCoordinateArray();
-                }
-            }
+        TopologicallyCompressedRepDataRecord rep = getTopologicalRepresentation();
+        if (rep == null || rep.topologicallyCompressedVertexRecords() == null) {
+            return null;
         }
-        return null;
+        return rep.topologicallyCompressedVertexRecords().compressedVertexCoordinateArray();
     }
 
     /** Returns triangle indices reconstructed from this node's topological ShapeLOD data. */
     public int[] getTriangleIndices() {
-        float[][] coordinates = getVertexCoordinates();
-        if (coordinates == null || coordinates.length < 3) return null;
-        TopologicallyCompressedRepDataRecord representation = getTopologicalRepresentation();
-        return representation == null ? null : DualVFMeshTopologyDecoder.decodeTriangleIndices(representation, coordinates[0].length);
+        GeometryRef ref = geometry();
+        if (ref == null || ref.representation() == null) {
+            return new int[0];
+        }
+        MemorySegment triangles = ref.triangles();
+        if (triangles == GeometryCodec.NULL) {
+            return new int[0];
+        }
+        return triangles.toArray(GeometryCodec.JAVA_INT);
     }
 
     /**
      * Returns the authored per-vertex normals dequantized from the normal array record.
-     * Result is float[3][numVertices] in unit length (X,Y,Z). Returns null when the
-     * segment carries no normal array, which is the common case for JT files that
+     * Result is float[3][numVertices] in unit length (X,Y,Z). Returns an empty array when
+     * the segment carries no normal array, which is the common case for JT files that
      * store only the base LOD.
      */
     public float[][] getVertexNormals() {
-        TopologicallyCompressedRepDataRecord rep = getTopologicalRepresentation();
-        if (rep == null || rep.topologicallyCompressedVertexRecords() == null) return null;
-        CompressedVertexNormalArrayRecord normalArray = rep.topologicallyCompressedVertexRecords()
-                .compressedVertexNormalArray();
-        return normalArray != null ? normalArray.dequantize() : null;
+        GeometryRef ref = geometry();
+        return ref == null ? new float[0][0]
+                : GeometryCodec.toPlanarArrays(ref.normals(), 3, ref.normalCount());
     }
 
     /**
@@ -124,15 +156,13 @@ public class TreeNode {
      * authored normal index for each corner, or -1 when the file left that slot unset.
      */
     public DualVFMeshTopologyDecoder.CornerIndices getCornerIndices() {
-        TopologicallyCompressedRepDataRecord representation = getTopologicalRepresentation();
-        return representation == null ? null : DualVFMeshTopologyDecoder.decodeCornerIndices(representation);
+        GeometryRef ref = geometry();
+        return ref == null || ref.representation() == null ? null : ref.cornerIndices();
     }
 
     private TopologicallyCompressedRepDataRecord getTopologicalRepresentation() {
-        if (lodGeometry == null) return null;
-        VertexShapeLODDataRecord lod = lodGeometry.vertexShapeLODDataRecord();
-        if (lod.topoMeshTopologicallyCompressedLODDataRecord() == null) return null;
-        return lod.topoMeshTopologicallyCompressedLODDataRecord().topologicallyCompressedRepDataRecord();
+        GeometryRef ref = geometry();
+        return ref == null ? null : ref.representation();
     }
 
     /**

@@ -18,7 +18,7 @@ import com.dslplatform.json.DslJson;
 import com.dslplatform.json.JsonWriter;
 import com.dslplatform.json.NumberConverter;
 
-import io.github.tomusin.voyager.core.codec.DualVFMeshTopologyDecoder;
+import io.github.tomusin.voyager.core.geometry.MeshView;
 import io.github.tomusin.voyager.datastructures.TreeNode;
 
 /**
@@ -96,18 +96,17 @@ public class GltfExporter {
 
         List<MeshData> meshes = new ArrayList<>();
         for (TreeNode node : geometryNodes) {
-            float[][] coords = node.getVertexCoordinates();
-            if (coords == null || coords.length < 3) continue;
-            float[][] authoredNormals = node.getVertexNormals();
             MeshData mesh = null;
             try {
-                if (authoredNormals != null && authoredNormals.length >= 3 && authoredNormals[0].length > 0) {
+                MeshView view = node.mesh();
+                if (view == null || !view.hasPositions()) continue;
+                if (view.hasNormals()) {
                     // The segment carries authored normals, so un-weld the mesh on its
                     // (vertex, normal) corner pairs and carry the authored normals through.
-                    mesh = buildExplodedMeshData(node, coords, authoredNormals);
+                    mesh = buildExplodedMeshData(node, view);
                     if (normalMode == NormalMode.NORMALIZED) normalizeNormals(mesh.normals);
                 }
-                if (mesh == null) mesh = buildWeldedMeshData(node, coords);
+                if (mesh == null) mesh = buildWeldedMeshData(node, view);
             } catch (IllegalArgumentException exception) {
                 System.err.printf("Skipping geometry node %d: %s%n", node.objectID, exception.getMessage());
                 continue;
@@ -273,36 +272,34 @@ public class GltfExporter {
      * faces with different normals is emitted once per normal. That un-welding is
      * what keeps a hard crease sharp: glTF has no smooth/flat flag, so a welded
      * vertex can only average the normals of every incident face.
-     * Mirrors FerroJT's {@code read_topologically_compressed_data} + {@code UnifiedMesh}.
      */
     @SuppressWarnings("unchecked")
-    private static MeshData buildExplodedMeshData(TreeNode node, float[][] coords, float[][] normals) {        DualVFMeshTopologyDecoder.CornerIndices corners = node.getCornerIndices();
-        if (corners == null) return null;
-        int cornerCount = corners.vertexIndices().length;
+    private static MeshData buildExplodedMeshData(TreeNode node, MeshView view) {
+        int cornerCount = view.cornerCount();
         if (cornerCount == 0 || cornerCount % 3 != 0) return null;
 
-        int uniqueVertices = coords[0].length;
-        int uniqueNormals = normals[0].length;
+        int uniqueVertices = view.vertexCount();
+        int uniqueNormals = view.normalCount();
 
-        // First-seen (vertex, normal) pair ordering, exactly as UnifiedMesh::new builds it.
+        // First-seen (vertex, normal) pair ordering, as the corner stream presents them.
         int[] pairOfCorner = new int[cornerCount];
         int[] pairSource = new int[cornerCount];
         int pairCount = 0;
         Map<Integer, Integer>[] pairs = new HashMap[uniqueVertices];
         for (int corner = 0; corner < cornerCount; corner++) {
-            int vertex = corners.vertexIndices()[corner];
+            int vertex = view.corner(corner);
             if (vertex < 0 || vertex >= uniqueVertices) continue;
             Map<Integer, Integer> byNormal = pairs[vertex];
             if (byNormal == null) {
                 byNormal = new HashMap<>();
                 pairs[vertex] = byNormal;
             }
-            Integer known = byNormal.get(corners.normalIndices()[corner]);
+            Integer known = byNormal.get(view.cornerNormal(corner));
             if (known != null) {
                 pairOfCorner[corner] = known;
                 continue;
             }
-            byNormal.put(corners.normalIndices()[corner], pairCount);
+            byNormal.put(view.cornerNormal(corner), pairCount);
             pairSource[pairCount] = corner;
             pairOfCorner[corner] = pairCount;
             pairCount++;
@@ -321,10 +318,8 @@ public class GltfExporter {
         int pastEnd = 0;
         for (int out = 0; out < pairCount; out++) {
             int corner = pairSource[out];
-            int vertexIndex = corners.vertexIndices()[corner];
-            int normalIndex = corners.normalIndices()[corner];
-            if (!copyComponent(coords, vertexIndex, m.positions, out)) pastEnd++;
-            if (!copyComponent(normals, normalIndex, m.normals, out)) pastEnd++;
+            if (!copyPosition(view, view.corner(corner), m.positions, out)) pastEnd++;
+            if (!copyNormal(view, view.cornerNormal(corner), m.normals, out)) pastEnd++;
 
             for (int c = 0; c < 3; c++) {
                 float x = m.positions[out * 3 + c];
@@ -342,28 +337,30 @@ public class GltfExporter {
     /**
      * Builds a mesh from a topological LOD with no authored normal array: keep the
      * welded vertex list and bake smooth normals from the triangles, the same
-     * cross-product recipe FerroJT's {@code computed_normals} uses for a primitive
-     * that has no NORMAL attribute.
+     * cross-product recipe used for a primitive that has no NORMAL attribute.
      */
-    private static MeshData buildWeldedMeshData(TreeNode node, float[][] coords) {
-        int[] indices = node.getTriangleIndices();
-        if (indices == null || indices.length == 0 || indices.length % 3 != 0) return null;
+    private static MeshData buildWeldedMeshData(TreeNode node, MeshView view) {
+        int indexCount = view.triangleCount();
+        if (indexCount == 0 || indexCount % 3 != 0) return null;
 
-        int n = coords[0].length;
+        int n = view.vertexCount();
         MeshData m = new MeshData();
         m.name = node.nodeName != null ? node.nodeName : "mesh_" + node.objectID;
         m.vertexCount = n;
         m.positions = new float[n * 3];
         m.normals = new float[n * 3];
-        m.indices = indices;
+        m.indices = new int[indexCount];
 
         m.min[0] = Float.MAX_VALUE; m.min[1] = Float.MAX_VALUE; m.min[2] = Float.MAX_VALUE;
         m.max[0] = -Float.MAX_VALUE; m.max[1] = -Float.MAX_VALUE; m.max[2] = -Float.MAX_VALUE;
 
+        for (int i = 0; i < indexCount; i++) {
+            m.indices[i] = view.triangle(i);
+        }
         for (int i = 0; i < n; i++) {
-            float x = Float.isFinite(coords[0][i]) ? coords[0][i] : 0f;
-            float y = Float.isFinite(coords[1][i]) ? coords[1][i] : 0f;
-            float z = Float.isFinite(coords[2][i]) ? coords[2][i] : 0f;
+            float x = finite(view.x(i));
+            float y = finite(view.y(i));
+            float z = finite(view.z(i));
             m.positions[i * 3]     = x;
             m.positions[i * 3 + 1] = y;
             m.positions[i * 3 + 2] = z;
@@ -372,7 +369,7 @@ public class GltfExporter {
             if (z < m.min[2]) m.min[2] = z; if (z > m.max[2]) m.max[2] = z;
         }
 
-        accumulateSmoothNormals(m.positions, indices, m.normals);
+        accumulateSmoothNormals(m.positions, m.indices, m.normals);
         return m;
     }
 
@@ -397,21 +394,38 @@ public class GltfExporter {
     }
 
     /**
-     * Copies one vertex out of a {@code float[component][index]} array into slot
-     * {@code out} of {@code dest}. A negative or out-of-range index reads as zero,
-     * matching FerroJT's {@code copy_component}, and returns whether the index was real.
+     * Copies one vertex out of the position stream into slot {@code out} of {@code dest}.
+     * A negative or out-of-range index reads as zero and returns whether the index was real.
      */
-    private static boolean copyComponent(float[][] source, int index, float[] dest, int out) {
-        int count = source.length >= 3 ? 3 : source.length;
-        if (index < 0 || index >= source[0].length) {
-            for (int c = 0; c < count; c++) dest[out * 3 + c] = 0f;
+    private static boolean copyPosition(MeshView view, int index, float[] dest, int out) {
+        if (index < 0 || index >= view.vertexCount()) {
+            dest[out * 3] = 0f; dest[out * 3 + 1] = 0f; dest[out * 3 + 2] = 0f;
             return false;
         }
-        for (int c = 0; c < count; c++) {
-            float value = source[c][index];
-            dest[out * 3 + c] = Float.isFinite(value) ? value : 0f;
-        }
+        dest[out * 3]     = finite(view.x(index));
+        dest[out * 3 + 1] = finite(view.y(index));
+        dest[out * 3 + 2] = finite(view.z(index));
         return true;
+    }
+
+    /**
+     * Copies one authored normal out of the normal stream into slot {@code out} of
+     * {@code dest}. A negative or out-of-range index reads as zero and returns whether
+     * the index was real.
+     */
+    private static boolean copyNormal(MeshView view, int index, float[] dest, int out) {
+        if (index < 0 || index >= view.normalCount()) {
+            dest[out * 3] = 0f; dest[out * 3 + 1] = 0f; dest[out * 3 + 2] = 0f;
+            return false;
+        }
+        dest[out * 3]     = finite(view.normalComponent(index, 0));
+        dest[out * 3 + 1] = finite(view.normalComponent(index, 1));
+        dest[out * 3 + 2] = finite(view.normalComponent(index, 2));
+        return true;
+    }
+
+    private static float finite(float value) {
+        return Float.isFinite(value) ? value : 0f;
     }
 
     /**
