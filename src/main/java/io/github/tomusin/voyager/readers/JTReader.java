@@ -27,6 +27,7 @@ import io.github.tomusin.voyager.segments.DataSegmentType;
 import io.github.tomusin.voyager.segments.LSGDataSegment;
 import io.github.tomusin.voyager.segments.MetaDataSegment;
 import io.github.tomusin.voyager.segments.ShapeLOD0DataSegment;
+import io.github.tomusin.voyager.utils.Parallel;
 import io.github.tomusin.voyager.utils.ReadFromBufferUtils;
 
 /**
@@ -65,6 +66,16 @@ public class JTReader {
 	private final List<MetaDataSegment> metaDataSegments = new ArrayList<>();
 	/** Shape segment GUID to the object ID of the node its geometry was attached to. */
 	private final Map<String, Integer> segmentToObjectId = new ConcurrentHashMap<>();
+	/** Worker count for segment parsing; 0 means "one per available processor". */
+	private int parallelism;
+
+	/**
+	 * Sets how many segments may be parsed at once. 0 (the default) means one worker per available
+	 * processor, 1 keeps the read strictly sequential.
+	 */
+	public void setParallelism(int workers) {
+		this.parallelism = Math.max(0, workers);
+	}
 
 	/** Table-of-contents rows in file order, available after {@link #startReading(Path)}. */
 	public List<TOCRecord> getTOCRecords() {
@@ -153,8 +164,27 @@ public class JTReader {
 	        Map<String, SegmentHeaderRecord> segmentHeaderMap = new ConcurrentHashMap<>();
 	        Logger.info("----------------------------------------------------------");
 
-	        Arrays.stream(segmentOffsets).forEach(segmentHeaderOffset -> readSegmentHeaderEntry(buffer, segmentHeaderOffset, segmentHeaderMap));
+	        // Segment headers and their payloads are independent per segment, and parsing a payload
+	        // is the bulk of the read, so this is the phase worth spreading over threads. Each row
+	        // lands in its own slot, so the segments end up in exactly the order the offsets were
+	        // walked, whatever that order is, which is what keeps linkGeometryToTree() unchanged.
+	        SegmentParse[] parsed = new SegmentParse[segmentOffsets.length];
+	        Parallel.forEach(parallelism, segmentOffsets.length,
+	                row -> parsed[row] = readSegmentHeaderEntry(buffer, segmentOffsets[row], segmentHeaderMap));
 	        segmentHeaders.putAll(segmentHeaderMap);
+
+	        for (SegmentParse segment : parsed) {
+	            if (segment == null) {
+	                continue;
+	            }
+	            if (segment.lsg() != null) {
+	                lsgSegment = segment.lsg();
+	            } else if (segment.meta() != null) {
+	                metaDataSegments.add(segment.meta());
+	            } else if (segment.shape() != null) {
+	                shapeLOD0Segments.add(segment.shape());
+	            }
+	        }
 
 	        // Link ShapeLOD0 geometry to tree nodes
 	        linkGeometryToTree();
@@ -277,23 +307,33 @@ public class JTReader {
 		Logger.info("Created TOCRecord: {} -> {}", tocRecord, segmentType.getContents());
 	}
 	
-	private void readSegmentHeaderEntry(MappedByteBuffer buffer, int startIndex, Map<String, SegmentHeaderRecord> segmentHeaderMap) {
+	/** The three kinds of segment the reader parses, filled in by {@link #readSegmentHeaderEntry}. */
+	private record SegmentParse(LSGDataSegment lsg, MetaDataSegment meta, ShapeLOD0DataSegment shape) {
+	}
+
+	/**
+	 * Reads one segment header and parses its payload. Thread-safe: the buffer is duplicated for
+	 * this segment alone, so nothing but {@code segmentHeaderMap} is shared, and the caller keeps
+	 * the results in offset order.
+	 */
+	private SegmentParse readSegmentHeaderEntry(MappedByteBuffer buffer, int startIndex, Map<String, SegmentHeaderRecord> segmentHeaderMap) {
 		String segmentGUID = ReadFromBufferUtils.getGUID(buffer, startIndex);
 		int segmentType = buffer.getInt(startIndex + 16);
 		int segmentLength = buffer.getInt(startIndex + 16 + 4);
-		segmentHeaderMap.put(segmentGUID, new SegmentHeaderRecord(segmentGUID, segmentType, segmentLength));
+		SegmentHeaderRecord header = new SegmentHeaderRecord(segmentGUID, segmentType, segmentLength);
+		segmentHeaderMap.put(segmentGUID, header);
 
 		DataSegmentType type = DataSegmentType.getByTypeId(segmentType);
 		int majorVersion = fileHeaderRecord.majorVersion();
 		if (type == DataSegmentType.LOGICAL_SCENE_GRAPH) {
-			lsgSegment = new LSGDataSegment(segmentHeaderMap.get(segmentGUID), buffer.duplicate(), startIndex, fileByteOrder, majorVersion);
+			return new SegmentParse(new LSGDataSegment(header, buffer.duplicate(), startIndex, fileByteOrder, majorVersion), null, null);
 		} else if (type == DataSegmentType.META_DATA) {
-			metaDataSegments.add(new MetaDataSegment(segmentHeaderMap.get(segmentGUID), buffer.duplicate(), startIndex, fileByteOrder, majorVersion));
+			return new SegmentParse(null, new MetaDataSegment(header, buffer.duplicate(), startIndex, fileByteOrder, majorVersion), null);
 		} else if (isShapeSegment(type)) {
 			// Every shape segment (Shape, Shape LOD0..LOD9) holds one tessellation element.
-			ShapeLOD0DataSegment shapeSeg = new ShapeLOD0DataSegment(segmentHeaderMap.get(segmentGUID), buffer.duplicate(), startIndex, fileByteOrder, majorVersion);
-			shapeLOD0Segments.add(shapeSeg);
+			return new SegmentParse(null, null, new ShapeLOD0DataSegment(header, buffer.duplicate(), startIndex, fileByteOrder, majorVersion));
 		}
+		return null;
 	}
 
 	/**

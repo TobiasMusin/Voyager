@@ -53,7 +53,18 @@ public class ReadFromBufferUtils {
 
 	
 	//-----------------------------------
+	/**
+	 * The GUIDs this reader knows how to deserialize. Built once: every segment constructor used to
+	 * allocate its own copy, which is pure garbage now that segments parse in parallel.
+	 */
+	private static final Set<String> KNOWN_GUIDS = buildKnownGuids();
+
+	/** Immutable set of the deserializable element GUIDs. */
 	public static Set<String> formatGUIDs() {
+		return KNOWN_GUIDS;
+	}
+
+	private static Set<String> buildKnownGuids() {
 		String[] guids = {
 	            "0x10dd1035, 0x2ac8, 0x11d1, 0x9b, 0x6b, 0x00, 0x80, 0xc7, 0xbb, 0x59, 0x97",
 	            "0x10dd101b, 0x2ac8, 0x11d1, 0x9b, 0x6b, 0x00, 0x80, 0xc7, 0xbb, 0x59, 0x97",
@@ -107,7 +118,7 @@ public class ReadFromBufferUtils {
             formattedGUIDs.add(formatGUID(guid));
         }
 
-        return formattedGUIDs;
+        return Set.copyOf(formattedGUIDs);
     }
 
     private static String formatGUID(String guid) {

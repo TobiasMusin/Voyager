@@ -17,6 +17,7 @@ import io.github.tomusin.voyager.fileRecords.TOCRecord;
 import io.github.tomusin.voyager.readers.JTReader;
 import io.github.tomusin.voyager.segments.DataSegmentType;
 import io.github.tomusin.voyager.segments.MetaDataSegment;
+import io.github.tomusin.voyager.utils.Parallel;
 
 /**
  * Entry point of Voyager Core. {@link #open(Path)} reads a JT file once and returns an immutable
@@ -75,6 +76,7 @@ public final class JtFile {
         JtReadOptions effective = options == null ? JtReadOptions.defaults() : options;
 
         JTReader reader = new JTReader();
+        reader.setParallelism(effective.parallelism());
         try {
             reader.startReading(path);
         } catch (RuntimeException e) {
@@ -114,22 +116,32 @@ public final class JtFile {
         }
         ordered.sort((a, b) -> Integer.compare(a.objectID, b.objectID));
 
-        for (TreeNode node : ordered) {
-            GeometryRef ref = null;
-            String rejection = null;
-            if (options.decodeGeometry()) {
+        // Pass 1a: decode and validate every candidate mesh. Decoding is the expensive part of
+        // opening a file, and each mesh belongs to exactly one node, so the work spreads cleanly
+        // over the segments. Results land in index-addressed slots, which keeps the dense id
+        // assignment below in object-id order no matter what order the decode ran in.
+        DecodedGeometry[] decoded = new DecodedGeometry[ordered.size()];
+        if (options.decodeGeometry()) {
+            Parallel.forEach(options.parallelism(), ordered.size(), row -> {
+                TreeNode node = ordered.get(row);
                 TriStripSetShapeLODElementRecord lod = node.getLodGeometry();
-                if (lod != null) {
-                    // Reuse the node's own handle so the legacy accessors and the snapshot share one
-                    // decode and one arena, instead of decoding the same segment twice.
-                    GeometryRef candidate = node.geometry(lod, builder.arena,
-                            guidByObjectId.get(node.objectID));
-                    rejection = validate(candidate, options);
-                    if (rejection == null) {
-                        ref = candidate;
-                    }
+                if (lod == null) {
+                    return;
                 }
-            }
+                // Reuse the node's own handle so the legacy accessors and the snapshot share one
+                // decode and one arena, instead of decoding the same segment twice.
+                GeometryRef candidate = node.geometry(lod, builder.arena,
+                        guidByObjectId.get(node.objectID));
+                decoded[row] = new DecodedGeometry(candidate, validate(candidate, options));
+            });
+        }
+
+        // Pass 1b: reserve a dense id for every node. Iterating in a fixed order keeps ids stable
+        // for a given file, which is what makes a recorded golden run comparable.
+        for (int row = 0; row < ordered.size(); row++) {
+            TreeNode node = ordered.get(row);
+            DecodedGeometry geometry = decoded[row];
+            GeometryRef ref = geometry == null || geometry.rejection() != null ? null : geometry.ref();
             int index = builder.addNode(node.objectID,
                     NodeKind.fromElementTypeName(node.nodeType),
                     node.nodeName,
@@ -138,11 +150,11 @@ public final class JtFile {
                     Attributes.of(node.attributes),
                     ref,
                     node);
-            if (rejection != null) {
+            if (geometry != null && geometry.rejection() != null) {
                 // The node stays in the graph; only its unusable mesh is dropped, and the reason is
                 // reported instead of silently handing the caller garbage (P4).
                 diagnostics.add(new Diagnostic(Diagnostic.Severity.ERROR, "geometry.rejected",
-                        rejection, new NodeId(index), guidByObjectId.get(node.objectID)));
+                        geometry.rejection(), new NodeId(index), guidByObjectId.get(node.objectID)));
             }
         }
 
@@ -207,6 +219,10 @@ public final class JtFile {
             return null;
         }
         return TYPE_GUIDS.get(nodeType);
+    }
+
+    /** A decoded mesh and the reason it was rejected, {@code null} rejection meaning it is usable. */
+    private record DecodedGeometry(GeometryRef ref, String rejection) {
     }
 
     /**
