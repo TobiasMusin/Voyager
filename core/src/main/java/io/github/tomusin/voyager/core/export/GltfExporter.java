@@ -10,7 +10,6 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -20,6 +19,7 @@ import com.dslplatform.json.JsonWriter;
 import com.dslplatform.json.NumberConverter;
 
 import io.github.tomusin.voyager.core.geometry.MeshView;
+import io.github.tomusin.voyager.core.hub.SceneSession;
 import io.github.tomusin.voyager.core.model.TreeNode;
 
 /**
@@ -161,15 +161,55 @@ public class GltfExporter {
      * named by {@code format} regardless of the output file's extension.
      */
     public static void export(List<TreeNode> rootNodes, Path outputPath, String lod, NormalMode normals, Format format) throws IOException {
+        List<GeoNode> roots = new ArrayList<>(rootNodes.size());
+        for (TreeNode root : rootNodes) {
+            roots.add(new TreeNodeGeo(root));
+        }
+        exportNodes(roots, outputPath, lod, normals, format);
+    }
+
+    /**
+     * Export what a {@link SceneSession} currently shows. This is the hub path: it walks the session
+     * instead of the file, so nodes the user hid (and everything under them) are left out, and a
+     * session with no edits exports exactly what the file describes.
+     *
+     * @see #export(List, Path, String, NormalMode)
+     */
+    public static void export(SceneSession session, Path outputPath) throws IOException {
+        export(session, outputPath, "finest");
+    }
+
+    /** Export a session with unit-length normals (the default). */
+    public static void export(SceneSession session, Path outputPath, String lod) throws IOException {
+        export(session, outputPath, lod, NormalMode.NORMALIZED);
+    }
+
+    /** Export a session, choosing the container from the output file's extension. */
+    public static void export(SceneSession session, Path outputPath, String lod, NormalMode normals) throws IOException {
+        Format format = Format.fromPath(outputPath);
+        export(session, outputPath, lod, normals, format != null ? format : Format.GLB);
+    }
+
+    /** Export a session, writing the container named by {@code format}. */
+    public static void export(SceneSession session, Path outputPath, String lod, NormalMode normals, Format format) throws IOException {
+        List<GeoNode> roots = new ArrayList<>();
+        for (SceneSession.SceneNode root : session.roots()) {
+            roots.add(new SessionGeo(root));
+        }
+        exportNodes(roots, outputPath, lod, normals, format);
+    }
+
+    private static void exportNodes(List<? extends GeoNode> rootNodes, Path outputPath, String lod,
+            NormalMode normals, Format format) throws IOException {
         LodFilter filter = LodFilter.parse(lod);
         NormalMode normalMode = normals != null ? normals : NormalMode.NORMALIZED;
-        List<TreeNode> geometryNodes = new ArrayList<>();
-        for (TreeNode root : rootNodes) {
+        List<GeoNode> geometryNodes = new ArrayList<>();
+        for (GeoNode root : rootNodes) {
             collectGeometryNodes(root, LodWalk.root(), filter, geometryNodes, new int[1]);
         }
 
         List<MeshData> meshes = new ArrayList<>();
-        for (TreeNode node : geometryNodes) {
+        for (GeoNode node : geometryNodes) {
             MeshData mesh = null;
             try {
                 MeshView view = node.mesh();
@@ -182,7 +222,7 @@ public class GltfExporter {
                 }
                 if (mesh == null) mesh = buildWeldedMeshData(node, view);
             } catch (IllegalArgumentException exception) {
-                System.err.printf("Skipping geometry node %d: %s%n", node.objectID, exception.getMessage());
+                System.err.printf("Skipping geometry node %d: %s%n", node.objectID(), exception.getMessage());
                 continue;
             }
             if (mesh == null) continue;
@@ -322,16 +362,18 @@ public class GltfExporter {
      * @param keptCounter single-element array counting kept meshes, so a parent
      *                    range span can tell whether a tier had anything to draw.
      */
-    private static void collectGeometryNodes(TreeNode node, LodWalk walk, LodFilter filter,
-            List<TreeNode> out, int[] keptCounter) {
+    private static void collectGeometryNodes(GeoNode node, LodWalk walk, LodFilter filter,
+            List<GeoNode> out, int[] keptCounter) {
+        // A hidden node takes its whole subtree with it, exactly as the file's ignore flag does.
+        if (!node.visible()) return;
         if (node.hasGeometry() && filter.keepsGeometry(walk)) {
             out.add(node);
             keptCounter[0]++;
         }
-        boolean span = "RANGE_LOD_NODE_ELEMENT".equals(node.nodeType);
+        boolean span = "RANGE_LOD_NODE_ELEMENT".equals(node.nodeType());
         // A range span's direct children are its tiers, finest-first (level 0 first).
         LodWalk childWalk = span ? new LodWalk(true, 0, true, true) : walk;
-        for (TreeNode child : node.children) {
+        for (GeoNode child : node.geoChildren()) {
             int before = keptCounter[0];
             collectGeometryNodes(child, childWalk.forChild(), filter, out, keptCounter);
             boolean produced = keptCounter[0] > before;
@@ -341,10 +383,141 @@ public class GltfExporter {
                 if (produced) {
                     childWalk = new LodWalk(childWalk.inside, childWalk.level, childWalk.tiers, false);
                 }
-                if ("GROUP_NODE_ELEMENT".equals(child.nodeType)) {
+                if ("GROUP_NODE_ELEMENT".equals(child.nodeType())) {
                     childWalk = new LodWalk(childWalk.inside, childWalk.level + 1, childWalk.tiers, childWalk.keep);
                 }
             }
+        }
+    }
+
+    /**
+     * The exporter's view of one scene-graph node. Both entry points hand the walk this:
+     * {@link TreeNodeGeo} for the legacy tree and {@link SessionGeo} for a
+     * {@link SceneSession}, which is where a user's edits (and the file's own ignore flag)
+     * decide what is in the model at all.
+     */
+    private interface GeoNode {
+        int objectID();
+        String name();
+        String nodeType();
+        List<? extends GeoNode> geoChildren();
+        boolean hasGeometry();
+        MeshView mesh();
+
+        /** Whether this node belongs in the model at all (a hidden node drops its subtree). */
+        boolean visible();
+
+        /** Identity token for this node, used to key the empty-scene graph. */
+        Object key();
+    }
+
+    /** A node of the legacy {@link TreeNode} tree. */
+    private static final class TreeNodeGeo implements GeoNode {
+        private final TreeNode node;
+
+        TreeNodeGeo(TreeNode node) {
+            this.node = node;
+        }
+
+        @Override
+        public int objectID() {
+            return node.objectID;
+        }
+
+        @Override
+        public String name() {
+            return node.nodeName;
+        }
+
+        @Override
+        public String nodeType() {
+            return node.nodeType;
+        }
+
+        @Override
+        public List<? extends GeoNode> geoChildren() {
+            List<? extends TreeNode> children = node.children;
+            List<TreeNodeGeo> wrapped = new ArrayList<>(children.size());
+            for (TreeNode child : children) {
+                wrapped.add(new TreeNodeGeo(child));
+            }
+            return wrapped;
+        }
+
+        @Override
+        public boolean hasGeometry() {
+            return node.hasGeometry();
+        }
+
+        @Override
+        public MeshView mesh() {
+            return node.mesh();
+        }
+
+        @Override
+        public boolean visible() {
+            // The legacy tree carries no visibility of its own; the snapshot's ignore flag
+            // reaches the exporter through the session path instead.
+            return true;
+        }
+
+        @Override
+        public Object key() {
+            return node;
+        }
+    }
+
+    /** A node of a {@link SceneSession}, so the export honours the session's edits. */
+    private static final class SessionGeo implements GeoNode {
+        private final SceneSession.SceneNode node;
+
+        SessionGeo(SceneSession.SceneNode node) {
+            this.node = node;
+        }
+
+        @Override
+        public int objectID() {
+            return node.objectId();
+        }
+
+        @Override
+        public String name() {
+            return node.name();
+        }
+
+        @Override
+        public String nodeType() {
+            return node.nodeType();
+        }
+
+        @Override
+        public List<? extends GeoNode> geoChildren() {
+            List<? extends SceneSession.SceneNode> children = node.children();
+            List<SessionGeo> wrapped = new ArrayList<>(children.size());
+            for (SceneSession.SceneNode child : children) {
+                wrapped.add(new SessionGeo(child));
+            }
+            return wrapped;
+        }
+
+        @Override
+        public boolean hasGeometry() {
+            return node.hasGeometry();
+        }
+
+        @Override
+        public MeshView mesh() {
+            return node.mesh();
+        }
+
+        @Override
+        public boolean visible() {
+            return node.visible();
+        }
+
+        @Override
+        public Object key() {
+            return node.id();
         }
     }
 
@@ -366,7 +539,7 @@ public class GltfExporter {
      * vertex can only average the normals of every incident face.
      */
     @SuppressWarnings("unchecked")
-    private static MeshData buildExplodedMeshData(TreeNode node, MeshView view) {
+    private static MeshData buildExplodedMeshData(GeoNode node, MeshView view) {
         int cornerCount = view.cornerCount();
         if (cornerCount == 0 || cornerCount % 3 != 0) return null;
 
@@ -398,7 +571,7 @@ public class GltfExporter {
         }
 
         MeshData m = new MeshData();
-        m.name = node.nodeName != null ? node.nodeName : "mesh_" + node.objectID;
+        m.name = node.name() != null ? node.name() : "mesh_" + node.objectID();
         m.vertexCount = pairCount;
         m.positions = new float[pairCount * 3];
         m.normals = new float[pairCount * 3];
@@ -421,7 +594,7 @@ public class GltfExporter {
         }
         if (pastEnd != 0) {
             System.err.printf("Node %d names %d components outside its decoded arrays (%d vertices, %d normals); they read as zero.%n",
-                    node.objectID, pastEnd, uniqueVertices, uniqueNormals);
+                    node.objectID(), pastEnd, uniqueVertices, uniqueNormals);
         }
         return m;
     }
@@ -431,13 +604,13 @@ public class GltfExporter {
      * welded vertex list and bake smooth normals from the triangles, the same
      * cross-product recipe used for a primitive that has no NORMAL attribute.
      */
-    private static MeshData buildWeldedMeshData(TreeNode node, MeshView view) {
+    private static MeshData buildWeldedMeshData(GeoNode node, MeshView view) {
         int indexCount = view.triangleCount();
         if (indexCount == 0 || indexCount % 3 != 0) return null;
 
         int n = view.vertexCount();
         MeshData m = new MeshData();
-        m.name = node.nodeName != null ? node.nodeName : "mesh_" + node.objectID;
+        m.name = node.name() != null ? node.name() : "mesh_" + node.objectID();
         m.vertexCount = n;
         m.positions = new float[n * 3];
         m.normals = new float[n * 3];
@@ -893,10 +1066,14 @@ public class GltfExporter {
      * structure but no decodable triangle geometry (e.g. PMI/metadata-only parts),
      * mirroring FerroJT which exports an empty-but-valid glTF rather than nothing.
      */
-    private static void writeEmptyGltf(JsonWriter w, List<TreeNode> rootNodes) {
-        List<TreeNode> flat = new ArrayList<>();
-        Map<TreeNode, Integer> index = new IdentityHashMap<>();
-        for (TreeNode root : rootNodes) {
+    private static void writeEmptyGltf(JsonWriter w, List<? extends GeoNode> rootNodes) {
+        List<GeoNode> roots = new ArrayList<>();
+        for (GeoNode root : rootNodes) {
+            if (root.visible()) roots.add(root);
+        }
+        List<GeoNode> flat = new ArrayList<>();
+        Map<Object, Integer> index = new HashMap<>();
+        for (GeoNode root : roots) {
             collectPreOrder(root, flat, index);
         }
 
@@ -919,9 +1096,9 @@ public class GltfExporter {
         writeKey(w, "name", false); w.writeString("Scene");
         writeKey(w, "nodes", true);
         w.writeByte(JsonWriter.ARRAY_START);
-        for (int i = 0; i < rootNodes.size(); i++) {
+        for (int i = 0; i < roots.size(); i++) {
             if (i > 0) w.writeByte(JsonWriter.COMMA);
-            NumberConverter.serialize(index.get(rootNodes.get(i)), w);
+            NumberConverter.serialize(index.get(roots.get(i).key()), w);
         }
         w.writeByte(JsonWriter.ARRAY_END);
         w.writeByte(JsonWriter.OBJECT_END);
@@ -932,19 +1109,21 @@ public class GltfExporter {
         w.writeByte(JsonWriter.ARRAY_START);
         for (int i = 0; i < flat.size(); i++) {
             if (i > 0) w.writeByte(JsonWriter.COMMA);
-            TreeNode node = flat.get(i);
+            GeoNode node = flat.get(i);
             w.writeByte(JsonWriter.OBJECT_START);
             boolean wroteKey = false;
-            if (node.nodeName != null && !node.nodeName.isEmpty()) {
-                writeKey(w, "name", false); w.writeString(node.nodeName);
+            String name = node.name();
+            if (name != null && !name.isEmpty()) {
+                writeKey(w, "name", false); w.writeString(name);
                 wroteKey = true;
             }
-            if (!node.children.isEmpty()) {
+            List<? extends GeoNode> children = node.geoChildren();
+            if (!children.isEmpty()) {
                 writeKey(w, "children", wroteKey);
                 w.writeByte(JsonWriter.ARRAY_START);
-                for (int c = 0; c < node.children.size(); c++) {
+                for (int c = 0; c < children.size(); c++) {
                     if (c > 0) w.writeByte(JsonWriter.COMMA);
-                    NumberConverter.serialize(index.get(node.children.get(c)), w);
+                    NumberConverter.serialize(index.get(children.get(c).key()), w);
                 }
                 w.writeByte(JsonWriter.ARRAY_END);
             }
@@ -956,11 +1135,12 @@ public class GltfExporter {
     }
 
     /** Pre-order flatten of the LSG tree, recording each node's glTF node index. */
-    private static void collectPreOrder(TreeNode node, List<TreeNode> flat, Map<TreeNode, Integer> index) {
-        if (index.containsKey(node)) return;
-        index.put(node, flat.size());
+    private static void collectPreOrder(GeoNode node, List<GeoNode> flat, Map<Object, Integer> index) {
+        if (!node.visible()) return;
+        if (index.containsKey(node.key())) return;
+        index.put(node.key(), flat.size());
         flat.add(node);
-        for (TreeNode child : node.children) {
+        for (GeoNode child : node.geoChildren()) {
             collectPreOrder(child, flat, index);
         }
     }

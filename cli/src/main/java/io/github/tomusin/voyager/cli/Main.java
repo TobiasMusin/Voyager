@@ -22,6 +22,7 @@ import io.github.tomusin.voyager.core.JtSnapshot;
 import io.github.tomusin.voyager.core.NodeHandle;
 import io.github.tomusin.voyager.core.RendererService;
 import io.github.tomusin.voyager.core.export.GltfExporter;
+import io.github.tomusin.voyager.core.hub.SceneSession;
 import io.github.tomusin.voyager.core.model.TreeNode;
 import io.github.tomusin.voyager.core.Diagnostic;
 import io.github.tomusin.voyager.core.scene.GltfImporter;
@@ -190,7 +191,7 @@ public class Main {
 								: GltfExporter.Format.fromPath(outDir);
 						if (format == null) format = GltfExporter.Format.GLB;
 						try {
-							GltfExporter.export(legacyRoots(snapshots.get(0)), outDir, cli.lod(), normalMode, format);
+							GltfExporter.export(SceneSession.of(snapshots.get(0)), outDir, cli.lod(), normalMode, format);
 						} catch (IOException e) {
 							Logger.error(e, "Failed to export glTF: {}", e.getMessage());
 							return 1;
@@ -200,14 +201,14 @@ public class Main {
 								? GltfExporter.Format.parse(cli.format())
 								: GltfExporter.Format.GLB;
 						for (JtSnapshot snapshot : snapshots) {
-							List<TreeNode> roots = legacyRoots(snapshot);
-							if (roots.isEmpty()) continue;
+							SceneSession session = SceneSession.of(snapshot);
+							if (session.roots().isEmpty()) continue;
 							Path inputPath = snapshot.path();
 							String baseName = inputPath.getFileName().toString().replaceFirst("\\.[^.]+$", "");
 							Path parent = outDir != null ? outDir : inputPath.getParent();
 							Path gltfPath = parent.resolve(baseName + format.extension());
 							try {
-								GltfExporter.export(roots, gltfPath, cli.lod(), normalMode, format);
+								GltfExporter.export(session, gltfPath, cli.lod(), normalMode, format);
 							} catch (IOException e) {
 								Logger.error(e, "Failed to export {}", gltfPath);
 								return 1;
@@ -272,9 +273,9 @@ public class Main {
 	}
 
 	/**
-	 * The scene-graph roots of a snapshot as legacy nodes. The viewer and the glTF writer
-	 * still walk {@link TreeNode}, so they are handed the nodes the snapshot was built from;
-	 * they must not outlive the snapshot.
+	 * The scene-graph roots of a snapshot as legacy nodes. Only the viewer still walks
+	 * {@link TreeNode}; the exporters read through {@link SceneSession}. These nodes must
+	 * not outlive the snapshot.
 	 */
 	private static List<TreeNode> legacyRoots(JtSnapshot snapshot) {
 		List<TreeNode> roots = new ArrayList<>();
