@@ -105,8 +105,8 @@ public final class NodeHandle {
     /**
      * Axis-aligned box of this node in the space of its parent. A node has a box when its own
      * element carried one in the file or when anything below it did; container nodes get the union
-     * of their descendants. Transforms are still identity until the Transform And Bounds record is
-     * decoded, so the union is exact for the files Voyager reads today.
+     * of their descendants. The boxes the file stores are already expressed in the space of their
+     * owning node, so the union is exact for the files Voyager reads today.
      *
      * @return the box, or {@link BoundingBox#EMPTY} when the file carries no bounds for this node
      *         or below it

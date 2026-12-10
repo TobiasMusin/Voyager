@@ -287,8 +287,8 @@ final class SnapshotBuilder {
     /**
      * Gives every container node the box of everything below it. Only a few element types carry a
      * box in the file, so a group, part or metadata node would otherwise report nothing and a
-     * renderer could not cull or frame it. Transforms are identity until the Transform And Bounds
-     * record is decoded, so a plain union is exact for today's data.
+     * renderer could not cull or frame it. The boxes the file stores are already expressed in the
+     * space of their owning node, so a plain union is exact for the files Voyager reads today.
      */
     private void unionChildBounds(int[] childSlots) {
         int[] stack = new int[size];
