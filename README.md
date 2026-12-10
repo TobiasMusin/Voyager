@@ -39,7 +39,7 @@ this repository is being published as an honest snapshot of the current state. i
 - jdk 25
 - apache maven 3.9 or newer
 - parsing and export work on any platform with jdk 25 and maven; the lwjgl viewer downloads matching windows, linux, or macos x64 and arm64 natives automatically
-- for native image builds: a Java 25-compatible GraalVM and platform-native toolchain are required
+- for native image builds: a GraalVM for JDK 24 and a platform-native toolchain are required. the `native` profile compiles to release 24, so the plain jdk 25 toolchain is not used there
 
 ## build
 
@@ -70,10 +70,22 @@ run the tests:
 mvn clean test
 ```
 
+the tests that need jt files run against the fixtures committed in `core/src/main/resources`. to also check a larger corpus, point the property at a directory of `.jt` files:
+
+```cmd
+mvn clean test -Dvoyager.fixtures=C:\path\to\jt-folder
+```
+
 build the project:
 
 ```cmd
 mvn clean package
+```
+
+that produces the module jars only, which are not runnable on their own. to build the single self-contained jar with the dependencies and the windows and linux lwjgl natives inside, use the `release-jar` profile. it writes `target\Voyager-<version>-all.jar`:
+
+```cmd
+mvn clean package -Prelease-jar
 ```
 
 ## releases
@@ -86,18 +98,26 @@ Run the release JAR directly:
 java --enable-native-access=ALL-UNNAMED -jar voyager-X.Y.Z.jar --render C:\path\to\file.jt
 ```
 
+a jar built locally with `-Prelease-jar` is named `Voyager-<version>-all.jar` and sits in the repository root `target` folder:
+
+```cmd
+java --enable-native-access=ALL-UNNAMED -jar target\Voyager-0.0.1-all.jar --render C:\path\to\file.jt
+```
+
 ## run
+
+the examples below run the self-contained jar built by `mvn clean package -Prelease-jar`. the module jars from a plain `mvn clean package` are not runnable on their own.
 
 parse a file:
 
 ```cmd
-mvn exec:java -Dexec.args="--parse C:\path\to\file.jt"
+java --enable-native-access=ALL-UNNAMED -jar target\Voyager-0.0.1-all.jar --parse C:\path\to\file.jt
 ```
 
 render a file:
 
 ```cmd
-mvn exec:java -Dexec.args="--render C:\path\to\file.jt"
+java --enable-native-access=ALL-UNNAMED -jar target\Voyager-0.0.1-all.jar --render C:\path\to\file.jt
 ```
 
 On Linux or macOS, use POSIX paths in the same command.
@@ -117,16 +137,22 @@ Viewer controls:
 - Space: toggle visibility of the selected node and its rendered descendants
 - Escape: close the viewer
 
-export one file to a specific gltf path:
+export one file to a specific glb path:
 
 ```cmd
-mvn exec:java -Dexec.args="--export --output C:\path\to\output.gltf C:\path\to\file.jt"
+java --enable-native-access=ALL-UNNAMED -jar target\Voyager-0.0.1-all.jar --export --output C:\path\to\output.glb C:\path\to\file.jt
 ```
 
 export multiple files from a directory:
 
 ```cmd
-mvn exec:java -Dexec.args="--export --output C:\path\to\output-folder C:\path\to\jt-folder"
+java --enable-native-access=ALL-UNNAMED -jar target\Voyager-0.0.1-all.jar --export --output C:\path\to\output-folder C:\path\to\jt-folder
+```
+
+when exporting a directory, `--parallel` reads the files concurrently and decodes their segments on one shared thread pool:
+
+```cmd
+java --enable-native-access=ALL-UNNAMED -jar target\Voyager-0.0.1-all.jar --export --parallel --output C:\path\to\output-folder C:\path\to\jt-folder
 ```
 
 ## command line options
@@ -154,13 +180,17 @@ default mode is parse.
 - `-o`, `--output PATH`  
   output file or directory for export
 
+- `--lod SPEC`  
+  level of detail for `--export`: `finest` (default) writes only the finest non-empty tier of each
+  range lod, `all` writes every tier, or a comma-separated list of levels (for example `0,1`)
+
 - `--parallel`  
   read multiple files in parallel, decoding their segments on one shared thread pool
 
 - `--threads N`  
-  worker count for `--parallel` (default: half the available processors). Decoding is CPU-bound and
-  the phases are full of short tasks, so a full core-count pool costs noticeably more cpu time for
-  no gain in wall time.
+  worker count for `--parallel` (default: half the available processors). it also bounds how many
+  files are decoded at once. Decoding is CPU-bound and the phases are full of short tasks, so a
+  full core-count pool costs noticeably more cpu time for no gain in wall time.
 
 - `--normals MODE`  
   vertex normal magnitude for `--export`: `normalized` (default) rescales the authored normals to
