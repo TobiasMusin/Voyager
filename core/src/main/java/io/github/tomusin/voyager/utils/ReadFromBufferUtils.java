@@ -309,6 +309,14 @@ public class ReadFromBufferUtils {
         int numChars = buffer.getInt(startIndex); // 4 bytes
         int stringStartIndex = startIndex + 4;
         int byteLength = numChars * 2;
+        // Fail with the offending offsets rather than a bare IndexOutOfBoundsException from the
+        // buffer, so a misaligned caller is identifiable from the log alone.
+        if (numChars < 0 || stringStartIndex + byteLength > buffer.capacity()) {
+            throw new IllegalArgumentException("mbString at offset " + startIndex + " declares "
+                    + numChars + " chars (" + byteLength + " bytes, ending at "
+                    + (stringStartIndex + byteLength) + ") but the segment is only "
+                    + buffer.capacity() + " bytes");
+        }
 
         byte[] utf16Bytes = new byte[byteLength];
         // Copy without modifying buffer's main position

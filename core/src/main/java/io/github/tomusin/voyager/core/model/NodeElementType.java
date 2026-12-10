@@ -9,6 +9,7 @@ import io.github.tomusin.voyager.core.codec.TriStripSetShapeLODElementRecord;
 import io.github.tomusin.voyager.core.codec.BaseNodeElementRecord;
 import io.github.tomusin.voyager.core.codec.BaseShapeNodeElement;
 import io.github.tomusin.voyager.core.codec.GroupNodeElementRecord;
+import io.github.tomusin.voyager.core.codec.GeometricTransformAttributeElementRecord;
 import io.github.tomusin.voyager.core.codec.InstanceNodeElementRecord;
 import io.github.tomusin.voyager.core.codec.LineStyleAttributeElementRecord;
 import io.github.tomusin.voyager.core.codec.LODNodeElementRecord;
@@ -62,7 +63,7 @@ public enum NodeElementType {
 	STUB_10DD1045("{10DD1045-2AC8-11D1-9B-6B-00-80-C7-BB-59-97}", BaseNodeElementRecord::fromByteBuffer),
 	STUB_10DD104B("{10DD104B-2AC8-11D1-9B-6B-00-80-C7-BB-59-97}", BaseNodeElementRecord::fromByteBuffer),
 	STUB_10DD1073("{10DD1073-2AC8-11D1-9B-6B-00-80-C7-BB-59-97}", BaseNodeElementRecord::fromByteBuffer),
-	STUB_10DD1083("{10DD1083-2AC8-11D1-9B-6B-00-80-C7-BB-59-97}", BaseNodeElementRecord::fromByteBuffer),
+	GEOMETRIC_TRANSFORM_ATTRIBUTE_ELEMENT("{10DD1083-2AC8-11D1-9B-6B-00-80-C7-BB-59-97}", GeometricTransformAttributeElementRecord::fromByteBuffer),
 	STUB_10DD1096("{10DD1096-2AC8-11D1-9B-6B-00-80-C7-BB-59-97}", BaseNodeElementRecord::fromByteBuffer),
 	STUB_10DD1106("{10DD1106-2AC8-11D1-9B-6B-00-80-C7-BB-59-97}", BaseNodeElementRecord::fromByteBuffer),
 	// Non-10DD1xxx GUIDs stubs

@@ -90,6 +90,10 @@ public class BitByteBuffer {
         return buffer.getFloat(index);
     }
 
+    public double getDouble(int index) {
+        return buffer.getDouble(index);
+    }
+
     public short getShort() {
         return buffer.getShort();
     }

@@ -16,6 +16,7 @@ import org.tinylog.Logger;
 
 import io.github.tomusin.voyager.core.codec.BaseShapeNodeElement;
 import io.github.tomusin.voyager.core.codec.GroupNodeElementRecord;
+import io.github.tomusin.voyager.core.codec.GeometricTransformAttributeElementRecord;
 import io.github.tomusin.voyager.core.codec.MaterialAttributeElementRecord;
 import io.github.tomusin.voyager.core.codec.MetaDataNodeElementRecord;
 import io.github.tomusin.voyager.core.codec.PartNodeElementRecord;
@@ -170,7 +171,7 @@ public class LSGDataSegment extends DataSegment{
 		for (LogicalElementHeaderRecord header : logicalElementHeaderRecordMap.values()) {
 
 		    BufferDeserializable obj = elementMap.get(header);
-		    if (obj == null) return; // or continue
+		    if (obj == null) continue;
 
 		        Set<Integer> attributeObjectIDs = switch (obj) {
 		            case GroupNodeElementRecord g -> g.grouNodeDataRecord().baseNodeDataRecord().attributeObjectIds();
@@ -184,13 +185,14 @@ public class LSGDataSegment extends DataSegment{
 		        };
 
 		        TreeNode parent = treeNodeMap.get(header.objectID());
-		        if (parent == null) return;
+		        if (parent == null) continue;
 
 		        for (Integer attrID : attributeObjectIDs) {
 		            LogicalElementHeaderRecord attrHeader = logicalElementHeaderRecordMap.get(attrID);
 		            if (attrHeader == null) continue;
 
 		            NodeElementType.fromGuid(attrHeader.objectTypeID()).ifPresent(attrType -> {
+		                try {
 		                BufferDeserializable attrObj = attrType.deserialize(decompressedLSGSegmentBuffer, attrHeader.jtEndIndex());
 
 		                String attrKey = attrType.name() + "_" + attrID;
@@ -199,10 +201,15 @@ public class LSGDataSegment extends DataSegment{
 		                    case IntegerPropertyAtomElementRecord i -> String.valueOf(i.value());
 		                    case FloatingPointPropertyAtomElementRecord f -> String.valueOf(f.value());
 		                    case MaterialAttributeElementRecord m -> String.valueOf(m.diffuseColorAndAlpha());
+		                    case GeometricTransformAttributeElementRecord t -> String.valueOf(t.transform());
 		                    default -> "Unsupported attribute type";
 		                };
 
 		                parent.addAttribute(attrKey, attrValue);
+		                } catch (Exception e) {
+		                    Logger.error(e, "Failed to attach attribute objectTypeID={} objectID={} at offset {}",
+		                            attrHeader.objectTypeID(), attrHeader.objectID(), attrHeader.jtEndIndex());
+		                }
 		            });
 		        }
 		}
@@ -265,7 +272,7 @@ public class LSGDataSegment extends DataSegment{
 		                    // A late-loaded property atom value is a reference to another segment
 		                    // (e.g. JT_LLPROP_SHAPEIMPL -> a ShapeLOD segment). Record its GUID so
 		                    // geometry can be linked without depending on the (often mojibake) key
-		                    // string. Mirrors FerroJT's NodeBase::late_loads.
+		                    // string.
 		                    if (valueObj instanceof LateLoadedPropertyAtomElementRecord lateLoad) {
 		                        node.lateLoadGuids.add(lateLoad.GUID());
 		                    }

@@ -8,6 +8,7 @@ import io.github.tomusin.voyager.datastructures.DatePropertyValueRecord;
 import io.github.tomusin.voyager.utils.BitByteBuffer;
 import io.github.tomusin.voyager.utils.ReadFromBufferUtils;
 import io.github.tomusin.voyager.utils.ReadFromBufferUtils.MbStringResult;
+import io.github.tomusin.voyager.utils.ReadNodesFromBufferUtils;
 
 public record PropertyProxyMetaDataElementRecord(
 		int versionNumber,
@@ -28,8 +29,10 @@ public record PropertyProxyMetaDataElementRecord(
 		float floatPropertyValue = 0;
 		DatePropertyValueRecord date = null;
 		
-		int versionNumber = ReadFromBufferUtils.readUnsignedByte(buffer, startIndex);
-		MbStringResult mbStringResult = ReadFromBufferUtils.readMbString(buffer, startIndex + 1);
+		// The element's version number is I16 (2 bytes) in JT 9.x and below, U8 (1 byte) in JT 10.0+.
+		int versionWidth = ReadNodesFromBufferUtils.versionWidth(buffer);
+		int versionNumber = ReadNodesFromBufferUtils.readElementVersion(buffer, startIndex);
+		MbStringResult mbStringResult = ReadFromBufferUtils.readMbString(buffer, startIndex + versionWidth);
 		String mbString = mbStringResult.value();
 		int jtEndIndex = mbStringResult.nextIndex();
 		if (!mbString.isBlank()) {
