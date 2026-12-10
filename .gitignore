@@ -22,6 +22,7 @@ pom.xml.next
 pom.xml.bak
 release.properties
 dependency-reduced-pom.xml
+.flattened-pom.xml
 buildNumber.properties
 .mvn/timing.properties
 

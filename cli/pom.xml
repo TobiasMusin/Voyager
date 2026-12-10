@@ -193,7 +193,6 @@
                                 <!-- Arena.ofShared() is used by JtSnapshot; without this the image links but throws at close -->
                                 <buildArg>-H:+SharedArenaSupport</buildArg>
                                 <buildArg>-H:+TrackPrimitiveValues</buildArg>
-                                <buildArg>-H:+PrintAnalysisCallTree</buildArg>
                                 <buildArg>-H:+UsePredicates</buildArg>
                                 <buildArg>-O3</buildArg>
                                 <buildArg>-H:+RemoveSaturatedTypeFlows</buildArg>
