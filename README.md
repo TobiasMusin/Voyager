@@ -20,6 +20,10 @@ this repository is being published as an honest snapshot of the current state. i
 - exports indexed triangle meshes to a `.glb` or `.gltf` file
 - writes the binary gltf container by default, streaming the vertex data into a `BIN` chunk, so
   no separate `.bin` file is needed and the payload is never held in memory
+- reads a `.glb` or `.gltf` file back into a format-neutral scene graph (`GltfImporter` in
+  `io.github.tomusin.voyager.core.scene`); the payload stays off heap and is addressed through the
+  document's own accessor, buffer view and buffer indirection, so a 250 MB file imports at the same
+  memory ceiling as a small one
 - provides a simple opengl viewer with a retained JT scene graph, per-node visibility, filled faces, triangle edges, and vertices for decoded meshes
 - supports parsing one file, multiple files, or a directory of `.jt` files
 - supports `parse`, `render`, and `export` modes
@@ -28,6 +32,8 @@ this repository is being published as an honest snapshot of the current state. i
 
 - topology decoding is currently verified on selected JT 10.x fixtures and needs broader format coverage
 - uvs and material-aware mesh export are not implemented
+- the gltf reader is a library API only, there is no cli mode for it yet, and it models geometry,
+  nodes and materials but not skins, animations, cameras or textures
 - the exported gltf does not preserve the jt node tree hierarchy
 - metadata nodes and the node tree are parsed internally, but they are not exported to gltf
 - the viewer is experimental and may render incorrectly or incompletely

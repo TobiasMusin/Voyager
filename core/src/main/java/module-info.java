@@ -11,6 +11,7 @@ module io.github.tomusin.voyager.core {
     exports io.github.tomusin.voyager.core.model;
     exports io.github.tomusin.voyager.core.geometry;
     exports io.github.tomusin.voyager.core.export;
+    exports io.github.tomusin.voyager.core.scene;
 
     requires org.tukaani.xz;
     requires org.tinylog.api;

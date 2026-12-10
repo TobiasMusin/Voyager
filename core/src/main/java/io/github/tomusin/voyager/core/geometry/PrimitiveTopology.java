@@ -24,4 +24,18 @@ public enum PrimitiveTopology {
     public int gltfMode() {
         return gltfMode;
     }
+
+    /**
+     * The topology a glTF {@code primitive.mode} denotes, or {@code null} when the mode is not one.
+     * Modes 2 ({@code LINE_LOOP}) and 7 ({@code UNSIGNED_INT}) are not valid glTF primitives, so a
+     * reader meeting them has nothing sensible to draw.
+     */
+    public static PrimitiveTopology fromGltfMode(int mode) {
+        for (PrimitiveTopology topology : values()) {
+            if (topology.gltfMode == mode) {
+                return topology;
+            }
+        }
+        return null;
+    }
 }
