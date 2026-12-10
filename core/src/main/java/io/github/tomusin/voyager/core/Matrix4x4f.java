@@ -25,6 +25,54 @@ public record Matrix4x4f(float m00, float m10, float m20, float m30,
         return this.equals(IDENTITY);
     }
 
+    /**
+     * Returns {@code this * other}: applying the result to a point applies {@code other} first,
+     * then this matrix. Composing a node's transform with its parent's is therefore
+     * {@code parent.localTransform().multiply(child.localTransform())}.
+     */
+    public Matrix4x4f multiply(Matrix4x4f other) {
+        float[] a = storage();
+        float[] b = other.storage();
+        float[] r = new float[16];
+        for (int col = 0; col < 4; col++) {
+            for (int row = 0; row < 4; row++) {
+                float sum = 0.0f;
+                for (int k = 0; k < 4; k++) {
+                    sum += a[4 * k + row] * b[4 * col + k];
+                }
+                r[4 * col + row] = sum;
+            }
+        }
+        return new Matrix4x4f(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7],
+                r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
+    }
+
+    /** The sixteen components in column-major storage order, ready to copy into a table. */
+    public float[] storage() {
+        return new float[] { m00, m10, m20, m30, m01, m11, m21, m31,
+                m02, m12, m22, m32, m03, m13, m23, m33 };
+    }
+
+    /** Rebuilds a matrix from sixteen column-major floats, e.g. a row of the snapshot table. */
+    public static Matrix4x4f fromStorage(float[] values) {
+        if (values == null || values.length != 16) {
+            throw new IllegalArgumentException("A 4x4 matrix needs sixteen floats, got "
+                    + (values == null ? "null" : values.length));
+        }
+        return fromStorage(values, 0);
+    }
+
+    /** Rebuilds a matrix from a sixteen-float row starting at {@code offset} in a flat table. */
+    public static Matrix4x4f fromStorage(float[] values, int offset) {
+        if (values == null || offset < 0 || offset + 16 > values.length) {
+            throw new IllegalArgumentException("Need sixteen floats at offset " + offset);
+        }
+        return new Matrix4x4f(values[offset], values[offset + 1], values[offset + 2], values[offset + 3],
+                values[offset + 4], values[offset + 5], values[offset + 6], values[offset + 7],
+                values[offset + 8], values[offset + 9], values[offset + 10], values[offset + 11],
+                values[offset + 12], values[offset + 13], values[offset + 14], values[offset + 15]);
+    }
+
     @Override
     public String toString() {
         return "Matrix4x4f[" + m00 + ", " + m01 + ", " + m02 + ", " + m03 + "; "

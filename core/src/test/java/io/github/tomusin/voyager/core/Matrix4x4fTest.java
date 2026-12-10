@@ -1,0 +1,108 @@
+package io.github.tomusin.voyager.core;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import org.junit.jupiter.api.Test;
+
+/**
+ * The snapshot composes a whole scene out of {@link #multiply(Matrix4x4f)} and stores every matrix
+ * as a flat row, so both the composition order and the storage round-trip are load bearing.
+ */
+class Matrix4x4fTest {
+
+    /** Translation by (tx, ty, tz) in column-major form: translation lives in the fourth column. */
+    private static Matrix4x4f translation(float tx, float ty, float tz) {
+        return new Matrix4x4f(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, tx, ty, tz, 1);
+    }
+
+    /** Rotation about Z by 90 degrees: x maps to y and y maps to -x. */
+    private static Matrix4x4f rotationZ90() {
+        // Column-major: column 0 is (m00, m10, m20, m30), so the -1 sits in column 1 row 0.
+        return new Matrix4x4f(0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
+    }
+
+    @Test
+    void identityIsNeutral() {
+        assertEquals(Matrix4x4f.IDENTITY, Matrix4x4f.IDENTITY.multiply(Matrix4x4f.IDENTITY));
+        Matrix4x4f move = translation(1, 2, 3);
+        assertEquals(move, Matrix4x4f.IDENTITY.multiply(move));
+        assertEquals(move, move.multiply(Matrix4x4f.IDENTITY));
+        assertEquals(Matrix4x4f.IDENTITY, translation(0, 0, 0));
+    }
+
+    /**
+     * {@code multiply} is {@code this * other}, so the right-hand matrix acts first. Translating
+     * then rotating must rotate the offset; the opposite order must not. This is the exact order
+     * {@code SnapshotBuilder.composeWorldTransforms} relies on.
+     */
+    @Test
+    void multiplyAppliesTheRightHandMatrixFirst() {
+        Matrix4x4f rotateThenTranslate = translation(10, 0, 0).multiply(rotationZ90());
+        // Column 3 (the translation part) of the product is this * other's translation column.
+        // other's translation is the origin, so rotating first then translating gives (10, 0, 0).
+        assertEquals(10.0f, rotateThenTranslate.m03());
+        assertEquals(0.0f, rotateThenTranslate.m13());
+
+        Matrix4x4f translateThenRotate = rotationZ90().multiply(translation(10, 0, 0));
+        // The rotation acts on the (10,0,0) offset, moving it onto the y axis.
+        assertEquals(0.0f, translateThenRotate.m03());
+        assertEquals(10.0f, translateThenRotate.m13());
+    }
+
+    @Test
+    void compositionMatchesApplyingEachMatrixInTurn() {
+        Matrix4x4f parent = translation(1, 2, 3).multiply(rotationZ90());
+        Matrix4x4f child = translation(4, 5, 6);
+        Matrix4x4f world = parent.multiply(child);
+
+        // Applying world to a point must equal applying child first, then parent.
+        float[] p = { 1, 1, 1 };
+        assertArrayEquals(apply(parent, apply(child, p)), apply(world, p), 1e-6f);
+    }
+
+    @Test
+    void storageRoundTrips() {
+        Matrix4x4f m = translation(-1.5f, 2.25f, 3.125f).multiply(rotationZ90());
+        float[] row = m.storage();
+        assertEquals(16, row.length);
+        assertEquals(m, Matrix4x4f.fromStorage(row));
+
+        // A row inside a bigger table reads back the same way, which is how the snapshot stores it.
+        float[] table = new float[32];
+        System.arraycopy(row, 0, table, 16, 16);
+        assertEquals(m, Matrix4x4f.fromStorage(table, 16));
+    }
+
+    @Test
+    void storageIsColumnMajor() {
+        Matrix4x4f m = translation(7, 8, 9);
+        float[] row = m.storage();
+        // Translation is row 0..2 of column 3, i.e. slots 12..14.
+        assertEquals(7.0f, row[12]);
+        assertEquals(8.0f, row[13]);
+        assertEquals(9.0f, row[14]);
+        assertEquals(1.0f, row[15]);
+        assertEquals(1.0f, row[0]);
+        assertEquals(0.0f, row[1]);
+    }
+
+    @Test
+    void fromStorageRejectsWrongLength() {
+        assertThrows(IllegalArgumentException.class, () -> Matrix4x4f.fromStorage(new float[15]));
+        assertThrows(IllegalArgumentException.class, () -> Matrix4x4f.fromStorage(null));
+        assertThrows(IllegalArgumentException.class,
+                () -> Matrix4x4f.fromStorage(new float[16], 1));
+    }
+
+    /** Multiplies the matrix by a point, returning the transformed x, y, z. */
+    private static float[] apply(Matrix4x4f m, float[] p) {
+        float[] s = m.storage();
+        return new float[] {
+                s[0] * p[0] + s[4] * p[1] + s[8] * p[2] + s[12],
+                s[1] * p[0] + s[5] * p[1] + s[9] * p[2] + s[13],
+                s[2] * p[0] + s[6] * p[1] + s[10] * p[2] + s[14],
+        };
+    }
+}

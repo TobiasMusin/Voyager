@@ -192,6 +192,80 @@ class JtSnapshotTest {
         return box;
     }
 
+    /**
+     * A transform is only useful if a renderer can compose it without walking anything: the local
+     * row must be exactly what the file stored, the world row must be the product down the tree,
+     * and an instance must point at the shape it instances.
+     */
+    @Test
+    void transformsComposeDownTheTree() throws Exception {
+        Path assembly = Path.of("src", "main", "resources", "9.5", "CoffeeMaker.jt").toAbsolutePath();
+        try (JtSnapshot snapshot = JtFile.open(assembly)) {
+            int local = 0;
+            int instances = 0;
+            for (NodeHandle node : snapshot.nodes()) {
+                Matrix4x4f own = node.localTransform();
+                if (!own.isIdentity()) {
+                    local++;
+                    // The legacy node the parser filled is the only other source of the number, so
+                    // the snapshot table cannot quietly reinterpret it.
+                    Matrix4x4f legacy = node.legacyNode().getLocalTransform();
+                    assertEquals(legacy, own, "local transform of " + node.objectId());
+                }
+
+                Matrix4x4f world = node.worldTransform();
+                NodeHandle parent = node.parent();
+                if (parent == null) {
+                    assertEquals(own, world, "a root's world transform is its own");
+                } else if (own.isIdentity()) {
+                    assertEquals(parent.worldTransform(), world,
+                            "an untransformed node inherits its parent's space");
+                } else {
+                    assertEquals(parent.worldTransform().multiply(own), world,
+                            "world transform of " + node.objectId());
+                }
+
+                if (node.isInstance()) {
+                    instances++;
+                    NodeHandle target = node.instanceTarget();
+                    assertNotNull(target, "instance " + node.objectId() + " lost its target");
+                    assertTrue(target.objectId() != node.objectId(),
+                            "instance " + node.objectId() + " references itself");
+                } else {
+                    assertNull(node.instanceTarget(), "non-instance " + node.objectId() + " has a target");
+                }
+            }
+            assertTrue(local > 0, "no non-identity transform in the assembly");
+            assertTrue(instances > 0, "no instance node in the assembly");
+        }
+    }
+
+    /**
+     * An instance is a reference, not a containment edge: the same shape may be instanced many
+     * times, so the child tables keep their one-parent invariant and the reference lives beside them.
+     */
+    @Test
+    void instancesReferenceTheirTargetWithoutJoiningTheGraph() throws Exception {
+        Path assembly = Path.of("src", "main", "resources", "9.5", "CoffeeMaker.jt").toAbsolutePath();
+        try (JtSnapshot snapshot = JtFile.open(assembly)) {
+            Map<Integer, Integer> instancedBy = new java.util.HashMap<>();
+            for (NodeHandle node : snapshot.nodes()) {
+                if (!node.isInstance()) {
+                    continue;
+                }
+                instancedBy.merge(node.instanceTarget().objectId(), 1, Integer::sum);
+                // The instance is not wired in as a child of its target.
+                for (NodeHandle child : node.instanceTarget().children()) {
+                    assertTrue(child.objectId() != node.objectId(),
+                            "instance " + node.objectId() + " wrongly parented to its target");
+                }
+            }
+            assertFalse(instancedBy.isEmpty());
+            assertTrue(instancedBy.values().stream().anyMatch(count -> count > 1),
+                    "no shape is instanced more than once, so the reference table is untested");
+        }
+    }
+
     @Test
     void closingFreesTheSnapshot() throws Exception {
         JtSnapshot snapshot = JtFile.open(EXAMPLE);

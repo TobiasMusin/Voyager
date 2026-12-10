@@ -43,6 +43,20 @@ final class SnapshotBuilder {
     /** Six floats per node: minX, minY, minZ, maxX, maxY, maxZ. Valid only where {@link #hasBounds}. */
     private float[] bounds = new float[64 * 6];
     private boolean[] hasBounds = new boolean[64];
+    /**
+     * Local transform per node, sixteen column-major floats at {@code index * 16}. Identity where
+     * {@link #hasTransform} is false. Filled at freeze time by {@link #composeWorldTransforms()}.
+     */
+    private float[] transforms = new float[64 * 16];
+    private boolean[] hasTransform = new boolean[64];
+    /** Transform relative to the file's root, sixteen column-major floats at {@code index * 16}. */
+    private float[] worldTransforms = new float[64 * 16];
+    /**
+     * Object ID of the logical element each instance node references, 0 when the node is not an
+     * instance. Kept separate from the child table because one shape can be instanced many times
+     * while the parent/child tables give every node exactly one parent.
+     */
+    private int[] instanceTargets = new int[64];
 
     /** Child object ids per node index, resolved to indices by {@link #linkPendingChildren()}. */
     private final List<int[]> pendingChildIds = new ArrayList<>();
@@ -104,6 +118,29 @@ final class SnapshotBuilder {
         int slot = index * 6;
         System.arraycopy(box, 0, bounds, slot, 6);
         hasBounds[index] = true;
+    }
+
+    /**
+     * Records the transform a node's own attribute carries, relative to its parent. Null and the
+     * identity matrix both mean "nothing to store", so the row stays absent and the handle reports
+     * identity.
+     */
+    void setTransform(int index, Matrix4x4f transform) {
+        if (transform == null || transform.isIdentity()) {
+            return;
+        }
+        System.arraycopy(transform.storage(), 0, transforms, index * 16, 16);
+        hasTransform[index] = true;
+    }
+
+    /**
+     * Records the logical element an instance node references. Zero is ignored: an unset reference
+     * and "not an instance" are the same thing.
+     */
+    void setInstanceTarget(int index, int targetObjectId) {
+        if (targetObjectId != 0) {
+            instanceTargets[index] = targetObjectId;
+        }
     }
 
     /**
@@ -185,13 +222,66 @@ final class SnapshotBuilder {
         System.arraycopy(childSlots, 0, trimmedSlots, 0, cursor);
 
         unionChildBounds(childSlots);
+        composeWorldTransforms(childSlots);
 
         return new JtSnapshot(path, fileHeader, options, this,
                 trim(parents), trim(firstChild), trim(childCount), trimmedSlots, trim(objectIdByIndex),
                 trim(kinds), trim(names), trim(nodeTypes), trim(typeGuids),
                 trim(attributes), trim(geometryRefs), trim(legacyNodes),
                 java.util.Arrays.copyOf(bounds, size * 6), java.util.Arrays.copyOf(hasBounds, size),
+                java.util.Arrays.copyOf(transforms, size * 16), java.util.Arrays.copyOf(hasTransform, size),
+                java.util.Arrays.copyOf(worldTransforms, size * 16),
+                java.util.Arrays.copyOf(instanceTargets, size),
                 trimmedRoots);
+    }
+
+    /**
+     * Fills the world-transform table: each node's matrix is the product of its own transform with
+     * its parent's world transform, so a renderer can place a node without walking the graph. Done
+     * at freeze time because the product is a property of the file, not of the caller, and computing
+     * it once keeps every consumer from re-multiplying the chain per frame.
+     *
+     * <p>Iterative post-order over the roots, matching {@link #unionChildBounds}: a snapshot can hold
+     * tens of thousands of nodes and a recursive walk would put the whole branch depth on the stack.
+     * Nodes unreachable from a root (unlinked property atoms) keep the identity.</p>
+     */
+    private void composeWorldTransforms(int[] childSlots) {
+        for (int i = 0; i < size; i++) {
+            System.arraycopy(Matrix4x4f.IDENTITY.storage(), 0, worldTransforms, i * 16, 16);
+        }
+        int[] stack = new int[size];
+        boolean[] visited = new boolean[size];
+        for (int root = 0; root < rootCount; root++) {
+            int top = -1;
+            stack[++top] = rootIds[root];
+            while (top >= 0) {
+                int node = stack[top--];
+                if (visited[node]) {
+                    continue;
+                }
+                visited[node] = true;
+                int target = node * 16;
+                int parent = parents[node];
+                if (hasTransform[node]) {
+                    if (parent == NO_PARENT) {
+                        System.arraycopy(transforms, target, worldTransforms, target, 16);
+                    } else {
+                        Matrix4x4f world = Matrix4x4f.fromStorage(worldTransforms, parent * 16)
+                                .multiply(Matrix4x4f.fromStorage(transforms, target));
+                        System.arraycopy(world.storage(), 0, worldTransforms, target, 16);
+                    }
+                } else if (parent != NO_PARENT) {
+                    System.arraycopy(worldTransforms, parent * 16, worldTransforms, target, 16);
+                }
+                int end = firstChild[node] + childCount[node];
+                for (int slot = firstChild[node]; slot < end; slot++) {
+                    int child = childSlots[slot];
+                    if (!visited[child]) {
+                        stack[++top] = child;
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -276,6 +366,10 @@ final class SnapshotBuilder {
         legacyNodes = java.util.Arrays.copyOf(legacyNodes, next);
         bounds = java.util.Arrays.copyOf(bounds, next * 6);
         hasBounds = java.util.Arrays.copyOf(hasBounds, next);
+        transforms = java.util.Arrays.copyOf(transforms, next * 16);
+        hasTransform = java.util.Arrays.copyOf(hasTransform, next);
+        worldTransforms = java.util.Arrays.copyOf(worldTransforms, next * 16);
+        instanceTargets = java.util.Arrays.copyOf(instanceTargets, next);
     }
 
     // Package-private table access for JtSnapshot's constructor.

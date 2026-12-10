@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 
 import io.github.tomusin.voyager.datastructures.BufferDeserializable;
+import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.codec.CompressedVertexCoordinateArrayRecord;
 import io.github.tomusin.voyager.core.codec.DualVFMeshTopologyDecoder;
 import io.github.tomusin.voyager.core.codec.TopologicallyCompressedRepDataRecord;
@@ -47,6 +48,21 @@ public class TreeNode {
 
     /** The deserialized element backing this node (may be null for property atoms etc.) */
     private BufferDeserializable element;
+
+    /**
+     * Local transform from a {@code GEOMETRIC_TRANSFORM_ATTRIBUTE_ELEMENT} attached to this node,
+     * filled by the LSG parser while it resolves attribute atoms. The snapshot copies it into its
+     * own table, which is the source of truth; this holder only exists to carry the value from the
+     * parser to {@code JtFile.toSnapshot}.
+     */
+    private Matrix4x4f localTransform;
+
+    /**
+     * Object ID of the logical element this instance node references, or 0 when this node is not an
+     * instance. The reference is not a graph edge: the same shape may be instanced many times and
+     * the snapshot's parent/child tables allow a node only one parent.
+     */
+    private int instanceTarget;
 
     /** Geometry from the ShapeLOD0 segment linked to this node (set by JtReader) */
     private TriStripSetShapeLODElementRecord lodGeometry;
@@ -88,6 +104,24 @@ public class TreeNode {
 
     public BufferDeserializable getElement() {
         return element;
+    }
+
+    public void setLocalTransform(Matrix4x4f transform) {
+        this.localTransform = transform;
+    }
+
+    /** The transform from this node's geometric transform attribute, or null when it has none. */
+    public Matrix4x4f getLocalTransform() {
+        return localTransform;
+    }
+
+    public void setInstanceTarget(int objectID) {
+        this.instanceTarget = objectID;
+    }
+
+    /** Object ID of the element this instance node references, or 0 when it is not an instance. */
+    public int getInstanceTarget() {
+        return instanceTarget;
     }
 
     public void setLodGeometry(TriStripSetShapeLODElementRecord lodGeometry) {

@@ -67,11 +67,39 @@ public final class NodeHandle {
     }
 
     /**
-     * Transform relative to the parent. JT stores it in the Transform And Bounds record, which
-     * Voyager does not decode yet, so this is identity rather than a guess.
+     * Transform relative to the parent, as the file stored it. JT keeps it in a geometric transform
+     * attribute attached to the node; a node without one is identity.
      */
     public Matrix4x4f localTransform() {
-        return Matrix4x4f.IDENTITY;
+        if (!snapshot.hasTransform[id.index()]) {
+            return Matrix4x4f.IDENTITY;
+        }
+        return Matrix4x4f.fromStorage(snapshot.transforms, id.index() * 16);
+    }
+
+    /**
+     * Transform from the space of the file's root: the product of this node's transform with its
+     * parent's world transform. Composed once when the snapshot freezes, so a renderer can place a
+     * node without walking the graph.
+     */
+    public Matrix4x4f worldTransform() {
+        return Matrix4x4f.fromStorage(snapshot.worldTransforms, id.index() * 16);
+    }
+
+    /**
+     * The logical element this instance node points at, or null when the node is not an instance.
+     * JT stores an instance as a graph node holding only a reference, so the same shape can appear
+     * at several places in the tree, each with its own transform. The reference is not a child edge:
+     * the target keeps its own parent, and the instance contributes nothing to the target's subtree.
+     */
+    public NodeHandle instanceTarget() {
+        int target = snapshot.instanceTargets[id.index()];
+        return target == 0 ? null : snapshot.byObjectId(target);
+    }
+
+    /** True when this node is an instance referencing another logical element. */
+    public boolean isInstance() {
+        return snapshot.instanceTargets[id.index()] != 0;
     }
 
     /**

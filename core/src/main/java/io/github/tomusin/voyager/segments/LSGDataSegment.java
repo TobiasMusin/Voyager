@@ -18,6 +18,7 @@ import org.tinylog.Logger;
 import io.github.tomusin.voyager.core.codec.BaseShapeNodeElement;
 import io.github.tomusin.voyager.core.codec.GroupNodeElementRecord;
 import io.github.tomusin.voyager.core.codec.GeometricTransformAttributeElementRecord;
+import io.github.tomusin.voyager.core.codec.InstanceNodeElementRecord;
 import io.github.tomusin.voyager.core.codec.MaterialAttributeElementRecord;
 import io.github.tomusin.voyager.core.codec.MetaDataNodeElementRecord;
 import io.github.tomusin.voyager.core.codec.PartNodeElementRecord;
@@ -194,6 +195,9 @@ public class LSGDataSegment extends DataSegment{
 		            case PartNodeElementRecord p -> p.metaDataNodeDataRecord().groupNodeDataRecord().baseNodeDataRecord().attributeObjectIds();
 		            case RangeLODNodeElementRecord r -> r.lodNodeDataRecord().groupNodeDataRecord().baseNodeDataRecord().attributeObjectIds();
 		            case TriStripSetShapeNodeElementRecord t -> t.vertexShapeDataRecord().baseShapeDataRecord().baseNodeDataRecord().attributeObjectIds();
+		            // An instance node is where a JT file usually stores its transform, so leaving it
+		            // out of this switch silently drops most of the assembly's placement.
+		            case InstanceNodeElementRecord i -> i.baseNodeDataRecord().attributeObjectIds();
 		            default -> EMPTY_INT_SET;
 		        };
 
@@ -219,6 +223,11 @@ public class LSGDataSegment extends DataSegment{
 		                };
 
 		                parent.addAttribute(attrKey, attrValue);
+		                if (attrObj instanceof GeometricTransformAttributeElementRecord transform) {
+		                    // Keep the typed matrix too: the string form is only there for the
+		                    // metadata panel, and the snapshot needs the numbers.
+		                    parent.setLocalTransform(transform.transform());
+		                }
 		                } catch (Exception e) {
 		                    Logger.error(e, "Failed to attach attribute objectTypeID={} objectID={} at offset {}",
 		                            attrHeader.objectTypeID(), attrHeader.objectID(), attrHeader.jtEndIndex());
@@ -241,6 +250,9 @@ public class LSGDataSegment extends DataSegment{
 		        case PartitionNodeElementRecord p -> p.groupNodeDataRecord().childNodeObjectIDSet();
 		        case PartNodeElementRecord p -> p.metaDataNodeDataRecord().groupNodeDataRecord().childNodeObjectIDSet();
 		        case RangeLODNodeElementRecord r -> r.lodNodeDataRecord().groupNodeDataRecord().childNodeObjectIDSet();
+		        // An INSTANCE_NODE_ELEMENT references its target rather than containing it: the same
+		        // shape may be instanced N times, and the graph tables allow a node only one parent.
+		        // The reference is recorded in its own table and exposed as NodeHandle.instanceTarget().
 		        default -> Set.of();
 		    };
 
@@ -300,6 +312,9 @@ public class LSGDataSegment extends DataSegment{
 		    }
 
 		    node.setElement(obj);
+		    if (obj instanceof InstanceNodeElementRecord instance) {
+		        node.setInstanceTarget(instance.childNodeObjectID());
+		    }
 		    treeNodeMap.put(header.objectID(), node);
 		});
 	}

@@ -160,7 +160,10 @@ class GoldenSnapshotTest {
 	                        long positionHash,
 	                        long normalHash,
 	                        int boundsNodes,
-	                        long boundsHash) {
+	                        long boundsHash,
+	                        int localXformNodes,
+	                        int worldXformNodes,
+	                        long worldXformHash) {
 
 		String toLine() {
 			return String.join("\t",
@@ -174,7 +177,10 @@ class GoldenSnapshotTest {
 					"pos=" + Long.toHexString(positionHash),
 					"norm=" + Long.toHexString(normalHash),
 					"bnodes=" + boundsNodes,
-					"bbox=" + Long.toHexString(boundsHash));
+					"bbox=" + Long.toHexString(boundsHash),
+					"xnodes=" + localXformNodes,
+					"xwnodes=" + worldXformNodes,
+					"xform=" + Long.toHexString(worldXformHash));
 		}
 
 		static Snapshot fromLine(String line) {
@@ -194,7 +200,10 @@ class GoldenSnapshotTest {
 					Long.parseUnsignedLong(f.get("pos"), 16),
 					Long.parseUnsignedLong(f.get("norm"), 16),
 					Integer.parseInt(f.getOrDefault("bnodes", "0")),
-					Long.parseUnsignedLong(f.getOrDefault("bbox", "0"), 16));
+					Long.parseUnsignedLong(f.getOrDefault("bbox", "0"), 16),
+					Integer.parseInt(f.getOrDefault("xnodes", "0")),
+					Integer.parseInt(f.getOrDefault("xwnodes", "0")),
+					Long.parseUnsignedLong(f.getOrDefault("xform", "0"), 16));
 		}
 	}
 
@@ -242,18 +251,45 @@ class GoldenSnapshotTest {
 
 		int boundsNodes = 0;
 		long boundsHash = 0;
+		int localXformNodes = 0;
+		int worldXformNodes = 0;
+		long worldXformHash = 0;
 		try (JtSnapshot snapshot = JtFile.open(fixture)) {
 			for (NodeHandle node : snapshot.nodes()) {
 				BoundingBox box = node.bounds();
-				if (!box.isValid()) continue;
-				boundsNodes++;
-				boundsHash += mixBox(box);
+				if (box.isValid()) {
+					boundsNodes++;
+					boundsHash += mixBox(box);
+				}
+				// A node with a transform of its own is the interesting case; a node that merely
+				// inherits one still has to land in the right place, so both counts are recorded.
+				if (!node.localTransform().isIdentity()) {
+					localXformNodes++;
+				}
+				Matrix4x4f world = node.worldTransform();
+				if (!world.isIdentity()) {
+					worldXformNodes++;
+					worldXformHash += mixMatrix(world);
+				}
 			}
 		}
 
 		return new Snapshot(allNodes.size(), types, withGeometry.size(),
 				vertices, triangles, corners, normalVertices, posHash, normHash,
-				boundsNodes, boundsHash);
+				boundsNodes, boundsHash, localXformNodes, worldXformNodes, worldXformHash);
+	}
+
+	/**
+	 * FNV-1a over the raw bits of a matrix, so the checksum changes if any component drifts by a
+	 * single bit. Summed per node, therefore independent of traversal order.
+	 */
+	private static long mixMatrix(Matrix4x4f matrix) {
+		long h = 0xcbf29ce484222325L;
+		for (float value : matrix.storage()) {
+			h ^= (Float.floatToRawIntBits(value) & 0xffffffffL);
+			h *= 0x100000001b3L;
+		}
+		return h;
 	}
 
 	/**
@@ -312,7 +348,8 @@ class GoldenSnapshotTest {
 			Files.createDirectories(GOLDEN_FILE.getParent());
 			StringBuilder sb = new StringBuilder();
 			sb.append("# Voyager geometry golden snapshot.\n");
-			sb.append("# Fields are tab separated. One line per fixture: <key>\tnodes=..\ttypes=..\tgeom=..\tverts=..\ttris=..\tcorners=..\tnormals=..\tpos=..\tnorm=..\tbnodes=..\tbbox=..\n");
+			sb.append("# Fields are tab separated. One line per fixture: <key>\tnodes=..\ttypes=..\tgeom=..\tverts=..\ttris=..\tcorners=..\tnormals=..\tpos=..\tnorm=..\tbnodes=..\tbbox=..\txnodes=..\txwnodes=..\txform=..\n");
+			sb.append("# xnodes counts nodes with a non-identity local transform, xwnodes those with a non-identity world transform, xform hashes every world transform.\n");
 			sb.append("# Regenerate with -D").append(UPDATE_PROP).append("=true and review the diff before committing.\n");
 			for (Map.Entry<String, Snapshot> e : snapshots.entrySet()) {
 				sb.append(e.getKey()).append('\t').append(e.getValue().toLine()).append('\n');

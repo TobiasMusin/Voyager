@@ -62,6 +62,24 @@ public final class JtSnapshot implements AutoCloseable {
      */
     final float[] bounds;
     final boolean[] hasBounds;
+    /**
+     * Local transform per node, sixteen column-major floats at {@code index * 16}, as the file
+     * stored it. {@link #hasTransform} says whether the node carried one; a row without one is
+     * identity.
+     */
+    final float[] transforms;
+    final boolean[] hasTransform;
+    /**
+     * Transform from the file's root space, sixteen column-major floats at {@code index * 16}.
+     * Composed once at freeze time, so a renderer places a node with a single matrix upload.
+     */
+    final float[] worldTransforms;
+    /**
+     * Object ID of the logical element each instance node references, 0 when the node is not an
+     * instance. The reference is deliberately not a child edge: one shape can be instanced many
+     * times while the parent/child tables give every node exactly one parent.
+     */
+    final int[] instanceTargets;
 
     private final int[] roots;
     private final Map<Integer, NodeId> byObjectId;
@@ -84,7 +102,9 @@ public final class JtSnapshot implements AutoCloseable {
                int[] parents, int[] firstChild, int[] childCount, int[] childSlots, int[] objectIdByIndex,
                NodeKind[] kinds, String[] names, String[] nodeTypes, String[] typeGuids,
                Attributes[] attributes, GeometryRef[] geometryRefs, TreeNode[] legacyNodes,
-               float[] bounds, boolean[] hasBounds, int[] roots) {
+               float[] bounds, boolean[] hasBounds,
+               float[] transforms, boolean[] hasTransform, float[] worldTransforms,
+               int[] instanceTargets, int[] roots) {
         this.path = path;
         this.fileHeader = fileHeader;
         this.options = options;
@@ -103,6 +123,10 @@ public final class JtSnapshot implements AutoCloseable {
         this.legacyNodes = legacyNodes;
         this.bounds = bounds;
         this.hasBounds = hasBounds;
+        this.transforms = transforms;
+        this.hasTransform = hasTransform;
+        this.worldTransforms = worldTransforms;
+        this.instanceTargets = instanceTargets;
         this.roots = roots;
         this.segments = builder.segments();
         this.metadata = builder.metadata();
