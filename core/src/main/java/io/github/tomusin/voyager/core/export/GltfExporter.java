@@ -22,11 +22,57 @@ import io.github.tomusin.voyager.core.geometry.MeshView;
 import io.github.tomusin.voyager.core.model.TreeNode;
 
 /**
- * Exports JT geometry tree nodes to a glTF 2.0 (.gltf) file using DSL-JSON.
- * Produces a single .gltf file with base64-embedded binary vertex data.
- * Each tree node with geometry becomes a mesh + node in the glTF scene.
+ * Exports JT geometry tree nodes to a glTF 2.0 file using DSL-JSON.
+ * Two containers are available: {@link Format#GLB} (the default) writes the binary
+ * glTF container, streaming the vertex data straight into the file as a BIN chunk;
+ * {@link Format#GLTF} writes the JSON container with the vertex data base64-embedded
+ * in a data URI. Each tree node with geometry becomes a mesh + node in the glTF scene.
  */
 public class GltfExporter {
+
+    /**
+     * glTF container written to disk. GLB is the binary container: one JSON chunk
+     * followed by one BIN chunk, with the vertex data stored as raw bytes. GLTF is
+     * the JSON container, whose single buffer is a base64 data URI, which costs
+     * about a third more bytes on disk and needs the whole payload in memory twice.
+     */
+    public enum Format {
+        GLB,
+        GLTF;
+
+        /** File extension for this container, including the leading dot. */
+        public String extension() {
+            return this == GLB ? ".glb" : ".gltf";
+        }
+
+        public static Format parse(String spec) {
+            switch (spec.toLowerCase()) {
+                case "glb": return GLB;
+                case "gltf": return GLTF;
+                default: throw new IllegalArgumentException(
+                        "Invalid glTF format: " + spec + " (use glb or gltf)");
+            }
+        }
+
+        /**
+         * The format implied by a file name's extension, or {@code null} when the
+         * extension says nothing about the container.
+         */
+        public static Format fromPath(Path path) {
+            String name = path.getFileName().toString().toLowerCase();
+            if (name.endsWith(".glb")) return GLB;
+            if (name.endsWith(".gltf")) return GLTF;
+            return null;
+        }
+    }
+
+    // GLB container constants (all chunk fields are little-endian uint32).
+    private static final int GLB_MAGIC = 0x46546C67;      // "glTF"
+    private static final int GLB_VERSION = 2;
+    private static final int GLB_JSON_CHUNK = 0x4E4F534A; // "JSON"
+    private static final int GLB_BIN_CHUNK = 0x004E4942;  // "BIN\0"
+    /** Size of the staging buffer used while streaming the GLB BIN chunk. */
+    private static final int BIN_STAGE_BYTES = 64 * 1024;
 
     /**
      * What to do with the magnitude of authored vertex normals when writing glTF.
@@ -76,7 +122,10 @@ public class GltfExporter {
     }
 
     /**
-     * Export nodes with geometry from the given root nodes to a .gltf file.
+     * Export nodes with geometry from the given root nodes to a glTF file.
+     * The container is chosen from the output file's extension: {@code .glb} writes
+     * the binary container, {@code .gltf} writes the JSON container with base64 data,
+     * anything else writes GLB.
      *
      * @param lod level-of-detail selection: {@code "finest"} (default) keeps only
      *            the finest non-empty tier of each range LOD; {@code "all"} keeps
@@ -87,6 +136,15 @@ public class GltfExporter {
      *                {@link NormalMode}.
      */
     public static void export(List<TreeNode> rootNodes, Path outputPath, String lod, NormalMode normals) throws IOException {
+        Format format = Format.fromPath(outputPath);
+        export(rootNodes, outputPath, lod, normals, format != null ? format : Format.GLB);
+    }
+
+    /**
+     * Export nodes with geometry from the given root nodes, writing the container
+     * named by {@code format} regardless of the output file's extension.
+     */
+    public static void export(List<TreeNode> rootNodes, Path outputPath, String lod, NormalMode normals, Format format) throws IOException {
         LodFilter filter = LodFilter.parse(lod);
         NormalMode normalMode = normals != null ? normals : NormalMode.NORMALIZED;
         List<TreeNode> geometryNodes = new ArrayList<>();
@@ -125,13 +183,29 @@ public class GltfExporter {
             System.out.println("No decodable triangle geometry found - exporting empty scene graph.");
             writeEmptyGltf(writer, rootNodes);
             try (FileOutputStream fos = new FileOutputStream(outputPath.toFile())) {
-                writer.toStream(fos);
+                if (format == Format.GLB) {
+                    writeGlbContainer(fos, writer, List.of());
+                } else {
+                    writer.toStream(fos);
+                }
             }
             System.out.printf("Exported empty scene graph to %s%n", outputPath);
             return;
         }
 
-        writeGltf(writer, meshes);
+        if (format == Format.GLB) {
+            // The JSON chunk has to carry the BIN chunk's byte length, so the buffer layout is
+            // walked while writing it, and the vertex bytes are then streamed straight to the
+            // file. Nothing here grows with the payload beyond one staging buffer.
+            writeGltfJson(writer, meshes, false);
+            try (FileOutputStream fos = new FileOutputStream(outputPath.toFile())) {
+                writeGlbContainer(fos, writer, meshes);
+            }
+            System.out.printf("Exported %d mesh(es) to %s%n", meshes.size(), outputPath);
+            return;
+        }
+
+        writeGltfJson(writer, meshes, true);
 
         try (FileOutputStream fos = new FileOutputStream(outputPath.toFile())) {
             writer.toStream(fos);
@@ -471,7 +545,14 @@ public class GltfExporter {
         }
     }
 
-    private static void writeGltf(JsonWriter w, List<MeshData> meshes) {
+    /**
+     * Write the glTF JSON document.
+     *
+     * @param embedDataUri true for the JSON container, where the single buffer carries a
+     *                     base64 data URI; false for GLB, where the buffer has no URI and
+     *                     its bytes arrive later in the BIN chunk.
+     */
+    private static void writeGltfJson(JsonWriter w, List<MeshData> meshes, boolean embedDataUri) {
         w.writeByte(JsonWriter.OBJECT_START);
 
         // asset
@@ -563,10 +644,10 @@ public class GltfExporter {
         // bufferViews
         writeKey(w, "bufferViews", true);
         w.writeByte(JsonWriter.ARRAY_START);
-        int byteOffset = 0;
+        long byteOffset = 0;
         for (int i = 0; i < meshes.size(); i++) {
             MeshData m = meshes.get(i);
-            int byteLength = m.vertexCount * 3 * 4;
+            long byteLength = (long) m.vertexCount * 3 * 4;
             if (i > 0) w.writeByte(JsonWriter.COMMA);
             w.writeByte(JsonWriter.OBJECT_START);
             writeKey(w, "buffer", false); NumberConverter.serialize(0, w);
@@ -594,10 +675,37 @@ public class GltfExporter {
         }
         w.writeByte(JsonWriter.ARRAY_END);
 
-        // buffers — single buffer, base64-embedded
-        int totalBytes = meshes.stream()
-                .mapToInt(m -> m.vertexCount * 3 * 4 * 2 + m.indices.length * 4).sum();
-        ByteBuffer binBuf = ByteBuffer.allocate(totalBytes).order(ByteOrder.LITTLE_ENDIAN);
+        // buffers — one buffer for the whole file. The JSON container embeds it as a base64
+        // data URI; GLB omits the URI and receives the bytes later in the BIN chunk.
+        long totalBytes = 0;
+        for (MeshData m : meshes) {
+            totalBytes += (long) m.vertexCount * 3 * 4 * 2 + (long) m.indices.length * 4;
+        }
+
+        writeKey(w, "buffers", true);
+        w.writeByte(JsonWriter.ARRAY_START);
+        w.writeByte(JsonWriter.OBJECT_START);
+        if (embedDataUri) {
+            writeKey(w, "uri", false);
+            w.writeString(binaryDataUri(meshes, totalBytes));
+            writeKey(w, "byteLength", true);
+        } else {
+            writeKey(w, "byteLength", false);
+        }
+        NumberConverter.serialize(totalBytes, w);
+        w.writeByte(JsonWriter.OBJECT_END);
+        w.writeByte(JsonWriter.ARRAY_END);
+
+        w.writeByte(JsonWriter.OBJECT_END);
+    }
+
+    /**
+     * The single buffer of the JSON container as a base64 data URI. Only the {@code gltf}
+     * container needs this: it costs a copy of the vertex bytes plus a string ~2.7x that
+     * size, which is why GLB is the default.
+     */
+    private static String binaryDataUri(List<MeshData> meshes, long totalBytes) {
+        ByteBuffer binBuf = ByteBuffer.allocate(Math.toIntExact(totalBytes)).order(ByteOrder.LITTLE_ENDIAN);
         for (MeshData m : meshes) {
             for (float v : m.positions) {
                 binBuf.putFloat(v);
@@ -609,18 +717,101 @@ public class GltfExporter {
                 binBuf.putInt(index);
             }
         }
-        String dataUri = "data:application/octet-stream;base64," +
+        return "data:application/octet-stream;base64," +
                 Base64.getEncoder().encodeToString(binBuf.array());
+    }
 
-        writeKey(w, "buffers", true);
-        w.writeByte(JsonWriter.ARRAY_START);
-        w.writeByte(JsonWriter.OBJECT_START);
-        writeKey(w, "uri", false); w.writeString(dataUri);
-        writeKey(w, "byteLength", true); NumberConverter.serialize(totalBytes, w);
-        w.writeByte(JsonWriter.OBJECT_END);
-        w.writeByte(JsonWriter.ARRAY_END);
+    /**
+     * Assemble the GLB container around the JSON already sitting in {@code writer}: 12-byte
+     * header, the JSON chunk, then the vertex bytes as the BIN chunk. Offsets and lengths are
+     * little-endian, and both chunks are padded to a 4-byte boundary (spaces for JSON, NULs
+     * for BIN) as the Binary glTF 2.0 spec requires.
+     *
+     * <p>The buffer layout is re-derived here rather than handed over from
+     * {@link #writeGltfJson}, because both walks follow the identical per-mesh order
+     * (positions, normals, indices) that the accessors and bufferViews are built from.
+     */
+    private static void writeGlbContainer(FileOutputStream fos, JsonWriter writer, List<MeshData> meshes)
+            throws IOException {
+        byte[] json = writer.toByteArray();
+        long binLength = 0;
+        for (MeshData m : meshes) {
+            binLength += (long) m.vertexCount * 3 * 4 * 2 + (long) m.indices.length * 4;
+        }
+        int jsonPadding = (4 - (json.length & 3)) & 3;
+        int binPadding = (int) ((4 - (binLength & 3)) & 3);
+        boolean hasBin = binLength > 0;
 
-        w.writeByte(JsonWriter.OBJECT_END);
+        // 12-byte header + JSON chunk (header + body + padding) + optional BIN chunk.
+        long totalLength = 12L + 8 + json.length + jsonPadding;
+        if (hasBin) {
+            totalLength += 8 + binLength + binPadding;
+        }
+        if (totalLength > Integer.MAX_VALUE) {
+            throw new IOException("GLB container exceeds 2 GB: " + totalLength + " bytes");
+        }
+
+        ByteBuffer header = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN);
+        header.putInt(GLB_MAGIC).putInt(GLB_VERSION).putInt((int) totalLength);
+        fos.write(header.array());
+
+        writeGlbChunkHeader(fos, json.length + jsonPadding, GLB_JSON_CHUNK);
+        fos.write(json);
+        writePadding(fos, jsonPadding, (byte) 0x20);
+
+        if (!hasBin) {
+            return;
+        }
+        writeGlbChunkHeader(fos, binLength + binPadding, GLB_BIN_CHUNK);
+        ByteBuffer stage = ByteBuffer.allocate(BIN_STAGE_BYTES).order(ByteOrder.LITTLE_ENDIAN);
+        for (MeshData m : meshes) {
+            stageFloats(stage, m.positions, fos);
+            stageFloats(stage, m.normals, fos);
+            stageInts(stage, m.indices, fos);
+        }
+        stage.flip();
+        if (stage.hasRemaining()) {
+            fos.write(stage.array(), 0, stage.limit());
+        }
+        writePadding(fos, binPadding, (byte) 0x00);
+    }
+
+    private static void writeGlbChunkHeader(FileOutputStream fos, long length, int type) throws IOException {
+        ByteBuffer header = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN);
+        header.putInt((int) length).putInt(type);
+        fos.write(header.array());
+    }
+
+    private static void writePadding(FileOutputStream fos, int count, byte value) throws IOException {
+        for (int i = 0; i < count; i++) {
+            fos.write(value);
+        }
+    }
+
+    /** Append floats to the staging buffer, draining it into the file whenever it fills up. */
+    private static void stageFloats(ByteBuffer stage, float[] values, FileOutputStream fos) throws IOException {
+        for (float v : values) {
+            if (stage.remaining() < 4) {
+                drainStage(stage, fos);
+            }
+            stage.putFloat(v);
+        }
+    }
+
+    /** Append indices to the staging buffer, draining it into the file whenever it fills up. */
+    private static void stageInts(ByteBuffer stage, int[] values, FileOutputStream fos) throws IOException {
+        for (int v : values) {
+            if (stage.remaining() < 4) {
+                drainStage(stage, fos);
+            }
+            stage.putInt(v);
+        }
+    }
+
+    private static void drainStage(ByteBuffer stage, FileOutputStream fos) throws IOException {
+        stage.flip();
+        fos.write(stage.array(), 0, stage.limit());
+        stage.clear();
     }
 
     /**

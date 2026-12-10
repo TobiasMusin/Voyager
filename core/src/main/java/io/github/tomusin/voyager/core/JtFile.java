@@ -76,6 +76,7 @@ public final class JtFile {
 
         JtReader reader = new JtReader();
         reader.setParallelism(effective.parallelism());
+        reader.setPool(effective.pool());
         try {
             reader.startReading(path);
         } catch (RuntimeException e) {
@@ -121,7 +122,7 @@ public final class JtFile {
         // assignment below in object-id order no matter what order the decode ran in.
         DecodedGeometry[] decoded = new DecodedGeometry[ordered.size()];
         if (options.decodeGeometry()) {
-            Parallel.forEach(options.parallelism(), ordered.size(), row -> {
+            Parallel.forEach(options.pool(), options.parallelism(), ordered.size(), row -> {
                 TreeNode node = ordered.get(row);
                 TriStripSetShapeLODElementRecord lod = node.getLodGeometry();
                 if (lod == null) {

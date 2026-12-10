@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ForkJoinPool;
 
 import org.tinylog.Logger;
 
@@ -35,6 +36,7 @@ import io.github.tomusin.voyager.datastructures.PropertyTableRecord;
 import io.github.tomusin.voyager.core.model.TreeNode;
 import io.github.tomusin.voyager.fileRecords.SegmentHeaderRecord;
 import io.github.tomusin.voyager.utils.BitByteBuffer;
+import io.github.tomusin.voyager.utils.Parallel;
 import io.github.tomusin.voyager.utils.ReadFromBufferUtils;
 import io.github.tomusin.voyager.utils.ReadNodesFromBufferUtils;
 import io.github.tomusin.voyager.utils.SegmentCompression;
@@ -49,12 +51,23 @@ public class LSGDataSegment extends DataSegment{
 	private final List<TreeNode> rootNodes = new ArrayList<>();
 	/** All tree nodes indexed by object ID */
 	private final Map<Integer, TreeNode> treeNodeMap = new ConcurrentHashMap<>();
+	/** Shared decode pool for the per-element phases; null means "use the common pool". Never closed here. */
+	private final ForkJoinPool pool;
 
 	public List<TreeNode> getRootNodes() { return rootNodes; }
 	public Map<Integer, TreeNode> getTreeNodeMap() { return treeNodeMap; }
 
 	public LSGDataSegment(SegmentHeaderRecord segmentHeaderRecord, MappedByteBuffer buffer, int segmentStartIndex, ByteOrder fileByteOrder, int majorVersion) {
+		this(segmentHeaderRecord, buffer, segmentStartIndex, fileByteOrder, majorVersion, null);
+	}
+
+	/**
+	 * @param pool shared decode pool for the per-element phases, or null to use the common pool.
+	 *             Never closed here.
+	 */
+	public LSGDataSegment(SegmentHeaderRecord segmentHeaderRecord, MappedByteBuffer buffer, int segmentStartIndex, ByteOrder fileByteOrder, int majorVersion, ForkJoinPool pool) {
 		super(segmentHeaderRecord);
+		this.pool = pool;
 		long startTime = System.nanoTime();
 		this.fileByteOrder = fileByteOrder;
 		buffer.order(fileByteOrder);
@@ -138,7 +151,7 @@ public class LSGDataSegment extends DataSegment{
 
 				// First, create TreeNode objects for each LogicalElement
 
-				createTreeNodeForEachLogicalElementParallel(logicalElementHeaderRecordMap, propertyTableRecord, treeNodeMap, elementMap);
+				createTreeNodeForEachLogicalElementParallel(logicalElementHeaderRecordMap, propertyTableRecord, treeNodeMap, elementMap, elementMap.size());
 				long createTreeNodeForEachLogicalElementParallel = System.nanoTime();
 				Logger.info("Time until createTreeNodeForEachLogicalElementParallel: {}", (createTreeNodeForEachLogicalElementParallel - startTime)/ 1_000_000);
 				Logger.info("Time for createTreeNodeForEachLogicalElementParallel: {}", (createTreeNodeForEachLogicalElementParallel -timeUntilElementMapIsBuilt)/ 1_000_000);
@@ -244,8 +257,10 @@ public class LSGDataSegment extends DataSegment{
 		}
 	}
 	
-	private void createTreeNodeForEachLogicalElementParallel(Map<Integer, LogicalElementHeaderRecord> logicalElementHeaderRecordMap, PropertyTableRecord propertyTableRecord, Map<Integer, TreeNode> treeNodeMap, Map<LogicalElementHeaderRecord, BufferDeserializable> elementMap) {
-		elementMap.entrySet().parallelStream().forEach(entry -> {
+	private void createTreeNodeForEachLogicalElementParallel(Map<Integer, LogicalElementHeaderRecord> logicalElementHeaderRecordMap, PropertyTableRecord propertyTableRecord, Map<Integer, TreeNode> treeNodeMap, Map<LogicalElementHeaderRecord, BufferDeserializable> elementMap, int logicalElementCount) {
+		List<Map.Entry<LogicalElementHeaderRecord, BufferDeserializable>> elements = new ArrayList<>(elementMap.entrySet());
+		Parallel.forEach(pool, logicalElementCount, i -> {
+		    Map.Entry<LogicalElementHeaderRecord, BufferDeserializable> entry = elements.get(i);
 		    LogicalElementHeaderRecord header = entry.getKey();
 		    BufferDeserializable obj = entry.getValue();
 		    TreeNode node;

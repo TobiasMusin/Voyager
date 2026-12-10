@@ -12,7 +12,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.stream.IntStream;
+import java.util.concurrent.ForkJoinPool;
 
 import org.tinylog.Logger;
 
@@ -64,15 +64,25 @@ class JtReader {
 	private final List<MetaDataSegment> metaDataSegments = new ArrayList<>();
 	/** Shape segment GUID to the object ID of the node its geometry was attached to. */
 	private final Map<String, Integer> segmentToObjectId = new ConcurrentHashMap<>();
-	/** Worker count for segment parsing; 0 means "one per available processor". */
+	/** Worker count for segment parsing; 0 means "half the available processors". */
 	private int parallelism;
+	/** Pool shared by every parse phase of every file, or null to size one per phase. */
+	private ForkJoinPool pool;
 
 	/**
-	 * Sets how many segments may be parsed at once. 0 (the default) means one worker per available
-	 * processor, 1 keeps the read strictly sequential.
+	 * Sets how many segments may be parsed at once. 0 (the default) means half the available
+	 * processors, 1 keeps the read strictly sequential.
 	 */
 	public void setParallelism(int workers) {
 		this.parallelism = Math.max(0, workers);
+	}
+
+	/**
+	 * Sets the pool every parse phase runs on. Supplying one is how a caller reading several files
+	 * keeps the OS thread count at the pool size instead of multiplying it by the file count.
+	 */
+	public void setPool(ForkJoinPool sharedPool) {
+		this.pool = sharedPool;
 	}
 
 	/** Table-of-contents rows in file order, available after {@link #startReading(Path)}. */
@@ -144,8 +154,8 @@ class JtReader {
 	        Map<String, TOCRecord> tocMap = new ConcurrentHashMap<>();
 	        // Rows are read in parallel but must be reported in file order, so each one lands in its own slot.
 	        TOCRecord[] tocRows = new TOCRecord[tocStartIndices.length];
-	        IntStream.range(0, tocStartIndices.length).parallel()
-	                .forEach(row -> readTOCEntry(buffer, tocStartIndices[row], tocMap, tocRows, row, fileHeaderRecord.version10OrUp()));
+	        Parallel.forEach(pool, parallelism, tocStartIndices.length,
+	                row -> readTOCEntry(buffer, tocStartIndices[row], tocMap, tocRows, row, fileHeaderRecord.version10OrUp()));
 	        tocRecords.addAll(Arrays.stream(tocRows).filter(Objects::nonNull).toList());
 
 	        int[] segmentOffsets = tocMap.entrySet()
@@ -167,7 +177,7 @@ class JtReader {
 	        // lands in its own slot, so the segments end up in exactly the order the offsets were
 	        // walked, whatever that order is, which is what keeps linkGeometryToTree() unchanged.
 	        SegmentParse[] parsed = new SegmentParse[segmentOffsets.length];
-	        Parallel.forEach(parallelism, segmentOffsets.length,
+	        Parallel.forEach(pool, parallelism, segmentOffsets.length,
 	                row -> parsed[row] = readSegmentHeaderEntry(buffer, segmentOffsets[row], segmentHeaderMap));
 	        segmentHeaders.putAll(segmentHeaderMap);
 
@@ -324,7 +334,7 @@ class JtReader {
 		DataSegmentType type = DataSegmentType.getByTypeId(segmentType);
 		int majorVersion = fileHeaderRecord.majorVersion();
 		if (type == DataSegmentType.LOGICAL_SCENE_GRAPH) {
-			return new SegmentParse(new LSGDataSegment(header, buffer.duplicate(), startIndex, fileByteOrder, majorVersion), null, null);
+			return new SegmentParse(new LSGDataSegment(header, buffer.duplicate(), startIndex, fileByteOrder, majorVersion, pool), null, null);
 		} else if (type == DataSegmentType.META_DATA) {
 			return new SegmentParse(null, new MetaDataSegment(header, buffer.duplicate(), startIndex, fileByteOrder, majorVersion), null);
 		} else if (isShapeSegment(type)) {

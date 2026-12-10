@@ -14,8 +14,12 @@ this repository is being published as an honest snapshot of the current state. i
 - parses node types, attributes, and some metadata-related structures
 - links available shape lod geometry to tree nodes through late-loaded shape references
 - reconstructs indexed triangle topology for supported topologically compressed ShapeLOD data
-- exports indexed triangle meshes to a `.gltf` file
-- writes gltf with an embedded base64 buffer, so no separate `.bin` file is needed
+- carries authored vertex normals through to the export, un-welding the mesh on its vertex and
+  normal corners, and rescales them to unit length as glTF 2.0 requires (`--normals raw` keeps
+  the stored magnitude)
+- exports indexed triangle meshes to a `.glb` or `.gltf` file
+- writes the binary gltf container by default, streaming the vertex data into a `BIN` chunk, so
+  no separate `.bin` file is needed and the payload never has to be base64-encoded in memory
 - provides a simple opengl viewer with a retained JT scene graph, per-node visibility, filled faces, triangle edges, and vertices for decoded meshes
 - supports parsing one file, multiple files, or a directory of `.jt` files
 - supports `parse`, `render`, and `export` modes
@@ -23,7 +27,7 @@ this repository is being published as an honest snapshot of the current state. i
 ## what does not work yet
 
 - topology decoding is currently verified on selected JT 10.x fixtures and needs broader format coverage
-- normals, uvs, and material-aware mesh export are not implemented
+- uvs and material-aware mesh export are not implemented
 - the exported gltf does not preserve the jt node tree hierarchy
 - metadata nodes and the node tree are parsed internally, but they are not exported to gltf
 - the viewer is experimental and may render incorrectly or incompletely
@@ -151,13 +155,30 @@ default mode is parse.
   output file or directory for export
 
 - `--parallel`  
-  read multiple files in parallel
+  read multiple files in parallel, decoding their segments on one shared thread pool
+
+- `--threads N`  
+  worker count for `--parallel` (default: half the available processors). Decoding is CPU-bound and
+  the phases are full of short tasks, so a full core-count pool costs noticeably more cpu time for
+  no gain in wall time.
+
+- `--normals MODE`  
+  vertex normal magnitude for `--export`: `normalized` (default) rescales the authored normals to
+  unit length as glTF 2.0 requires, `raw` writes them exactly as the jt file stores them
+
+- `--format FMT`  
+  gltf container for `--export`: `glb` (default) writes the binary container, one `JSON` chunk
+  followed by a `BIN` chunk of raw vertex bytes; `gltf` writes the json container with the vertex
+  data base64-embedded in a data uri. Without this option the output file's extension decides
+  (`.glb` or `.gltf`), falling back to `glb`. The binary container is about a quarter smaller and
+  needs far less memory, because the vertex bytes are streamed to disk instead of being copied into
+  one base64 string.
 
 ## limitations
 
 the reader and exporter are intentionally incomplete.
 
-- only positions and reconstructed triangle indices are exported to gltf
+- only positions, authored normals and reconstructed triangle indices are exported to gltf
 - topology decoding is incomplete for the broader JT corpus
 - the gltf exporter currently writes a flat set of nodes for geometry-bearing objects
 - the jt hierarchy is available internally, but it is not preserved in the exported gltf
@@ -192,4 +213,6 @@ before publishing or extending this repository further, consider:
 
 ## acknowledgements
 
-this project relies on a number of assumptions about the jt file format, because the available specification is incomplete in places and some writer behavior differs from the documented format.
+voyager could generally read and decode some JT 10.x meshes on its own, but it was far from complete and far from stable. the specification is incomplete in places, and some writer behavior differs from the documented format in ways i was not able to decipher alone.
+
+with the publication of [FerroJT](https://github.com/jriegel/FerroJT), Jürgen Riegel's jt reader, i was able to fill a large share of the assumptions that were still missing. it served as the oracle for render parity, which is the only way several of these guesses could ever have been checked. voyager is its own implementation with its own object model, but its understanding of jt was shaped by reading that codebase, and this project would be much further behind without it. thank you, Jürgen.

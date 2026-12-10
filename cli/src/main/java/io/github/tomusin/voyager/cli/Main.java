@@ -8,6 +8,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.ServiceLoader;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.Semaphore;
 
 import org.tinylog.Logger;
 import org.tinylog.configuration.Configuration;
@@ -61,39 +63,70 @@ public class Main {
 			} catch (Exception ignored) { /* best-effort */ }
 		}
 
-		final JtReadOptions options = JtReadOptions.defaults();
+		// One pool for the whole run. Every file's decode phases submit their tasks here, so the
+		// per-file barriers share a single queue of work and work-stealing can cross file
+		// boundaries. Minting a pool per file and phase cost more than the work it scheduled.
+		ForkJoinPool pool = null;
+		final JtReadOptions options;
 		List<JtSnapshot> snapshots = Collections.synchronizedList(new ArrayList<>());
 		List<Exception> errors = Collections.synchronizedList(new ArrayList<>());
 
-		if (cli.parallel()) {
-			List<Thread> threads = new ArrayList<>();
-			for (String filePath : cli.filePaths()) {
-				Thread t = Thread.ofVirtual().start(() -> {
+		try {
+			if (cli.parallel()) {
+				// Same default as Parallel.effectiveWorkers: half the available processors, because
+				// the decode phases are CPU-bound and full of short tasks. The utils package is not
+				// exported, so the CLI sizes the pool itself.
+				int workers = cli.threads() > 0
+						? cli.threads()
+						: Math.max(1, Runtime.getRuntime().availableProcessors() / 2);
+				pool = new ForkJoinPool(workers);
+				options = JtReadOptions.defaults().withPool(pool).withParallelism(workers);
+				// Files still get a virtual thread each, because opening one genuinely blocks on
+				// I/O and page faults. The semaphore keeps the number of files in flight near the
+				// pool size, so their barriers do not pile up behind one another.
+				Semaphore permits = new Semaphore(workers);
+				List<Thread> threads = new ArrayList<>();
+				for (String filePath : cli.filePaths()) {
+					Thread t = Thread.ofVirtual().start(() -> {
+						try {
+							permits.acquire();
+							try {
+								Logger.info("Reading: {}", filePath);
+								snapshots.add(JtFile.open(Path.of(filePath), options));
+							} finally {
+								permits.release();
+							}
+						} catch (InterruptedException e) {
+							Thread.currentThread().interrupt();
+							errors.add(e);
+						} catch (Exception e) {
+							Logger.error(e, "Failed to read: {}", filePath);
+							errors.add(e);
+						}
+					});
+					threads.add(t);
+				}
+				for (Thread t : threads) {
+					try { t.join(); } catch (InterruptedException e) {
+						Thread.currentThread().interrupt();
+					}
+				}
+			} else {
+				options = JtReadOptions.defaults();
+				for (String filePath : cli.filePaths()) {
+					Logger.info("Reading: {}", filePath);
 					try {
-						Logger.info("Reading: {}", filePath);
 						snapshots.add(JtFile.open(Path.of(filePath), options));
 					} catch (Exception e) {
 						Logger.error(e, "Failed to read: {}", filePath);
 						errors.add(e);
 					}
-				});
-				threads.add(t);
-			}
-			for (Thread t : threads) {
-				try { t.join(); } catch (InterruptedException e) {
-					Thread.currentThread().interrupt();
 				}
 			}
-		} else {
-			for (String filePath : cli.filePaths()) {
-				Logger.info("Reading: {}", filePath);
-				try {
-					snapshots.add(JtFile.open(Path.of(filePath), options));
-				} catch (Exception e) {
-					Logger.error(e, "Failed to read: {}", filePath);
-					errors.add(e);
-				}
-			}
+		} finally {
+			// The pool is only needed while reading; the reader never closes the pool it was
+			// handed, so the run that created it does, as soon as the last file is decoded.
+			if (pool != null) pool.close();
 		}
 
 		if (!errors.isEmpty())
@@ -137,24 +170,33 @@ public class Main {
 				case EXPORT -> {
 					Path outDir = cli.outputFile() != null ? Path.of(cli.outputFile()) : null;
 					boolean outIsDir = outDir != null && Files.isDirectory(outDir);
+					GltfExporter.NormalMode normalMode = GltfExporter.NormalMode.parse(cli.normals());
 					if (outDir != null && !outIsDir && snapshots.size() == 1) {
+						// -o names the output file itself, so its extension picks the container
+						// unless --format says otherwise.
+						GltfExporter.Format format = cli.format() != null
+								? GltfExporter.Format.parse(cli.format())
+								: GltfExporter.Format.fromPath(outDir);
+						if (format == null) format = GltfExporter.Format.GLB;
 						try {
-							GltfExporter.export(legacyRoots(snapshots.get(0)), outDir, cli.lod(),
-									GltfExporter.NormalMode.parse(cli.normals()));
+							GltfExporter.export(legacyRoots(snapshots.get(0)), outDir, cli.lod(), normalMode, format);
 						} catch (IOException e) {
 							Logger.error(e, "Failed to export glTF: {}", e.getMessage());
 							return 1;
 						}
 					} else {
+						GltfExporter.Format format = cli.format() != null
+								? GltfExporter.Format.parse(cli.format())
+								: GltfExporter.Format.GLB;
 						for (JtSnapshot snapshot : snapshots) {
 							List<TreeNode> roots = legacyRoots(snapshot);
 							if (roots.isEmpty()) continue;
 							Path inputPath = snapshot.path();
 							String baseName = inputPath.getFileName().toString().replaceFirst("\\.[^.]+$", "");
 							Path parent = outDir != null ? outDir : inputPath.getParent();
-							Path gltfPath = parent.resolve(baseName + ".gltf");
+							Path gltfPath = parent.resolve(baseName + format.extension());
 							try {
-								GltfExporter.export(roots, gltfPath, cli.lod(), GltfExporter.NormalMode.parse(cli.normals()));
+								GltfExporter.export(roots, gltfPath, cli.lod(), normalMode, format);
 							} catch (IOException e) {
 								Logger.error(e, "Failed to export {}", gltfPath);
 								return 1;
@@ -168,6 +210,8 @@ public class Main {
 		} finally {
 			// The snapshots own the decoded geometry and the arenas backing it.
 			for (JtSnapshot snapshot : snapshots) snapshot.close();
+			// The reader never closes the pool it was handed; the run that created it does.
+			if (pool != null) pool.close();
 		}
 	}
 

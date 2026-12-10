@@ -7,14 +7,14 @@ import java.nio.file.Path;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
-public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verbose, String outputFile, Set<String> filePaths, String lod, String normals) {
+public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verbose, String outputFile, Set<String> filePaths, String lod, String normals, int threads, String format) {
 
 	public enum Mode { PARSE, RENDER, EXPORT }
 
-	/** Convenience constructor for callers that don't care about normal handling. */
+	/** Convenience constructor for callers that don't care about normal handling or thread counts. */
 	public CliArgs(Mode mode, String logLevel, boolean parallel, boolean verbose, String outputFile,
 			Set<String> filePaths, String lod) {
-		this(mode, logLevel, parallel, verbose, outputFile, filePaths, lod, "normalized");
+		this(mode, logLevel, parallel, verbose, outputFile, filePaths, lod, "normalized", 0, null);
 	}
 	
 	static CliArgs parse(String[] args) {
@@ -39,6 +39,14 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 		// (default) rescales them to unit length, which the glTF 2.0 spec requires;
 		// "raw" writes them exactly as the JT file stores them.
 		String normals = "normalized";
+		// Worker threads for --parallel. 0 means half the available processors. One pool of this many
+		// threads does all the decode work for the whole run, and the same count bounds how many
+		// files are in flight at once.
+		int threads = 0;
+		// glTF container for --export. null means "decide from the output file's extension", which
+		// falls back to the binary container. "glb" writes one JSON chunk plus a BIN chunk of raw
+		// vertex bytes; "gltf" writes JSON with the vertex data base64-embedded in a data URI.
+		String format = null;
 
 		for (int i = 0; i < args.length; i++) {
 			String flag = args[i].toLowerCase();
@@ -48,6 +56,19 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 				case "--export", "-e" -> mode = Mode.EXPORT;
 				case "--parse", "-p" -> mode = Mode.PARSE;
 				case "--parallel" -> parallel = true;
+				case "--threads" -> {
+					if (i + 1 < args.length) {
+						try {
+							threads = Integer.parseInt(args[++i]);
+						} catch (NumberFormatException ex) {
+							System.err.println("--threads requires a whole number (e.g. 8), got: " + args[i]);
+							System.exit(1);
+						}
+					} else {
+						System.err.println("--threads requires a value (e.g. 8, or 0 for all processors)");
+						System.exit(1);
+					}
+				}
 				case "--verbose", "-v" -> { logLevel = "INFO"; verbose = true; }
 				case "--lod" -> {
 					if (i + 1 < args.length) lod = args[++i].toLowerCase();
@@ -56,6 +77,10 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 				case "--normals" -> {
 					if (i + 1 < args.length) normals = args[++i].toLowerCase();
 					else { System.err.println("--normals requires a value (normalized or raw)"); System.exit(1); }
+				}
+				case "--format" -> {
+					if (i + 1 < args.length) format = args[++i].toLowerCase();
+					else { System.err.println("--format requires a value (glb or gltf)"); System.exit(1); }
 				}
 				case "--log-level" -> {
 					if (i + 1 < args.length) { logLevel = args[++i].toUpperCase(); verbose = !"WARN".equals(logLevel) && !"ERROR".equals(logLevel); }
@@ -104,7 +129,17 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 			System.exit(1);
 		}
 
-		return new CliArgs(mode, logLevel, parallel, verbose, outputFile, filePaths, lod, normals);
+		if (threads < 0) {
+			System.err.println("Invalid --threads value: " + threads + " (use 0 for all processors, or a positive count)");
+			System.exit(1);
+		}
+
+		if (format != null && !format.equals("glb") && !format.equals("gltf")) {
+			System.err.println("Invalid --format value: " + format + " (use glb or gltf)");
+			System.exit(1);
+		}
+
+		return new CliArgs(mode, logLevel, parallel, verbose, outputFile, filePaths, lod, normals, threads, format);
 	}
 	
 	private static void printUsage() {
@@ -128,6 +163,13 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 			                        rescale authored normals to unit length as glTF 2.0 requires)
 			                        or "raw" (write them exactly as the JT file stores them)
 			  --parallel            Read multiple files in parallel
+			  --threads N           Worker threads used for decoding when combined with --parallel
+			                        (0 or omitted = half the available processors). Also bounds how
+			                        many files are decoded at once.
+			  --format FMT          glTF container for --export: "glb" (default, binary container
+			                        with raw vertex bytes) or "gltf" (JSON container with the vertex
+			                        data base64-embedded). Omitted, the output file's extension
+			                        decides (.glb or .gltf), falling back to glb.
 			""");
 	}
 }

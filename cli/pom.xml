@@ -190,6 +190,8 @@
                             <buildArgs>
                                 <buildArg>-H:+UnlockExperimentalVMOptions</buildArg>
                                 <buildArg>--no-fallback</buildArg>
+                                <!-- Arena.ofShared() is used by JtSnapshot; without this the image links but throws at close -->
+                                <buildArg>-H:+SharedArenaSupport</buildArg>
                                 <buildArg>-H:+TrackPrimitiveValues</buildArg>
                                 <buildArg>-H:+PrintAnalysisCallTree</buildArg>
                                 <buildArg>-H:+UsePredicates</buildArg>
