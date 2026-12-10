@@ -166,7 +166,7 @@ default mode is parse.
   parse and open the 3d viewer
 
 - `-e`, `--export`  
-  parse and export to gltf
+  parse and export the geometry to a `.glb` or `.gltf` file, see `--format`
 
 - `-h`, `--help`  
   show help
