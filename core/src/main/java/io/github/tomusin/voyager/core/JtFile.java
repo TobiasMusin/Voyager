@@ -8,6 +8,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import io.github.tomusin.voyager.core.codec.NodeElementBounds;
 import io.github.tomusin.voyager.core.codec.TriStripSetShapeLODElementRecord;
 import io.github.tomusin.voyager.core.geometry.GeometryRef;
 import io.github.tomusin.voyager.datastructures.BufferDeserializable;
@@ -150,6 +151,7 @@ public final class JtFile {
                     Attributes.of(node.attributes),
                     ref,
                     node);
+            builder.setBounds(index, NodeElementBounds.of(node.getElement()));
             if (geometry != null && geometry.rejection() != null) {
                 // The node stays in the graph; only its unusable mesh is dropped, and the reason is
                 // reported instead of silently handing the caller garbage (P4).

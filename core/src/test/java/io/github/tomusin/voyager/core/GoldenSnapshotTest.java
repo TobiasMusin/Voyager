@@ -158,7 +158,9 @@ class GoldenSnapshotTest {
 	                        int corners,
 	                        int normalVertices,
 	                        long positionHash,
-	                        long normalHash) {
+	                        long normalHash,
+	                        int boundsNodes,
+	                        long boundsHash) {
 
 		String toLine() {
 			return String.join("\t",
@@ -170,7 +172,9 @@ class GoldenSnapshotTest {
 					"corners=" + corners,
 					"normals=" + normalVertices,
 					"pos=" + Long.toHexString(positionHash),
-					"norm=" + Long.toHexString(normalHash));
+					"norm=" + Long.toHexString(normalHash),
+					"bnodes=" + boundsNodes,
+					"bbox=" + Long.toHexString(boundsHash));
 		}
 
 		static Snapshot fromLine(String line) {
@@ -188,11 +192,13 @@ class GoldenSnapshotTest {
 					Integer.parseInt(f.getOrDefault("corners", "0")),
 					Integer.parseInt(f.get("normals")),
 					Long.parseUnsignedLong(f.get("pos"), 16),
-					Long.parseUnsignedLong(f.get("norm"), 16));
+					Long.parseUnsignedLong(f.get("norm"), 16),
+					Integer.parseInt(f.getOrDefault("bnodes", "0")),
+					Long.parseUnsignedLong(f.getOrDefault("bbox", "0"), 16));
 		}
 	}
 
-	private static Snapshot takeSnapshot(Path fixture) {
+	private static Snapshot takeSnapshot(Path fixture) throws IOException {
 		JtReader reader = new JtReader();
 		reader.startReading(fixture);
 
@@ -234,8 +240,34 @@ class GoldenSnapshotTest {
 				.reduce((a, b) -> a + "," + b)
 				.orElse("");
 
+		int boundsNodes = 0;
+		long boundsHash = 0;
+		try (JtSnapshot snapshot = JtFile.open(fixture)) {
+			for (NodeHandle node : snapshot.nodes()) {
+				BoundingBox box = node.bounds();
+				if (!box.isValid()) continue;
+				boundsNodes++;
+				boundsHash += mixBox(box);
+			}
+		}
+
 		return new Snapshot(allNodes.size(), types, withGeometry.size(),
-				vertices, triangles, corners, normalVertices, posHash, normHash);
+				vertices, triangles, corners, normalVertices, posHash, normHash,
+				boundsNodes, boundsHash);
+	}
+
+	/**
+	 * FNV-1a over the raw IEEE-754 bits of a box, component by component. Summed into the bounds
+	 * checksum, so the value does not depend on which node the box came from.
+	 */
+	private static long mixBox(BoundingBox box) {
+		long h = 0xcbf29ce484222325L;
+		float[] components = {box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ()};
+		for (float value : components) {
+			h ^= (Float.floatToRawIntBits(value) & 0xffffffffL);
+			h *= 0x100000001b3L;
+		}
+		return h;
 	}
 
 	/**
@@ -280,7 +312,7 @@ class GoldenSnapshotTest {
 			Files.createDirectories(GOLDEN_FILE.getParent());
 			StringBuilder sb = new StringBuilder();
 			sb.append("# Voyager geometry golden snapshot.\n");
-			sb.append("# Fields are tab separated. One line per fixture: <key>\tnodes=..\ttypes=..\tgeom=..\tverts=..\ttris=..\tcorners=..\tnormals=..\tpos=..\tnorm=..\n");
+			sb.append("# Fields are tab separated. One line per fixture: <key>\tnodes=..\ttypes=..\tgeom=..\tverts=..\ttris=..\tcorners=..\tnormals=..\tpos=..\tnorm=..\tbnodes=..\tbbox=..\n");
 			sb.append("# Regenerate with -D").append(UPDATE_PROP).append("=true and review the diff before committing.\n");
 			for (Map.Entry<String, Snapshot> e : snapshots.entrySet()) {
 				sb.append(e.getKey()).append('\t').append(e.getValue().toLine()).append('\n');

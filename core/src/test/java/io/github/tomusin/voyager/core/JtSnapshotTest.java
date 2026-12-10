@@ -125,6 +125,73 @@ class JtSnapshotTest {
         }
     }
 
+    /**
+     * Bounds come from two places: the box a shape element carries in the file, and the union of
+     * everything below a container. Both must hold, and the file's box must agree with the actual
+     * vertices, otherwise a renderer cannot cull or frame a node.
+     */
+    @Test
+    void boundsCoverTheGeometryTheyDescribe() throws Exception {
+        try (JtSnapshot snapshot = JtFile.open(EXAMPLE)) {
+            int shaped = 0;
+            for (NodeHandle node : snapshot.nodes()) {
+                MeshView view = node.mesh();
+                if (view == null) {
+                    continue;
+                }
+                shaped++;
+                BoundingBox declared = node.bounds();
+                assertTrue(declared.isValid(), "node " + node.objectId() + " has a mesh but no bounds");
+                BoundingBox actual = vertexBounds(view);
+                // The file box describes the exact B-rep; a tessellated LOD is an approximation of
+                // it and its quantised vertices can poke slightly outside. Compare with a tolerance
+                // scaled to the box, which still catches a box in the wrong space or on wrong node.
+                float tolerance = Math.max(1e-3f, (declared.maxX() - declared.minX()) * 0.01f);
+                tolerance = Math.max(tolerance, (declared.maxY() - declared.minY()) * 0.01f);
+                tolerance = Math.max(tolerance, (declared.maxZ() - declared.minZ()) * 0.01f);
+                assertTrue(declared.minX() <= actual.minX() + tolerance, "minX of " + node.objectId());
+                assertTrue(declared.minY() <= actual.minY() + tolerance, "minY of " + node.objectId());
+                assertTrue(declared.minZ() <= actual.minZ() + tolerance, "minZ of " + node.objectId());
+                assertTrue(declared.maxX() >= actual.maxX() - tolerance, "maxX of " + node.objectId());
+                assertTrue(declared.maxY() >= actual.maxY() - tolerance, "maxY of " + node.objectId());
+                assertTrue(declared.maxZ() >= actual.maxZ() - tolerance, "maxZ of " + node.objectId());
+            }
+            assertTrue(shaped > 0, "no mesh in the example file");
+
+            // A container is at least as large as everything it contains.
+            for (NodeHandle node : snapshot.nodes()) {
+                List<NodeHandle> children = node.children();
+                if (children.isEmpty()) {
+                    continue;
+                }
+                BoundingBox union = BoundingBox.EMPTY;
+                for (NodeHandle child : children) {
+                    union = union.merge(child.bounds());
+                }
+                if (!union.isValid()) {
+                    continue;
+                }
+                BoundingBox declared = node.bounds();
+                assertTrue(declared.isValid(), "container " + node.objectId() + " lost its bounds");
+                assertTrue(declared.minX() <= union.minX() && declared.maxX() >= union.maxX(),
+                        "x extent of container " + node.objectId());
+                assertTrue(declared.minY() <= union.minY() && declared.maxY() >= union.maxY(),
+                        "y extent of container " + node.objectId());
+                assertTrue(declared.minZ() <= union.minZ() && declared.maxZ() >= union.maxZ(),
+                        "z extent of container " + node.objectId());
+            }
+        }
+    }
+
+    private static BoundingBox vertexBounds(MeshView view) {
+        BoundingBox box = BoundingBox.EMPTY;
+        for (int i = 0; i < view.vertexCount(); i++) {
+            box = box.merge(new BoundingBox(view.x(i), view.y(i), view.z(i),
+                    view.x(i), view.y(i), view.z(i)));
+        }
+        return box;
+    }
+
     @Test
     void closingFreesTheSnapshot() throws Exception {
         JtSnapshot snapshot = JtFile.open(EXAMPLE);

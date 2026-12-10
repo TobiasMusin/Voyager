@@ -40,6 +40,9 @@ final class SnapshotBuilder {
     private Attributes[] attributes = new Attributes[64];
     private GeometryRef[] geometryRefs = new GeometryRef[64];
     private TreeNode[] legacyNodes = new TreeNode[64];
+    /** Six floats per node: minX, minY, minZ, maxX, maxY, maxZ. Valid only where {@link #hasBounds}. */
+    private float[] bounds = new float[64 * 6];
+    private boolean[] hasBounds = new boolean[64];
 
     /** Child object ids per node index, resolved to indices by {@link #linkPendingChildren()}. */
     private final List<int[]> pendingChildIds = new ArrayList<>();
@@ -88,6 +91,19 @@ final class SnapshotBuilder {
     int indexOf(int objectId) {
         Integer index = indexByObjectId.get(objectId);
         return index == null ? NO_PARENT : index;
+    }
+
+    /**
+     * Records the bounding box a node's own element carries in the file. Six floats in
+     * minX, minY, minZ, maxX, maxY, maxZ order; null when the element type stores none.
+     */
+    void setBounds(int index, float[] box) {
+        if (box == null || box.length != 6) {
+            return;
+        }
+        int slot = index * 6;
+        System.arraycopy(box, 0, bounds, slot, 6);
+        hasBounds[index] = true;
     }
 
     /**
@@ -168,11 +184,64 @@ final class SnapshotBuilder {
         int[] trimmedSlots = new int[cursor];
         System.arraycopy(childSlots, 0, trimmedSlots, 0, cursor);
 
+        unionChildBounds(childSlots);
+
         return new JtSnapshot(path, fileHeader, options, this,
                 trim(parents), trim(firstChild), trim(childCount), trimmedSlots, trim(objectIdByIndex),
                 trim(kinds), trim(names), trim(nodeTypes), trim(typeGuids),
                 trim(attributes), trim(geometryRefs), trim(legacyNodes),
+                java.util.Arrays.copyOf(bounds, size * 6), java.util.Arrays.copyOf(hasBounds, size),
                 trimmedRoots);
+    }
+
+    /**
+     * Gives every container node the box of everything below it. Only a few element types carry a
+     * box in the file, so a group, part or metadata node would otherwise report nothing and a
+     * renderer could not cull or frame it. Transforms are identity until the Transform And Bounds
+     * record is decoded, so a plain union is exact for today's data.
+     */
+    private void unionChildBounds(int[] childSlots) {
+        int[] stack = new int[size];
+        boolean[] visited = new boolean[size];
+        for (int root = 0; root < rootCount; root++) {
+            int top = -1;
+            stack[++top] = rootIds[root];
+            while (top >= 0) {
+                int node = stack[top];
+                if (!visited[node]) {
+                    visited[node] = true;
+                    int end = firstChild[node] + childCount[node];
+                    for (int slot = firstChild[node]; slot < end; slot++) {
+                        int child = childSlots[slot];
+                        if (!visited[child]) {
+                            stack[++top] = child;
+                        }
+                    }
+                    continue;
+                }
+                top = top - 1;
+                int target = node * 6;
+                int end = firstChild[node] + childCount[node];
+                for (int slot = firstChild[node]; slot < end; slot++) {
+                    int child = childSlots[slot];
+                    if (!hasBounds[child]) {
+                        continue;
+                    }
+                    int source = child * 6;
+                    if (!hasBounds[node]) {
+                        System.arraycopy(bounds, source, bounds, target, 6);
+                        hasBounds[node] = true;
+                        continue;
+                    }
+                    bounds[target] = Math.min(bounds[target], bounds[source]);
+                    bounds[target + 1] = Math.min(bounds[target + 1], bounds[source + 1]);
+                    bounds[target + 2] = Math.min(bounds[target + 2], bounds[source + 2]);
+                    bounds[target + 3] = Math.max(bounds[target + 3], bounds[source + 3]);
+                    bounds[target + 4] = Math.max(bounds[target + 4], bounds[source + 4]);
+                    bounds[target + 5] = Math.max(bounds[target + 5], bounds[source + 5]);
+                }
+            }
+        }
     }
 
     private int[] trim(int[] values) {
@@ -205,6 +274,8 @@ final class SnapshotBuilder {
         attributes = java.util.Arrays.copyOf(attributes, next);
         geometryRefs = java.util.Arrays.copyOf(geometryRefs, next);
         legacyNodes = java.util.Arrays.copyOf(legacyNodes, next);
+        bounds = java.util.Arrays.copyOf(bounds, next * 6);
+        hasBounds = java.util.Arrays.copyOf(hasBounds, next);
     }
 
     // Package-private table access for JtSnapshot's constructor.
@@ -250,6 +321,14 @@ final class SnapshotBuilder {
 
     TreeNode[] legacyTable() {
         return legacyNodes;
+    }
+
+    float[] boundsTable() {
+        return bounds;
+    }
+
+    boolean[] hasBoundsTable() {
+        return hasBounds;
     }
 
     int[] rootIds() {

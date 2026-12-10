@@ -74,9 +74,23 @@ public final class NodeHandle {
         return Matrix4x4f.IDENTITY;
     }
 
-    /** Node bounds from the file. Empty until Transform And Bounds decoding lands. */
+    /**
+     * Axis-aligned box of this node in the space of its parent. A node has a box when its own
+     * element carried one in the file or when anything below it did; container nodes get the union
+     * of their descendants. Transforms are still identity until the Transform And Bounds record is
+     * decoded, so the union is exact for the files Voyager reads today.
+     *
+     * @return the box, or {@link BoundingBox#EMPTY} when the file carries no bounds for this node
+     *         or below it
+     */
     public BoundingBox bounds() {
-        return BoundingBox.EMPTY;
+        int slot = id.index() * 6;
+        if (!snapshot.hasBounds[id.index()]) {
+            return BoundingBox.EMPTY;
+        }
+        float[] table = snapshot.bounds;
+        return new BoundingBox(table[slot], table[slot + 1], table[slot + 2],
+                table[slot + 3], table[slot + 4], table[slot + 5]);
     }
 
     public boolean hasGeometry() {

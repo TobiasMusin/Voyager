@@ -55,6 +55,13 @@ public final class JtSnapshot implements AutoCloseable {
     final GeometryRef[] geometryRefs;
     /** Legacy nodes, present only while {@code TreeNode} consumers are being migrated. */
     final TreeNode[] legacyNodes;
+    /**
+     * Axis-aligned box per node, six floats (minX, minY, minZ, maxX, maxY, maxZ) at
+     * {@code index * 6}. A node has a box when its own element carried one in the file or when any
+     * descendant did; {@link #hasBounds} says which.
+     */
+    final float[] bounds;
+    final boolean[] hasBounds;
 
     private final int[] roots;
     private final Map<Integer, NodeId> byObjectId;
@@ -76,7 +83,8 @@ public final class JtSnapshot implements AutoCloseable {
     JtSnapshot(Path path, FileHeaderRecord fileHeader, JtReadOptions options, SnapshotBuilder builder,
                int[] parents, int[] firstChild, int[] childCount, int[] childSlots, int[] objectIdByIndex,
                NodeKind[] kinds, String[] names, String[] nodeTypes, String[] typeGuids,
-               Attributes[] attributes, GeometryRef[] geometryRefs, TreeNode[] legacyNodes, int[] roots) {
+               Attributes[] attributes, GeometryRef[] geometryRefs, TreeNode[] legacyNodes,
+               float[] bounds, boolean[] hasBounds, int[] roots) {
         this.path = path;
         this.fileHeader = fileHeader;
         this.options = options;
@@ -93,6 +101,8 @@ public final class JtSnapshot implements AutoCloseable {
         this.attributes = attributes;
         this.geometryRefs = geometryRefs;
         this.legacyNodes = legacyNodes;
+        this.bounds = bounds;
+        this.hasBounds = hasBounds;
         this.roots = roots;
         this.segments = builder.segments();
         this.metadata = builder.metadata();
