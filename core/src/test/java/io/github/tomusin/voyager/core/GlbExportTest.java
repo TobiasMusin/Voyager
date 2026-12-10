@@ -83,6 +83,11 @@ public class GlbExportTest {
         assertEquals(embedded.length, glb.binLength, "BIN length must match the embedded buffer");
         assertArrayEquals(embedded, glb.bin, "BIN chunk must be byte identical to the gltf buffer");
 
+        // The data URI is encoded a stage at a time, so it must also match a single-shot
+        // encoding character for character: no chunk boundary may add padding or split a group.
+        assertEquals(Base64.getEncoder().encodeToString(glb.bin), uri.group(1),
+                "the embedded buffer must be encoded as one continuous base64 run");
+
         // The declared BIN length already includes the NUL padding that aligns it.
         assertTrue(glb.trailingPadding.length == 0, "chunk lengths must account for the whole file");
         int binPadding = (4 - (embedded.length & 3)) & 3;

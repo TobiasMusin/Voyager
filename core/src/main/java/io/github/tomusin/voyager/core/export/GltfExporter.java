@@ -6,6 +6,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -27,6 +28,8 @@ import io.github.tomusin.voyager.core.model.TreeNode;
  * glTF container, streaming the vertex data straight into the file as a BIN chunk;
  * {@link Format#GLTF} writes the JSON container with the vertex data base64-embedded
  * in a data URI. Each tree node with geometry becomes a mesh + node in the glTF scene.
+ * Both containers stream: the vertex bytes are pushed through a small staging buffer,
+ * so neither one holds the whole payload.
  */
 public class GltfExporter {
 
@@ -34,7 +37,7 @@ public class GltfExporter {
      * glTF container written to disk. GLB is the binary container: one JSON chunk
      * followed by one BIN chunk, with the vertex data stored as raw bytes. GLTF is
      * the JSON container, whose single buffer is a base64 data URI, which costs
-     * about a third more bytes on disk and needs the whole payload in memory twice.
+     * about a third more bytes on disk.
      */
     public enum Format {
         GLB,
@@ -73,6 +76,19 @@ public class GltfExporter {
     private static final int GLB_BIN_CHUNK = 0x004E4942;  // "BIN\0"
     /** Size of the staging buffer used while streaming the GLB BIN chunk. */
     private static final int BIN_STAGE_BYTES = 64 * 1024;
+
+    /** Prefix of the data URI carrying the single buffer of the JSON container. */
+    private static final String DATA_URI_PREFIX = "data:application/octet-stream;base64,";
+    /**
+     * Size of the staging buffer used while streaming the data URI of the JSON container.
+     * A multiple of 12, so the buffer is always drained exactly full and every run handed
+     * to the base64 encoder is a whole number of 3-byte groups; only the final, shorter
+     * run can carry padding. That keeps the chunked output byte-for-byte what encoding
+     * the whole payload at once would produce.
+     */
+    private static final int B64_STAGE_BYTES = 48 * 1024;
+    /** Enough room for the base64 of {@link #B64_STAGE_BYTES}, plus the padding slack. */
+    private static final int B64_OUT_BYTES = B64_STAGE_BYTES / 3 * 4 + 4;
 
     /**
      * What to do with the magnitude of authored vertex normals when writing glTF.
@@ -205,10 +221,12 @@ public class GltfExporter {
             return;
         }
 
-        writeGltfJson(writer, meshes, true);
-
         try (FileOutputStream fos = new FileOutputStream(outputPath.toFile())) {
-            writer.toStream(fos);
+            // The data URI is written while the JSON is written, so the writer has to be bound
+            // to the file first; its buffer then drains itself as it fills up.
+            writer.reset(fos);
+            writeGltfJson(writer, meshes, true);
+            writer.flush();
         }
 
         System.out.printf("Exported %d mesh(es) to %s%n", meshes.size(), outputPath);
@@ -552,7 +570,8 @@ public class GltfExporter {
      *                     base64 data URI; false for GLB, where the buffer has no URI and
      *                     its bytes arrive later in the BIN chunk.
      */
-    private static void writeGltfJson(JsonWriter w, List<MeshData> meshes, boolean embedDataUri) {
+    private static void writeGltfJson(JsonWriter w, List<MeshData> meshes, boolean embedDataUri)
+            throws IOException {
         w.writeByte(JsonWriter.OBJECT_START);
 
         // asset
@@ -687,7 +706,7 @@ public class GltfExporter {
         w.writeByte(JsonWriter.OBJECT_START);
         if (embedDataUri) {
             writeKey(w, "uri", false);
-            w.writeString(binaryDataUri(meshes, totalBytes));
+            writeBinaryDataUri(w, meshes);
             writeKey(w, "byteLength", true);
         } else {
             writeKey(w, "byteLength", false);
@@ -700,25 +719,79 @@ public class GltfExporter {
     }
 
     /**
-     * The single buffer of the JSON container as a base64 data URI. Only the {@code gltf}
-     * container needs this: it costs a copy of the vertex bytes plus a string ~2.7x that
-     * size, which is why GLB is the default.
+     * The single buffer of the JSON container as a base64 data URI, written straight into the
+     * JSON text. The vertex bytes are laid out in the same per-mesh order the accessors and
+     * bufferViews are built from (positions, normals, indices), staged a chunk at a time, so
+     * the payload never exists in more than one small buffer at a time.
      */
-    private static String binaryDataUri(List<MeshData> meshes, long totalBytes) {
-        ByteBuffer binBuf = ByteBuffer.allocate(Math.toIntExact(totalBytes)).order(ByteOrder.LITTLE_ENDIAN);
+    private static void writeBinaryDataUri(JsonWriter w, List<MeshData> meshes) throws IOException {
+        w.writeByte(JsonWriter.QUOTE);
+        w.writeAscii(DATA_URI_PREFIX);
+
+        Base64Sink sink = new Base64Sink(w);
         for (MeshData m : meshes) {
-            for (float v : m.positions) {
-                binBuf.putFloat(v);
-            }
-            for (float v : m.normals) {
-                binBuf.putFloat(v);
-            }
-            for (int index : m.indices) {
-                binBuf.putInt(index);
+            sink.putFloats(m.positions);
+            sink.putFloats(m.normals);
+            sink.putInts(m.indices);
+        }
+        sink.finish();
+
+        w.writeByte(JsonWriter.QUOTE);
+    }
+
+    /**
+     * Appends the payload bytes to a JSON writer as base64, one stage buffer at a time. The
+     * stage is a whole number of 3-byte groups, so it is always encoded exactly full and no
+     * chunk boundary can split a group; only the final, shorter run carries padding. That is
+     * what makes the chunked output byte-for-byte what encoding the payload at once gives.
+     */
+    private static final class Base64Sink {
+        private final JsonWriter w;
+        private final byte[] in = new byte[B64_STAGE_BYTES];
+        private final byte[] out = new byte[B64_OUT_BYTES];
+        private final ByteBuffer stage = ByteBuffer.wrap(in).order(ByteOrder.LITTLE_ENDIAN);
+        private final Base64.Encoder encoder = Base64.getEncoder();
+
+        Base64Sink(JsonWriter w) {
+            this.w = w;
+        }
+
+        void putFloats(float[] values) throws IOException {
+            for (float v : values) {
+                if (stage.remaining() < 4) {
+                    drain();
+                }
+                stage.putFloat(v);
             }
         }
-        return "data:application/octet-stream;base64," +
-                Base64.getEncoder().encodeToString(binBuf.array());
+
+        void putInts(int[] values) throws IOException {
+            for (int v : values) {
+                if (stage.remaining() < 4) {
+                    drain();
+                }
+                stage.putInt(v);
+            }
+        }
+
+        /** Encodes whatever is left in the stage. */
+        void finish() throws IOException {
+            stage.flip();
+            int length = stage.limit();
+            if (length > 0) {
+                int encoded = (length == in.length)
+                        ? encoder.encode(in, out)
+                        : encoder.encode(Arrays.copyOf(in, length), out);
+                w.writeRaw(out, 0, encoded);
+            }
+            stage.clear();
+        }
+
+        private void drain() throws IOException {
+            stage.flip();
+            w.writeRaw(out, 0, encoder.encode(in, out));
+            stage.clear();
+        }
     }
 
     /**

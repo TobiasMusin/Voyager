@@ -19,7 +19,7 @@ this repository is being published as an honest snapshot of the current state. i
   the stored magnitude)
 - exports indexed triangle meshes to a `.glb` or `.gltf` file
 - writes the binary gltf container by default, streaming the vertex data into a `BIN` chunk, so
-  no separate `.bin` file is needed and the payload never has to be base64-encoded in memory
+  no separate `.bin` file is needed and the payload is never held in memory
 - provides a simple opengl viewer with a retained JT scene graph, per-node visibility, filled faces, triangle edges, and vertices for decoded meshes
 - supports parsing one file, multiple files, or a directory of `.jt` files
 - supports `parse`, `render`, and `export` modes
@@ -206,9 +206,9 @@ default mode is parse.
   gltf container for `--export`: `glb` (default) writes the binary container, one `JSON` chunk
   followed by a `BIN` chunk of raw vertex bytes; `gltf` writes the json container with the vertex
   data base64-embedded in a data uri. Without this option the output file's extension decides
-  (`.glb` or `.gltf`), falling back to `glb`. The binary container is about a quarter smaller and
-  needs far less memory, because the vertex bytes are streamed to disk instead of being copied into
-  one base64 string.
+  (`.glb` or `.gltf`), falling back to `glb`. Both containers stream the vertex bytes straight to
+  disk, so neither holds the payload in memory; the binary container is still about a quarter
+  smaller, because base64 expands the data by a third.
 
 ## limitations
 
