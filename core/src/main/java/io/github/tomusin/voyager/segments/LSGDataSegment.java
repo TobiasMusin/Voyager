@@ -15,6 +15,7 @@ import java.util.concurrent.ForkJoinPool;
 
 import org.tinylog.Logger;
 
+import io.github.tomusin.voyager.core.codec.BaseNodeDataRecord;
 import io.github.tomusin.voyager.core.codec.BaseShapeNodeElement;
 import io.github.tomusin.voyager.core.codec.GroupNodeElementRecord;
 import io.github.tomusin.voyager.core.codec.GeometricTransformAttributeElementRecord;
@@ -315,8 +316,29 @@ public class LSGDataSegment extends DataSegment{
 		    if (obj instanceof InstanceNodeElementRecord instance) {
 		        node.setInstanceTarget(instance.childNodeObjectID());
 		    }
+		    node.setNodeFlags(nodeFlagsOf(obj));
 		    treeNodeMap.put(header.objectID(), node);
 		});
+	}
+
+	/**
+	 * The node flags stored in this element's base node data. Bit 0 is the ignore flag: when it is
+	 * set the file says the node and everything below it should be skipped. Elements without base
+	 * node data (property atoms, attributes) have no flags, and 0 means "nothing is ignored".
+	 */
+	static long nodeFlagsOf(BufferDeserializable obj) {
+		BaseNodeDataRecord base = switch (obj) {
+			case GroupNodeElementRecord g -> g.grouNodeDataRecord().baseNodeDataRecord();
+			case BaseShapeNodeElement b -> b.baseShapeDataRecord().baseNodeDataRecord();
+			case MetaDataNodeElementRecord m -> m.metaDataNodeDataRecord().groupNodeDataRecord().baseNodeDataRecord();
+			case PartitionNodeElementRecord p -> p.baseNodeDataRecord();
+			case PartNodeElementRecord p -> p.metaDataNodeDataRecord().groupNodeDataRecord().baseNodeDataRecord();
+			case RangeLODNodeElementRecord r -> r.lodNodeDataRecord().groupNodeDataRecord().baseNodeDataRecord();
+			case TriStripSetShapeNodeElementRecord t -> t.vertexShapeDataRecord().baseShapeDataRecord().baseNodeDataRecord();
+			case InstanceNodeElementRecord i -> i.baseNodeDataRecord();
+			default -> null;
+		};
+		return base == null ? 0L : base.nodeFlags();
 	}
 	
 	private void printTree(TreeNode node, String indent) {

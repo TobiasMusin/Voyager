@@ -80,6 +80,12 @@ public final class JtSnapshot implements AutoCloseable {
      * times while the parent/child tables give every node exactly one parent.
      */
     final int[] instanceTargets;
+    /**
+     * Nodes the file marked as ignored, bit 0 of their node flags, already propagated down the
+     * graph: a node is true here when it or any ancestor carried the ignore flag. A node absent
+     * from the graph (an unlinked property atom) is reported as visible.
+     */
+    final boolean[] ignored;
 
     private final int[] roots;
     private final Map<Integer, NodeId> byObjectId;
@@ -104,7 +110,7 @@ public final class JtSnapshot implements AutoCloseable {
                Attributes[] attributes, GeometryRef[] geometryRefs, TreeNode[] legacyNodes,
                float[] bounds, boolean[] hasBounds,
                float[] transforms, boolean[] hasTransform, float[] worldTransforms,
-               int[] instanceTargets, int[] roots) {
+               int[] instanceTargets, boolean[] ignored, int[] roots) {
         this.path = path;
         this.fileHeader = fileHeader;
         this.options = options;
@@ -127,6 +133,7 @@ public final class JtSnapshot implements AutoCloseable {
         this.hasTransform = hasTransform;
         this.worldTransforms = worldTransforms;
         this.instanceTargets = instanceTargets;
+        this.ignored = ignored;
         this.roots = roots;
         this.segments = builder.segments();
         this.metadata = builder.metadata();

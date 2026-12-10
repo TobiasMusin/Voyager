@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import io.github.tomusin.voyager.core.codec.BaseNodeDataRecord;
 import io.github.tomusin.voyager.core.geometry.GeometryRef;
 import io.github.tomusin.voyager.core.model.TreeNode;
 import io.github.tomusin.voyager.fileRecords.FileHeaderRecord;
@@ -57,6 +58,13 @@ final class SnapshotBuilder {
      * while the parent/child tables give every node exactly one parent.
      */
     private int[] instanceTargets = new int[64];
+    /**
+     * Nodes the file itself marked as ignored. JT stores this in bit 0 of the node flags of the
+     * base node data, where a set bit means the node and everything below it should be skipped.
+     * Stored as the flag rather than its negation because a fresh {@code boolean[]} is already
+     * false, i.e. visible, so nothing has to be pre-filled.
+     */
+    private boolean[] ignored = new boolean[64];
 
     /** Child object ids per node index, resolved to indices by {@link #linkPendingChildren()}. */
     private final List<int[]> pendingChildIds = new ArrayList<>();
@@ -144,6 +152,14 @@ final class SnapshotBuilder {
     }
 
     /**
+     * Records the node flags the file stored for this node. Only the ignore flag is defined, so the
+     * word is reduced to it here; a writer that needs the raw word keeps it on the legacy node.
+     */
+    void setNodeFlags(int index, long nodeFlags) {
+        ignored[index] = BaseNodeDataRecord.isIgnored(nodeFlags);
+    }
+
+    /**
      * Declares the children of a node in traversal order. A child already attached somewhere else
      * is skipped: JT allows a logical element to be referenced more than once, and the first
      * reference wins, which is the rule the viewer has always applied.
@@ -223,6 +239,7 @@ final class SnapshotBuilder {
 
         unionChildBounds(childSlots);
         composeWorldTransforms(childSlots);
+        propagateIgnored(childSlots);
 
         return new JtSnapshot(path, fileHeader, options, this,
                 trim(parents), trim(firstChild), trim(childCount), trimmedSlots, trim(objectIdByIndex),
@@ -232,6 +249,7 @@ final class SnapshotBuilder {
                 java.util.Arrays.copyOf(transforms, size * 16), java.util.Arrays.copyOf(hasTransform, size),
                 java.util.Arrays.copyOf(worldTransforms, size * 16),
                 java.util.Arrays.copyOf(instanceTargets, size),
+                java.util.Arrays.copyOf(ignored, size),
                 trimmedRoots);
     }
 
@@ -272,6 +290,40 @@ final class SnapshotBuilder {
                     }
                 } else if (parent != NO_PARENT) {
                     System.arraycopy(worldTransforms, parent * 16, worldTransforms, target, 16);
+                }
+                int end = firstChild[node] + childCount[node];
+                for (int slot = firstChild[node]; slot < end; slot++) {
+                    int child = childSlots[slot];
+                    if (!visited[child]) {
+                        stack[++top] = child;
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Propagates the file's ignore flag down the graph. The format describes the flag as applying to
+     * the node <em>and its children</em>, so a hidden branch stays hidden for every descendant;
+     * resolving that once at freeze time is what lets {@link NodeHandle#visible()} be a single array
+     * read instead of a walk up to the root. Nodes unreachable from a root keep their own flag,
+     * which is the only thing knowable about them.
+     */
+    private void propagateIgnored(int[] childSlots) {
+        int[] stack = new int[size];
+        boolean[] visited = new boolean[size];
+        for (int root = 0; root < rootCount; root++) {
+            int top = -1;
+            stack[++top] = rootIds[root];
+            while (top >= 0) {
+                int node = stack[top--];
+                if (visited[node]) {
+                    continue;
+                }
+                visited[node] = true;
+                int parent = parents[node];
+                if (parent != NO_PARENT && ignored[parent]) {
+                    ignored[node] = true;
                 }
                 int end = firstChild[node] + childCount[node];
                 for (int slot = firstChild[node]; slot < end; slot++) {
@@ -370,6 +422,7 @@ final class SnapshotBuilder {
         hasTransform = java.util.Arrays.copyOf(hasTransform, next);
         worldTransforms = java.util.Arrays.copyOf(worldTransforms, next * 16);
         instanceTargets = java.util.Arrays.copyOf(instanceTargets, next);
+        ignored = java.util.Arrays.copyOf(ignored, next);
     }
 
     // Package-private table access for JtSnapshot's constructor.
@@ -423,6 +476,10 @@ final class SnapshotBuilder {
 
     boolean[] hasBoundsTable() {
         return hasBounds;
+    }
+
+    boolean[] ignoredTable() {
+        return ignored;
     }
 
     int[] rootIds() {

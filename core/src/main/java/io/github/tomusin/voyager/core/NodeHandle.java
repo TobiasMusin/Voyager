@@ -58,12 +58,12 @@ public final class NodeHandle {
     }
 
     /**
-     * Node visibility as declared by the file. JT stores this in the node flags of the base node
-     * data, which Voyager does not decode yet, so this is currently always true; renderer-side
-     * visibility is a separate concern.
+     * Node visibility as declared by the file: false when this node, or any node above it, carried
+     * the ignore flag in its node flags. Renderer-side visibility (a user hiding something) is a
+     * separate concern and lives in {@code core.hub.SceneSession}.
      */
     public boolean visible() {
-        return true;
+        return !snapshot.ignored[id.index()];
     }
 
     /**

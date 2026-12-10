@@ -64,6 +64,13 @@ public class TreeNode {
      */
     private int instanceTarget;
 
+    /**
+     * The node flags from this node's base node data, verbatim as the file stored them. Only bit 0
+     * is defined (the ignore flag), but the whole word is kept so a writer can put it back
+     * unchanged. Filled by the LSG parser; the snapshot copies it into its own table.
+     */
+    private long nodeFlags;
+
     /** Geometry from the ShapeLOD0 segment linked to this node (set by JtReader) */
     private TriStripSetShapeLODElementRecord lodGeometry;
 
@@ -122,6 +129,15 @@ public class TreeNode {
     /** Object ID of the element this instance node references, or 0 when it is not an instance. */
     public int getInstanceTarget() {
         return instanceTarget;
+    }
+
+    public void setNodeFlags(long nodeFlags) {
+        this.nodeFlags = nodeFlags;
+    }
+
+    /** Node flags as the file stored them; 0 when the element carried no base node data. */
+    public long getNodeFlags() {
+        return nodeFlags;
     }
 
     public void setLodGeometry(TriStripSetShapeLODElementRecord lodGeometry) {

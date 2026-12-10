@@ -15,6 +15,7 @@ import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
+import io.github.tomusin.voyager.core.codec.BaseNodeDataRecord;
 import io.github.tomusin.voyager.core.geometry.MeshView;
 import io.github.tomusin.voyager.core.model.TreeNode;
 
@@ -263,6 +264,55 @@ class JtSnapshotTest {
             assertFalse(instancedBy.isEmpty());
             assertTrue(instancedBy.values().stream().anyMatch(count -> count > 1),
                     "no shape is instanced more than once, so the reference table is untested");
+        }
+    }
+
+    /**
+     * The file hides a node by setting bit 0 of its node flags, and the format says the flag applies
+     * to the node <em>and its children</em>. The snapshot resolves that at freeze time, so a handle
+     * must report the inherited state without walking up to the root.
+     */
+    @Test
+    void ignoreFlagHidesTheWholeSubtree() {
+        SnapshotBuilder builder = new SnapshotBuilder();
+        int root = builder.addNode(1, NodeKind.ASSEMBLY, "root", "GROUP_NODE_ELEMENT", "g1",
+                null, null, null);
+        int hidden = builder.addNode(2, NodeKind.PART, "hidden", "PART_NODE_ELEMENT", "g2",
+                null, null, null);
+        int buried = builder.addNode(3, NodeKind.SHAPE, "buried", "TRI_STRIP_SET_SHAPE_NODE_ELEMENT",
+                "g3", null, null, null);
+        int sibling = builder.addNode(4, NodeKind.PART, "sibling", "PART_NODE_ELEMENT", "g4",
+                null, null, null);
+        builder.setNodeFlags(hidden, BaseNodeDataRecord.IGNORE_FLAG);
+        // linkChildren takes object IDs, not node indices.
+        builder.linkChildren(root, new int[] {2, 4});
+        builder.linkChildren(hidden, new int[] {3});
+        builder.setRoots(new int[] {1});
+
+        try (JtSnapshot snapshot = builder.build(Path.of("synthetic-visibility.jt"), null,
+                JtReadOptions.defaults())) {
+            assertTrue(snapshot.byObjectId(1).visible(), "an untouched root");
+            assertFalse(snapshot.byObjectId(2).visible(), "the node carrying the flag");
+            assertFalse(snapshot.byObjectId(3).visible(), "a descendant of the flagged node");
+            assertTrue(snapshot.byObjectId(4).visible(), "a sibling outside the flagged branch");
+        }
+    }
+
+    /**
+     * Only bit 0 is defined; the rest of the word is reserved and must not be read as visibility, so
+     * a file that sets a reserved bit still renders.
+     */
+    @Test
+    void reservedNodeFlagBitsDoNotAffectVisibility() {
+        SnapshotBuilder builder = new SnapshotBuilder();
+        int root = builder.addNode(1, NodeKind.ASSEMBLY, "root", "GROUP_NODE_ELEMENT", "g1",
+                null, null, null);
+        builder.setNodeFlags(root, 0xFFFF_FFFFL & ~BaseNodeDataRecord.IGNORE_FLAG);
+        builder.setRoots(new int[] {1});
+
+        try (JtSnapshot snapshot = builder.build(Path.of("synthetic-flags.jt"), null,
+                JtReadOptions.defaults())) {
+            assertTrue(snapshot.byObjectId(1).visible(), "reserved bits read as hidden");
         }
     }
 

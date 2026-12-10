@@ -154,6 +154,7 @@ public final class JtFile {
             builder.setBounds(index, NodeElementBounds.of(node.getElement()));
             builder.setTransform(index, node.getLocalTransform());
             builder.setInstanceTarget(index, node.getInstanceTarget());
+            builder.setNodeFlags(index, node.getNodeFlags());
             if (geometry != null && geometry.rejection() != null) {
                 // The node stays in the graph; only its unusable mesh is dropped, and the reason is
                 // reported instead of silently handing the caller garbage (P4).

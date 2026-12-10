@@ -16,6 +16,18 @@ public record BaseNodeDataRecord(
 	    int jtEndIndex
 	) implements BufferDeserializable {
 
+    /**
+     * Bit 0 of the node flags: the ignore flag. The format describes it as "if set, the node and
+     * its children should be ignored", so a set bit hides the whole subtree rather than one node.
+     * Every other bit is reserved.
+     */
+    public static final long IGNORE_FLAG = 0x1L;
+
+    /** True when these flags mark the node (and so its subtree) as ignored. */
+    public static boolean isIgnored(long nodeFlags) {
+        return (nodeFlags & IGNORE_FLAG) != 0;
+    }
+
     public static BaseNodeDataRecord fromByteBuffer(BitByteBuffer buffer, int startIndex) {
         int attributeAmount = buffer.getInt(startIndex + 1 + 4);
         Set<Integer> attributeIDSet = new HashSet<>();

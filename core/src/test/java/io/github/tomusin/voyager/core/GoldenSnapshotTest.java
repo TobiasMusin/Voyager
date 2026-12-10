@@ -163,7 +163,9 @@ class GoldenSnapshotTest {
 	                        long boundsHash,
 	                        int localXformNodes,
 	                        int worldXformNodes,
-	                        long worldXformHash) {
+	                        long worldXformHash,
+	                        int hiddenNodes,
+	                        long visibilityHash) {
 
 		String toLine() {
 			return String.join("\t",
@@ -180,7 +182,9 @@ class GoldenSnapshotTest {
 					"bbox=" + Long.toHexString(boundsHash),
 					"xnodes=" + localXformNodes,
 					"xwnodes=" + worldXformNodes,
-					"xform=" + Long.toHexString(worldXformHash));
+					"xform=" + Long.toHexString(worldXformHash),
+					"hidden=" + hiddenNodes,
+					"vis=" + Long.toHexString(visibilityHash));
 		}
 
 		static Snapshot fromLine(String line) {
@@ -203,7 +207,9 @@ class GoldenSnapshotTest {
 					Long.parseUnsignedLong(f.getOrDefault("bbox", "0"), 16),
 					Integer.parseInt(f.getOrDefault("xnodes", "0")),
 					Integer.parseInt(f.getOrDefault("xwnodes", "0")),
-					Long.parseUnsignedLong(f.getOrDefault("xform", "0"), 16));
+					Long.parseUnsignedLong(f.getOrDefault("xform", "0"), 16),
+					Integer.parseInt(f.getOrDefault("hidden", "0")),
+					Long.parseUnsignedLong(f.getOrDefault("vis", "0"), 16));
 		}
 	}
 
@@ -254,6 +260,8 @@ class GoldenSnapshotTest {
 		int localXformNodes = 0;
 		int worldXformNodes = 0;
 		long worldXformHash = 0;
+		int hiddenNodes = 0;
+		long visibilityHash = 0;
 		try (JtSnapshot snapshot = JtFile.open(fixture)) {
 			for (NodeHandle node : snapshot.nodes()) {
 				BoundingBox box = node.bounds();
@@ -271,12 +279,20 @@ class GoldenSnapshotTest {
 					worldXformNodes++;
 					worldXformHash += mixMatrix(world);
 				}
+				if (!node.visible()) {
+					hiddenNodes++;
+				}
+				// Every node contributes its own visibility, so the checksum catches a flag that
+				// is read but not propagated down the tree as well as one that is missed entirely.
+				visibilityHash = mixScalar(visibilityHash, node.id().index());
+				visibilityHash = mixScalar(visibilityHash, node.visible() ? 1L : 0L);
 			}
 		}
 
 		return new Snapshot(allNodes.size(), types, withGeometry.size(),
 				vertices, triangles, corners, normalVertices, posHash, normHash,
-				boundsNodes, boundsHash, localXformNodes, worldXformNodes, worldXformHash);
+				boundsNodes, boundsHash, localXformNodes, worldXformNodes, worldXformHash,
+				hiddenNodes, visibilityHash);
 	}
 
 	/**
@@ -289,6 +305,17 @@ class GoldenSnapshotTest {
 			h ^= (Float.floatToRawIntBits(value) & 0xffffffffL);
 			h *= 0x100000001b3L;
 		}
+		return h;
+	}
+
+	/**
+	 * FNV-1a over a single scalar, mixed into a running checksum. Used for the visibility column,
+	 * where there is no array to hash.
+	 */
+	private static long mixScalar(long seed, long value) {
+		long h = seed;
+		h ^= value;
+		h *= 0x100000001b3L;
 		return h;
 	}
 
@@ -348,8 +375,9 @@ class GoldenSnapshotTest {
 			Files.createDirectories(GOLDEN_FILE.getParent());
 			StringBuilder sb = new StringBuilder();
 			sb.append("# Voyager geometry golden snapshot.\n");
-			sb.append("# Fields are tab separated. One line per fixture: <key>\tnodes=..\ttypes=..\tgeom=..\tverts=..\ttris=..\tcorners=..\tnormals=..\tpos=..\tnorm=..\tbnodes=..\tbbox=..\txnodes=..\txwnodes=..\txform=..\n");
+			sb.append("# Fields are tab separated. One line per fixture: <key>\tnodes=..\ttypes=..\tgeom=..\tverts=..\ttris=..\tcorners=..\tnormals=..\tpos=..\tnorm=..\tbnodes=..\tbbox=..\txnodes=..\txwnodes=..\txform=..\thidden=..\tvis=..\n");
 			sb.append("# xnodes counts nodes with a non-identity local transform, xwnodes those with a non-identity world transform, xform hashes every world transform.\n");
+			sb.append("# hidden counts nodes reporting visible() == false, vis hashes the visibility of every node (so a flag read but not inherited still shows up).\n");
 			sb.append("# Regenerate with -D").append(UPDATE_PROP).append("=true and review the diff before committing.\n");
 			for (Map.Entry<String, Snapshot> e : snapshots.entrySet()) {
 				sb.append(e.getKey()).append('\t').append(e.getValue().toLine()).append('\n');
