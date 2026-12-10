@@ -9,7 +9,7 @@ import java.util.Set;
 
 public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verbose, String outputFile, Set<String> filePaths, String lod, String normals, int threads, String format, boolean recursive) {
 
-	public enum Mode { PARSE, RENDER, EXPORT }
+	public enum Mode { PARSE, RENDER, EXPORT, IMPORT }
 
 	/** Convenience constructor for callers that don't care about normal handling or thread counts. */
 	public CliArgs(Mode mode, String logLevel, boolean parallel, boolean verbose, String outputFile,
@@ -47,13 +47,27 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 		// falls back to the binary container. "glb" writes one JSON chunk plus a BIN chunk of raw
 		// vertex bytes; "gltf" writes JSON with the vertex data base64-embedded in a data URI.
 		String format = null;
-		// A directory argument only yields the .jt files directly inside it unless --recursive is
-		// given. Read in a pre-scan so the flag works no matter where it appears relative to the
-		// directory it is meant to affect.
+		// A directory argument only yields the readable files directly inside it unless --recursive is
+		// given. Read both flags in a pre-scan so they work no matter where they appear relative to
+		// the directory they are meant to affect: --recursive decides how deep to look, and the mode
+		// decides whether a directory holds .jt files or .glb/.gltf files.
 		boolean recursive = false;
+		Mode requestedMode = null;
 		for (String arg : args) {
 			if (arg.equalsIgnoreCase("--recursive")) recursive = true;
+			switch (arg.toLowerCase()) {
+				case "--parse", "-p" -> requestedMode = Mode.PARSE;
+				case "--render", "-r" -> requestedMode = Mode.RENDER;
+				case "--export", "-e" -> requestedMode = Mode.EXPORT;
+				case "--import" -> requestedMode = Mode.IMPORT;
+				default -> { }
+			}
 		}
+		if (requestedMode != null) mode = requestedMode;
+		// Extensions a directory argument offers, and a bare argument has to carry to be accepted.
+		String[] inputExtensions = mode == Mode.IMPORT
+				? new String[] { ".glb", ".gltf" }
+				: new String[] { ".jt" };
 
 		for (int i = 0; i < args.length; i++) {
 			String flag = args[i].toLowerCase();
@@ -62,6 +76,7 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 				case "--render", "-r" -> mode = Mode.RENDER;
 				case "--export", "-e" -> mode = Mode.EXPORT;
 				case "--parse", "-p" -> mode = Mode.PARSE;
+				case "--import" -> mode = Mode.IMPORT;
 				case "--parallel" -> parallel = true;
 				case "--recursive" -> { /* picked up by the pre-scan above */ }
 				case "--threads" -> {
@@ -109,30 +124,33 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 						if (recursive) {
 							try (var walk = Files.walk(path)) {
 								walk.filter(Files::isRegularFile)
-									.filter(p -> p.toString().toLowerCase().endsWith(".jt"))
+									.filter(p -> hasExtension(p.toString(), inputExtensions))
 									.sorted()
 									.forEach(p -> filePaths.add(p.toAbsolutePath().toString()));
 							} catch (IOException ex) {
 								System.err.println("Error reading directory: " + path + " (" + ex.getMessage() + ")");
 							}
 						} else {
-							try (DirectoryStream<Path> stream = Files.newDirectoryStream(path, "*.jt")) {
-								for (Path file : stream) filePaths.add(file.toAbsolutePath().toString());
-							} catch (IOException ex) {
-								System.err.println("Error reading directory: " + path + " (" + ex.getMessage() + ")");
+							for (String extension : inputExtensions) {
+								try (DirectoryStream<Path> stream = Files.newDirectoryStream(path, "*" + extension)) {
+									for (Path file : stream) filePaths.add(file.toAbsolutePath().toString());
+								} catch (IOException ex) {
+									System.err.println("Error reading directory: " + path + " (" + ex.getMessage() + ")");
+								}
 							}
 						}
-					} else if (Files.isRegularFile(path) && path.toString().toLowerCase().endsWith(".jt")) {
+					} else if (Files.isRegularFile(path) && hasExtension(path.toString(), inputExtensions)) {
 						filePaths.add(path.toAbsolutePath().toString());
 					} else {
-						System.err.println("Skipping: " + args[i] + " (not a .jt file or directory)");
+						System.err.println("Skipping: " + args[i] + " (not " + String.join(" or ", described(inputExtensions))
+								+ " file or directory)");
 					}
 				}
 			}
 		}
 
 		if (filePaths.isEmpty()) {
-			System.err.println("No .jt files specified.");
+			System.err.println(mode == Mode.IMPORT ? "No .glb or .gltf files specified." : "No .jt files specified.");
 			printUsage();
 			System.exit(1);
 		}
@@ -160,15 +178,34 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 
 		return new CliArgs(mode, logLevel, parallel, verbose, outputFile, filePaths, lod, normals, threads, format, recursive);
 	}
+
+	private static boolean hasExtension(String path, String[] extensions) {
+		String lower = path.toLowerCase();
+		for (String extension : extensions) {
+			if (lower.endsWith(extension)) return true;
+		}
+		return false;
+	}
+
+	/** The extensions this mode reads, as they read in a message. */
+	private static String[] described(String[] extensions) {
+		String[] described = new String[extensions.length];
+		for (int i = 0; i < extensions.length; i++) described[i] = "a " + extensions[i];
+		return described;
+	}
 	
 	private static void printUsage() {
 		System.out.println("""
 			Usage: voyager [options] <file.jt | directory> [...]
+			          voyager --import [options] <file.glb | file.gltf | directory> [...]
 
 			Modes (default: --parse):
 			  -p, --parse           Parse and print geometry summary only
 			  -r, --render          Parse and open 3D viewer
 			  -e, --export          Parse and export the geometry to a .glb or .gltf file
+			  --import              Read .glb or .gltf files into Voyager's own scene graph and
+			                        print a summary of it. JT options (--lod, --normals, --render,
+			                        --export, --output) do not apply in this mode.
 
 			Options:
 			  -h, --help            Show this help message
@@ -182,8 +219,9 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 			                        rescale authored normals to unit length as glTF 2.0 requires)
 			                        or "raw" (write them exactly as the JT file stores them)
 			  --parallel            Read multiple files in parallel
-			  --recursive           Also pick up .jt files in subdirectories of a directory argument
-			                        (by default only the .jt files directly inside it are used)
+			  --recursive           Also pick up input files in subdirectories of a directory
+			                        argument (by default only those directly inside it are used).
+			                        Applies to .jt files, or to .glb and .gltf files with --import.
 			  --threads N           Worker threads used for decoding when combined with --parallel
 			                        (0 or omitted = half the available processors). Also bounds how
 			                        many files are decoded at once.

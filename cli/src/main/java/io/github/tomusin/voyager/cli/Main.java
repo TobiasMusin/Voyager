@@ -15,6 +15,7 @@ import org.tinylog.Logger;
 import org.tinylog.configuration.Configuration;
 
 import io.github.tomusin.voyager.cli.CliArgs.Mode;
+import io.github.tomusin.voyager.core.Diagnostic;
 import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.JtReadOptions;
 import io.github.tomusin.voyager.core.JtSnapshot;
@@ -22,6 +23,11 @@ import io.github.tomusin.voyager.core.NodeHandle;
 import io.github.tomusin.voyager.core.RendererService;
 import io.github.tomusin.voyager.core.export.GltfExporter;
 import io.github.tomusin.voyager.core.model.TreeNode;
+import io.github.tomusin.voyager.core.Diagnostic;
+import io.github.tomusin.voyager.core.scene.GltfImporter;
+import io.github.tomusin.voyager.core.scene.GltfParseException;
+import io.github.tomusin.voyager.core.scene.Mesh;
+import io.github.tomusin.voyager.core.scene.SceneGraph;
 
 public class Main {
 
@@ -62,6 +68,11 @@ public class Main {
 				}
 			} catch (Exception ignored) { /* best-effort */ }
 		}
+
+		// Import reads glTF into Voyager's own scene graph, which is a different object model from
+		// the JT snapshot tree below: no JT segments are parsed, no decode pool is needed, and the
+		// geometry stays off heap in the graph's arena. Keep it separate so the JT path stays as it is.
+		if (cli.mode() == Mode.IMPORT) return runImport(cli);
 
 		// One pool for the whole run. Every file's decode phases submit their tasks here, so the
 		// per-file barriers share a single queue of work and work-stealing can cross file
@@ -205,6 +216,7 @@ public class Main {
 					}
 				}
 				case PARSE -> { /* already printed summary above */ }
+				case IMPORT -> { /* handled before the JT read, so it never reaches here */ }
 			}
 			return errors.isEmpty() ? 0 : 1;
 		} finally {
@@ -212,6 +224,50 @@ public class Main {
 			for (JtSnapshot snapshot : snapshots) snapshot.close();
 			// The reader never closes the pool it was handed; the run that created it does.
 			if (pool != null) pool.close();
+		}
+	}
+
+	/**
+	 * Reads each glTF argument into a {@link SceneGraph} and prints what was found. The graph owns
+	 * the arena its geometry lives in, so it is closed as soon as the summary is written.
+	 */
+	private static int runImport(CliArgs cli) {
+		GltfImporter importer = new GltfImporter();
+		int failed = 0;
+		for (String path : cli.filePaths()) {
+			Path file = Path.of(path);
+			try (SceneGraph graph = importer.importFile(file)) {
+				printSceneSummary(file, graph);
+			} catch (GltfParseException ex) {
+				Logger.error(ex, "Failed to read {}: {}", file, ex.getMessage());
+				failed++;
+			}
+		}
+		if (failed > 0) Logger.warn("{} file(s) failed to read", failed);
+		return failed == 0 ? 0 : 1;
+	}
+
+	private static void printSceneSummary(Path file, SceneGraph graph) {
+		long vertices = 0;
+		int primitives = 0;
+		for (Mesh mesh : graph.meshes()) {
+			primitives += mesh.primitives().size();
+			vertices += mesh.vertexCount();
+		}
+		String generator = graph.assetGenerator();
+		System.out.printf("%s  glTF %s%s%n", file.getFileName(),
+				graph.assetVersion() == null ? "?" : graph.assetVersion(),
+				generator == null ? "" : " (" + generator + ")");
+		System.out.printf("  buffers %d (%d bytes)  bufferViews %d  accessors %d%n",
+				graph.buffers().size(), graph.totalBufferBytes(), graph.views().size(), graph.accessors().size());
+		System.out.printf("  materials %d  meshes %d (%d primitives)  nodes %d (%d roots)%n",
+				graph.materials().size(), graph.meshes().size(), primitives,
+				graph.nodes().size(), graph.rootNodes().size());
+		System.out.printf("  vertices %d%n", vertices);
+		for (Diagnostic diagnostic : graph.diagnostics()) {
+			if (diagnostic.severity() == Diagnostic.Severity.ERROR) Logger.error("[{}] {}", diagnostic.code(), diagnostic.message());
+			else if (diagnostic.severity() == Diagnostic.Severity.WARNING) Logger.warn("[{}] {}", diagnostic.code(), diagnostic.message());
+			else Logger.info("[{}] {}", diagnostic.code(), diagnostic.message());
 		}
 	}
 

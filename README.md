@@ -20,20 +20,20 @@ this repository is being published as an honest snapshot of the current state. i
 - exports indexed triangle meshes to a `.glb` or `.gltf` file
 - writes the binary gltf container by default, streaming the vertex data into a `BIN` chunk, so
   no separate `.bin` file is needed and the payload is never held in memory
-- reads a `.glb` or `.gltf` file back into a format-neutral scene graph (`GltfImporter` in
-  `io.github.tomusin.voyager.core.scene`); the payload stays off heap and is addressed through the
-  document's own accessor, buffer view and buffer indirection, so a 250 MB file imports at the same
-  memory ceiling as a small one
+- reads a `.glb` or `.gltf` file back into a format-neutral scene graph (`--import`, the
+  `GltfImporter` in `io.github.tomusin.voyager.core.scene`); the payload stays off heap and is
+  addressed through the document's own accessor, buffer view and buffer indirection, so a 250 MB
+  file imports at the same memory ceiling as a small one
 - provides a simple opengl viewer with a retained JT scene graph, per-node visibility, filled faces, triangle edges, and vertices for decoded meshes
 - supports parsing one file, multiple files, or a directory of `.jt` files
-- supports `parse`, `render`, and `export` modes
+- supports `parse`, `render`, `export`, and `import` modes
 
 ## what does not work yet
 
 - topology decoding is currently verified on selected JT 10.x fixtures and needs broader format coverage
 - uvs and material-aware mesh export are not implemented
-- the gltf reader is a library API only, there is no cli mode for it yet, and it models geometry,
-  nodes and materials but not skins, animations, cameras or textures
+- the gltf reader models geometry, nodes and materials but not skins, animations, cameras or
+  textures, and there is no way to write a jt file from an imported scene graph yet
 - the exported gltf does not preserve the jt node tree hierarchy
 - metadata nodes and the node tree are parsed internally, but they are not exported to gltf
 - the viewer is experimental and may render incorrectly or incompletely
@@ -162,6 +162,14 @@ when exporting a directory, `--parallel` reads the files concurrently and decode
 java --enable-native-access=ALL-UNNAMED -jar target\Voyager-0.0.1-all.jar --export --parallel --recursive --output C:\path\to\output-folder C:\path\to\jt-folder
 ```
 
+read a gltf or glb file back into voyager's own scene graph and print a summary of it. in this mode
+the arguments are `.glb` and `.gltf` files instead of `.jt` files, and the jt-only options
+(`--lod`, `--normals`, `--format`, `--output`, `--render`) do not apply:
+
+```cmd
+java --enable-native-access=ALL-UNNAMED -jar target\Voyager-0.0.1-all.jar --import C:\path\to\file.glb
+```
+
 ## command line options
 
 default mode is parse.
@@ -174,6 +182,10 @@ default mode is parse.
 
 - `-e`, `--export`  
   parse and export the geometry to a `.glb` or `.gltf` file, see `--format`
+
+- `--import`  
+  read `.glb` and `.gltf` files into voyager's own scene graph and print a summary of it. the
+  arguments are gltf files rather than jt files, and the jt-only options do not apply.
 
 - `-h`, `--help`  
   show help
@@ -195,9 +207,9 @@ default mode is parse.
   read multiple files in parallel, decoding their segments on one shared thread pool
 
 - `--recursive`  
-  also collect the `.jt` files in the subdirectories of a directory argument. without it only the
-  `.jt` files directly inside the directory are used, so a folder of per-assembly subfolders yields
-  nothing.
+  also collect the input files in the subdirectories of a directory argument. without it only the
+  files directly inside the directory are used, so a folder of per-assembly subfolders yields
+  nothing. The input files are `.jt` files, or `.glb` and `.gltf` files with `--import`.
 
 - `--threads N`  
   worker count for `--parallel` (default: half the available processors). it also bounds how many
