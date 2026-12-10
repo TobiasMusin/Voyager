@@ -7,14 +7,14 @@ import java.nio.file.Path;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
-public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verbose, String outputFile, Set<String> filePaths, String lod, String normals, int threads, String format) {
+public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verbose, String outputFile, Set<String> filePaths, String lod, String normals, int threads, String format, boolean recursive) {
 
 	public enum Mode { PARSE, RENDER, EXPORT }
 
 	/** Convenience constructor for callers that don't care about normal handling or thread counts. */
 	public CliArgs(Mode mode, String logLevel, boolean parallel, boolean verbose, String outputFile,
 			Set<String> filePaths, String lod) {
-		this(mode, logLevel, parallel, verbose, outputFile, filePaths, lod, "normalized", 0, null);
+		this(mode, logLevel, parallel, verbose, outputFile, filePaths, lod, "normalized", 0, null, false);
 	}
 	
 	static CliArgs parse(String[] args) {
@@ -47,6 +47,13 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 		// falls back to the binary container. "glb" writes one JSON chunk plus a BIN chunk of raw
 		// vertex bytes; "gltf" writes JSON with the vertex data base64-embedded in a data URI.
 		String format = null;
+		// A directory argument only yields the .jt files directly inside it unless --recursive is
+		// given. Read in a pre-scan so the flag works no matter where it appears relative to the
+		// directory it is meant to affect.
+		boolean recursive = false;
+		for (String arg : args) {
+			if (arg.equalsIgnoreCase("--recursive")) recursive = true;
+		}
 
 		for (int i = 0; i < args.length; i++) {
 			String flag = args[i].toLowerCase();
@@ -56,6 +63,7 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 				case "--export", "-e" -> mode = Mode.EXPORT;
 				case "--parse", "-p" -> mode = Mode.PARSE;
 				case "--parallel" -> parallel = true;
+				case "--recursive" -> { /* picked up by the pre-scan above */ }
 				case "--threads" -> {
 					if (i + 1 < args.length) {
 						try {
@@ -98,10 +106,21 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 					}
 					Path path = Path.of(args[i]);
 					if (Files.isDirectory(path)) {
-						try (DirectoryStream<Path> stream = Files.newDirectoryStream(path, "*.jt")) {
-							for (Path file : stream) filePaths.add(file.toAbsolutePath().toString());
-						} catch (IOException ex) {
-							System.err.println("Error reading directory: " + path + " (" + ex.getMessage() + ")");
+						if (recursive) {
+							try (var walk = Files.walk(path)) {
+								walk.filter(Files::isRegularFile)
+									.filter(p -> p.toString().toLowerCase().endsWith(".jt"))
+									.sorted()
+									.forEach(p -> filePaths.add(p.toAbsolutePath().toString()));
+							} catch (IOException ex) {
+								System.err.println("Error reading directory: " + path + " (" + ex.getMessage() + ")");
+							}
+						} else {
+							try (DirectoryStream<Path> stream = Files.newDirectoryStream(path, "*.jt")) {
+								for (Path file : stream) filePaths.add(file.toAbsolutePath().toString());
+							} catch (IOException ex) {
+								System.err.println("Error reading directory: " + path + " (" + ex.getMessage() + ")");
+							}
 						}
 					} else if (Files.isRegularFile(path) && path.toString().toLowerCase().endsWith(".jt")) {
 						filePaths.add(path.toAbsolutePath().toString());
@@ -139,7 +158,7 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 			System.exit(1);
 		}
 
-		return new CliArgs(mode, logLevel, parallel, verbose, outputFile, filePaths, lod, normals, threads, format);
+		return new CliArgs(mode, logLevel, parallel, verbose, outputFile, filePaths, lod, normals, threads, format, recursive);
 	}
 	
 	private static void printUsage() {
@@ -149,7 +168,7 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 			Modes (default: --parse):
 			  -p, --parse           Parse and print geometry summary only
 			  -r, --render          Parse and open 3D viewer
-			  -e, --export          Parse and export to glTF file
+			  -e, --export          Parse and export the geometry to a .glb or .gltf file
 
 			Options:
 			  -h, --help            Show this help message
@@ -163,6 +182,8 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 			                        rescale authored normals to unit length as glTF 2.0 requires)
 			                        or "raw" (write them exactly as the JT file stores them)
 			  --parallel            Read multiple files in parallel
+			  --recursive           Also pick up .jt files in subdirectories of a directory argument
+			                        (by default only the .jt files directly inside it are used)
 			  --threads N           Worker threads used for decoding when combined with --parallel
 			                        (0 or omitted = half the available processors). Also bounds how
 			                        many files are decoded at once.

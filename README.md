@@ -143,16 +143,17 @@ export one file to a specific glb path:
 java --enable-native-access=ALL-UNNAMED -jar target\Voyager-0.0.1-all.jar --export --output C:\path\to\output.glb C:\path\to\file.jt
 ```
 
-export multiple files from a directory:
+export multiple files from a directory. a directory argument only yields the `.jt` files directly
+inside it, add `--recursive` to descend into subdirectories:
 
 ```cmd
 java --enable-native-access=ALL-UNNAMED -jar target\Voyager-0.0.1-all.jar --export --output C:\path\to\output-folder C:\path\to\jt-folder
 ```
 
-when exporting a directory, `--parallel` reads the files concurrently and decodes their segments on one shared thread pool:
+when exporting a directory, `--parallel` reads the files concurrently and decodes their segments on one shared thread pool, and `--recursive` also picks up the `.jt` files in subdirectories:
 
 ```cmd
-java --enable-native-access=ALL-UNNAMED -jar target\Voyager-0.0.1-all.jar --export --parallel --output C:\path\to\output-folder C:\path\to\jt-folder
+java --enable-native-access=ALL-UNNAMED -jar target\Voyager-0.0.1-all.jar --export --parallel --recursive --output C:\path\to\output-folder C:\path\to\jt-folder
 ```
 
 ## command line options
@@ -186,6 +187,11 @@ default mode is parse.
 
 - `--parallel`  
   read multiple files in parallel, decoding their segments on one shared thread pool
+
+- `--recursive`  
+  also collect the `.jt` files in the subdirectories of a directory argument. without it only the
+  `.jt` files directly inside the directory are used, so a folder of per-assembly subfolders yields
+  nothing.
 
 - `--threads N`  
   worker count for `--parallel` (default: half the available processors). it also bounds how many
