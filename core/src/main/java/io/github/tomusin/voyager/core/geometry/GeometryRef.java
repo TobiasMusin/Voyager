@@ -27,11 +27,21 @@ import io.github.tomusin.voyager.core.codec.TriStripSetShapeLODElementRecord;
  */
 public final class GeometryRef implements AutoCloseable {
 
+    /** Tier index for geometry that no range LOD owns, i.e. a plain {@code Shape} segment. */
+    public static final int TIER_NONE = -1;
+
     private final TriStripSetShapeLODElementRecord lodGeometry;
     private final Arena arena;
     /** True only for the single-argument constructor; an injected arena is closed by its owner. */
     private final boolean ownsArena;
     private final String segmentGuid;
+    /**
+     * LOD tier the file declared for the segment this mesh came from: 0 for a Shape LOD0 segment
+     * up to 9 for Shape LOD9, or {@link #TIER_NONE} for an un-tiered Shape segment. A range LOD
+     * lists its tiers finest-first, so this is what a consumer compares when it wants only the
+     * finest tessellation.
+     */
+    private final int lodTier;
 
     // Stage 1: vertex attributes.
     private MemorySegment positions = GeometryCodec.NULL;
@@ -48,7 +58,7 @@ public final class GeometryRef implements AutoCloseable {
     private boolean topologyDecoded;
 
     public GeometryRef(TriStripSetShapeLODElementRecord lodGeometry) {
-        this(lodGeometry, Arena.ofShared(), null, true);
+        this(lodGeometry, Arena.ofShared(), null, TIER_NONE, true);
     }
 
     /**
@@ -57,7 +67,7 @@ public final class GeometryRef implements AutoCloseable {
      * arena is then <em>not</em> closed by {@link #close()}.
      */
     public GeometryRef(TriStripSetShapeLODElementRecord lodGeometry, Arena arena) {
-        this(lodGeometry, arena, null, false);
+        this(lodGeometry, arena, null, TIER_NONE, false);
     }
 
     /**
@@ -65,14 +75,25 @@ public final class GeometryRef implements AutoCloseable {
      * segment the element came from, which is the only stable identity a geometry handle has.
      */
     public GeometryRef(TriStripSetShapeLODElementRecord lodGeometry, Arena arena, String segmentGuid) {
-        this(lodGeometry, arena, segmentGuid, false);
+        this(lodGeometry, arena, segmentGuid, TIER_NONE, false);
+    }
+
+    /**
+     * As {@link #GeometryRef(TriStripSetShapeLODElementRecord, Arena, String)} and states which LOD
+     * tier the file declared for the segment. The reader knows this from the segment's type ID, so
+     * the snapshot passes it and every consumer can select a tier without consulting the table of
+     * contents.
+     */
+    public GeometryRef(TriStripSetShapeLODElementRecord lodGeometry, Arena arena, String segmentGuid, int lodTier) {
+        this(lodGeometry, arena, segmentGuid, lodTier, false);
     }
 
     private GeometryRef(TriStripSetShapeLODElementRecord lodGeometry, Arena arena, String segmentGuid,
-                        boolean ownsArena) {
+                        int lodTier, boolean ownsArena) {
         this.lodGeometry = Objects.requireNonNull(lodGeometry, "lodGeometry");
         this.arena = Objects.requireNonNull(arena, "arena");
         this.segmentGuid = segmentGuid;
+        this.lodTier = lodTier;
         this.ownsArena = ownsArena;
     }
 
@@ -87,6 +108,16 @@ public final class GeometryRef implements AutoCloseable {
      */
     public String guid() {
         return segmentGuid;
+    }
+
+    /**
+     * The LOD tier the file declared for the segment this mesh came from: 0 for the finest
+     * tessellation up to 9, or {@link #TIER_NONE} for a plain Shape segment that declares no tier.
+     * A range LOD lists its tiers finest-first, so this is the value a consumer compares when it
+     * wants only the finest tessellation of a span.
+     */
+    public int lodTier() {
+        return lodTier;
     }
 
     /**

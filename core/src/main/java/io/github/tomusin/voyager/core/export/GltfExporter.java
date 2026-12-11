@@ -9,15 +9,14 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import com.dslplatform.json.DslJson;
 import com.dslplatform.json.JsonWriter;
 import com.dslplatform.json.NumberConverter;
 
+import io.github.tomusin.voyager.core.LodSelector;
 import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.geometry.MeshView;
 import io.github.tomusin.voyager.core.hub.SceneSession;
@@ -203,11 +202,11 @@ public class GltfExporter {
 
     private static void exportNodes(List<? extends GeoNode> rootNodes, Path outputPath, String lod,
             NormalMode normals, Format format) throws IOException {
-        LodFilter filter = LodFilter.parse(lod);
+        LodSelector.Selection selection = LodSelector.Selection.parse(lod);
         NormalMode normalMode = normals != null ? normals : NormalMode.NORMALIZED;
         List<GeoNode> geometryNodes = new ArrayList<>();
         for (GeoNode root : rootNodes) {
-            collectGeometryNodes(root, LodWalk.root(), filter, geometryNodes, new int[1]);
+            LodSelector.collect(root, selection, GeoNode::visible, geometryNodes);
         }
 
         List<MeshSource> meshes = new ArrayList<>();
@@ -274,135 +273,15 @@ public class GltfExporter {
     }
 
     /**
-     * Which level-of-detail tiers to keep. Mirrors FerroJT's {@code LodWalk}: a
-     * range LOD lists its children finest-first, and the tier of a branch is its
-     * position among the range LOD's direct children (a Group counts as a tier).
+     * The exporter's view of one scene-graph node, which is also the view
+     * {@link LodSelector} walks. Both entry points hand the walk this: {@link TreeNodeGeo} for the
+     * legacy tree and {@link SessionGeo} for a {@link SceneSession}, which is where a user's edits
+     * (and the file's own ignore flag) decide what is in the model at all.
      */
-    private static final class LodFilter {
-        /** Keep every tier. */
-        final boolean all;
-        /** Keep only the finest non-empty tier of each range LOD. */
-        final boolean finest;
-        /** Explicit set of tier levels to keep (used when neither all nor finest). */
-        final Set<Integer> levels;
-
-        private LodFilter(boolean all, boolean finest, Set<Integer> levels) {
-            this.all = all;
-            this.finest = finest;
-            this.levels = levels;
-        }
-
-        static LodFilter parse(String spec) {
-            if (spec == null || spec.isEmpty() || spec.equals("finest")) {
-                return new LodFilter(false, true, Set.of());
-            }
-            if (spec.equals("all")) {
-                return new LodFilter(true, false, Set.of());
-            }
-            Set<Integer> levels = new HashSet<>();
-            for (String part : spec.split(",")) {
-                if (!part.isEmpty()) levels.add(Integer.parseInt(part));
-            }
-            return new LodFilter(false, false, levels);
-        }
-
-        /**
-         * Does a representation at the given walk qualify? Outside a range LOD the
-         * walk is never inside, so its geometry is always kept. In "finest" mode the
-         * decision is the walk's mutable keep flag (first non-empty tier wins); in
-         * explicit-levels mode it is membership of the tier level.
-         */
-        boolean keepsGeometry(LodWalk walk) {
-            if (all) return true;
-            if (!walk.inside) return true;
-            if (finest) return walk.keep;
-            return levels.contains(walk.level);
-        }
-    }
-
-    /**
-     * Where a node sits in the level-of-detail stack of a range LOD. Mirrors
-     * FerroJT's {@code LodWalk}: only the direct children of a range span are its
-     * tiers, listed finest-first; the tier number increments at each Group child,
-     * and once a tier yields geometry the rest of the span is dropped in "finest"
-     * mode (the {@code keep} flag).
-     */
-    private static final class LodWalk {
-        static LodWalk root() {
-            return new LodWalk(false, 0, false, true);
-        }
-
-        /** Whether we are below a range LOD (so a tier level applies). */
-        final boolean inside;
-        /** Tier number of the branch being walked. */
-        final int level;
-        /** Whether the children being walked are the tiers of a range span. */
-        final boolean tiers;
-        /** Whether representations of this branch belong in the model (finest mode). */
-        final boolean keep;
-
-        LodWalk(boolean inside, int level, boolean tiers, boolean keep) {
-            this.inside = inside;
-            this.level = level;
-            this.tiers = tiers;
-            this.keep = keep;
-        }
-
-        /** The walk handed to a child: tiers stop counting once we descend into one. */
-        LodWalk forChild() {
-            return new LodWalk(inside, level, false, keep);
-        }
-    }
-
-    /**
-     * Collect geometry nodes, keeping only those the filter selects. Mirrors
-     * FerroJT's {@code build_node}: under a range LOD, direct children are tiers
-     * (finest-first); the first tier that actually yields geometry decides for the
-     * rest of the span, so coarser tiers are dropped in "finest" mode.
-     *
-     * @param keptCounter single-element array counting kept meshes, so a parent
-     *                    range span can tell whether a tier had anything to draw.
-     */
-    private static void collectGeometryNodes(GeoNode node, LodWalk walk, LodFilter filter,
-            List<GeoNode> out, int[] keptCounter) {
-        // A hidden node takes its whole subtree with it, exactly as the file's ignore flag does.
-        if (!node.visible()) return;
-        if (node.hasGeometry() && filter.keepsGeometry(walk)) {
-            out.add(node);
-            keptCounter[0]++;
-        }
-        boolean span = "RANGE_LOD_NODE_ELEMENT".equals(node.nodeType());
-        // A range span's direct children are its tiers, finest-first (level 0 first).
-        LodWalk childWalk = span ? new LodWalk(true, 0, true, true) : walk;
-        for (GeoNode child : node.geoChildren()) {
-            int before = keptCounter[0];
-            collectGeometryNodes(child, childWalk.forChild(), filter, out, keptCounter);
-            boolean produced = keptCounter[0] > before;
-            // next_tier: once a tier produces geometry, drop the rest (finest mode);
-            // a Group child advances the tier number. Only direct span children count.
-            if (childWalk.tiers) {
-                if (produced) {
-                    childWalk = new LodWalk(childWalk.inside, childWalk.level, childWalk.tiers, false);
-                }
-                if ("GROUP_NODE_ELEMENT".equals(child.nodeType())) {
-                    childWalk = new LodWalk(childWalk.inside, childWalk.level + 1, childWalk.tiers, childWalk.keep);
-                }
-            }
-        }
-    }
-
-    /**
-     * The exporter's view of one scene-graph node. Both entry points hand the walk this:
-     * {@link TreeNodeGeo} for the legacy tree and {@link SessionGeo} for a
-     * {@link SceneSession}, which is where a user's edits (and the file's own ignore flag)
-     * decide what is in the model at all.
-     */
-    private interface GeoNode {
+    private interface GeoNode extends LodSelector.LodNode<GeoNode> {
         int objectID();
         String name();
-        String nodeType();
-        List<? extends GeoNode> geoChildren();
-        boolean hasGeometry();
+        List<GeoNode> children();
         MeshView mesh();
 
         /** Whether this node belongs in the model at all (a hidden node drops its subtree). */
@@ -564,9 +443,9 @@ public class GltfExporter {
         }
 
         @Override
-        public List<? extends GeoNode> geoChildren() {
+        public List<GeoNode> children() {
             List<? extends TreeNode> children = node.children;
-            List<TreeNodeGeo> wrapped = new ArrayList<>(children.size());
+            List<GeoNode> wrapped = new ArrayList<>(children.size());
             for (TreeNode child : children) {
                 Matrix4x4f local = child.getLocalTransform();
                 wrapped.add(new TreeNodeGeo(child, composed(worldTransform, local)));
@@ -626,9 +505,9 @@ public class GltfExporter {
         }
 
         @Override
-        public List<? extends GeoNode> geoChildren() {
+        public List<GeoNode> children() {
             List<? extends SceneSession.SceneNode> children = node.children();
-            List<SessionGeo> wrapped = new ArrayList<>(children.size());
+            List<GeoNode> wrapped = new ArrayList<>(children.size());
             for (SceneSession.SceneNode child : children) {
                 wrapped.add(new SessionGeo(child));
             }
@@ -1393,7 +1272,7 @@ public class GltfExporter {
                 writeKey(w, "name", false); w.writeString(name);
                 wroteKey = true;
             }
-            List<? extends GeoNode> children = node.geoChildren();
+            List<? extends GeoNode> children = node.children();
             if (!children.isEmpty()) {
                 writeKey(w, "children", wroteKey);
                 w.writeByte(JsonWriter.ARRAY_START);
@@ -1416,7 +1295,7 @@ public class GltfExporter {
         if (index.containsKey(node.key())) return;
         index.put(node.key(), flat.size());
         flat.add(node);
-        for (GeoNode child : node.geoChildren()) {
+        for (GeoNode child : node.children()) {
             collectPreOrder(child, flat, index);
         }
     }

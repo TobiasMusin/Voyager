@@ -299,6 +299,38 @@ class SceneSessionTest {
         }
     }
 
+    /**
+     * The session is also what decides <i>which</i> tessellation of a {@code RangeLOD} span is
+     * drawn. Checked on the committed three-tier fixture, whose LOD0 group is an empty placeholder.
+     */
+    @Test
+    void theSessionExposesTheTiersASelectionKeeps() throws java.io.IOException {
+        java.nio.file.Path lodFixture = java.nio.file.Path.of("src/main/resources/example_block_jt10.3.jt");
+        org.junit.jupiter.api.Assumptions.assumeTrue(java.nio.file.Files.exists(lodFixture),
+                "committed LOD fixture missing");
+        try (JtSnapshot snapshot = JtFile.open(lodFixture)) {
+            SceneSession session = SceneSession.of(snapshot);
+
+            assertEquals(3, session.geometryNodes(LodSelector.Selection.all()).size());
+            assertEquals(1, session.geometryNodes().size(),
+                    "the read options default to the finest tier that has geometry");
+            assertEquals(1, session.geometryNodes(LodSelector.Selection.tiers(1)).size());
+            assertEquals(List.of(10), objectIds(session.geometryNodes(LodSelector.Selection.tiers(1))));
+        }
+    }
+
+    @Test
+    void readOptionsDriveTheTiersTheSessionShows() throws java.io.IOException {
+        java.nio.file.Path lodFixture = java.nio.file.Path.of("src/main/resources/example_block_jt10.3.jt");
+        org.junit.jupiter.api.Assumptions.assumeTrue(java.nio.file.Files.exists(lodFixture),
+                "committed LOD fixture missing");
+        try (JtSnapshot all = JtFile.open(lodFixture, JtReadOptions.defaults().withLod("all"));
+                JtSnapshot finest = JtFile.open(lodFixture)) {
+            assertEquals(3, SceneSession.of(all).geometryNodes().size());
+            assertEquals(1, SceneSession.of(finest).geometryNodes().size());
+        }
+    }
+
     /** Counts {@code "mesh":} slots in the JSON chunk of a GLB. */
     private static int countMeshes(java.nio.file.Path glb) throws java.io.IOException {
         byte[] bytes = java.nio.file.Files.readAllBytes(glb);

@@ -164,13 +164,21 @@ public class TreeNode {
      * the snapshot frees the geometry exactly once. Not for consumers: use {@link #geometry()}.
      */
     public GeometryRef geometry(TriStripSetShapeLODElementRecord lod, Arena arena, String segmentGuid) {
+        return geometry(lod, arena, segmentGuid, GeometryRef.TIER_NONE);
+    }
+
+    /**
+     * Variant that also states the LOD tier the file declared for the segment, which the snapshot
+     * knows from the segment's type ID. Not for consumers: use {@link #geometry()}.
+     */
+    public GeometryRef geometry(TriStripSetShapeLODElementRecord lod, Arena arena, String segmentGuid, int lodTier) {
         if (lod == null) {
             return null;
         }
         if (geometryRef == null) {
             geometryRef = arena == null
                     ? new GeometryRef(lod)
-                    : new GeometryRef(lod, arena, segmentGuid);
+                    : new GeometryRef(lod, arena, segmentGuid, lodTier);
         }
         return geometryRef;
     }

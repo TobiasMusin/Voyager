@@ -50,6 +50,20 @@ public record JtReadOptions(LodPolicy lod, List<Integer> lodTiers, NormalPolicy 
         return new JtReadOptions(policy, lodTiers, normals, decodeGeometry, strictGeometry, parallelism, pool);
     }
 
+    /**
+     * Applies a level-of-detail selection written the way the command line spells it:
+     * {@code finest} (the default, the first tier of each span that has geometry), {@code all}, or a
+     * comma separated list of tier levels such as {@code 0,1}. It is the same choice
+     * {@link LodSelector} applies when geometry is consumed, so one string drives both.
+     */
+    public JtReadOptions withLod(String spec) {
+        LodSelector.Selection selection = LodSelector.Selection.parse(spec);
+        return selection.policy() == LodPolicy.EXPLICIT
+                ? withLodTiers(selection.tiers().stream().mapToInt(Integer::intValue).toArray())
+                : new JtReadOptions(selection.policy(), List.of(), normals, decodeGeometry,
+                        strictGeometry, parallelism, pool);
+    }
+
     public JtReadOptions withLodTiers(int... tiers) {
         List<Integer> boxed = Arrays.stream(tiers).boxed().toList();
         return new JtReadOptions(LodPolicy.EXPLICIT, boxed, normals, decodeGeometry, strictGeometry, parallelism, pool);

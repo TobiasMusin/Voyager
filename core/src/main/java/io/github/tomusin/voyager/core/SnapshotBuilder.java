@@ -65,6 +65,12 @@ final class SnapshotBuilder {
      * false, i.e. visible, so nothing has to be pre-filled.
      */
     private boolean[] ignored = new boolean[64];
+    /**
+     * Level-of-detail span declared by a node, set only on the nodes whose own element was a
+     * {@code RangeLOD}. The span holds the range limits the file stores for the coarser tiers;
+     * a node without one is not a tier choice point.
+     */
+    private LodSelector.LodSpan[] lodSpans = new LodSelector.LodSpan[64];
 
     /** Child object ids per node index, resolved to indices by {@link #linkPendingChildren()}. */
     private final List<int[]> pendingChildIds = new ArrayList<>();
@@ -160,6 +166,16 @@ final class SnapshotBuilder {
     }
 
     /**
+     * Records the level-of-detail span a {@code RangeLOD} node declared. Null is ignored, so a
+     * node that is not a tier choice point keeps reporting no span.
+     */
+    void setLodSpan(int index, LodSelector.LodSpan span) {
+        if (span != null) {
+            lodSpans[index] = span;
+        }
+    }
+
+    /**
      * Declares the children of a node in traversal order. A child already attached somewhere else
      * is skipped: JT allows a logical element to be referenced more than once, and the first
      * reference wins, which is the rule the viewer has always applied.
@@ -250,6 +266,7 @@ final class SnapshotBuilder {
                 java.util.Arrays.copyOf(worldTransforms, size * 16),
                 java.util.Arrays.copyOf(instanceTargets, size),
                 java.util.Arrays.copyOf(ignored, size),
+                trim(lodSpans),
                 trimmedRoots);
     }
 
@@ -423,6 +440,7 @@ final class SnapshotBuilder {
         worldTransforms = java.util.Arrays.copyOf(worldTransforms, next * 16);
         instanceTargets = java.util.Arrays.copyOf(instanceTargets, next);
         ignored = java.util.Arrays.copyOf(ignored, next);
+        lodSpans = java.util.Arrays.copyOf(lodSpans, next);
     }
 
     // Package-private table access for JtSnapshot's constructor.

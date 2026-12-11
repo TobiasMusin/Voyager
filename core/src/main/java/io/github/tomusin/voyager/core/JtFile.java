@@ -9,11 +9,13 @@ import java.util.List;
 import java.util.Map;
 
 import io.github.tomusin.voyager.core.codec.NodeElementBounds;
+import io.github.tomusin.voyager.core.codec.RangeLODNodeElementRecord;
 import io.github.tomusin.voyager.core.codec.TriStripSetShapeLODElementRecord;
 import io.github.tomusin.voyager.core.geometry.GeometryRef;
 import io.github.tomusin.voyager.datastructures.BufferDeserializable;
 import io.github.tomusin.voyager.core.model.NodeElementType;
 import io.github.tomusin.voyager.core.model.TreeNode;
+import io.github.tomusin.voyager.fileRecords.SegmentHeaderRecord;
 import io.github.tomusin.voyager.fileRecords.TOCRecord;
 import io.github.tomusin.voyager.segments.DataSegmentType;
 import io.github.tomusin.voyager.segments.MetaDataSegment;
@@ -107,6 +109,17 @@ public final class JtFile {
             guidByObjectId.putIfAbsent(link.getValue(), link.getKey());
         }
 
+        // Segment GUID -> the LOD tier the segment's type ID declares. Shape LOD0 is tier 0 up to
+        // Shape LOD9 tier 9; a plain Shape segment declares no tier and keeps GeometryRef.TIER_NONE.
+        Map<String, Integer> tierBySegmentGuid = new HashMap<>();
+        for (Map.Entry<String, SegmentHeaderRecord> header : reader.getSegmentHeaders().entrySet()) {
+            int typeId = (int) header.getValue().segmentType();
+            if (typeId >= DataSegmentType.SHAPE_LOD0.getTypeId()
+                    && typeId <= DataSegmentType.SHAPE_LOD9.getTypeId()) {
+                tierBySegmentGuid.put(header.getKey(), typeId - DataSegmentType.SHAPE_LOD0.getTypeId());
+            }
+        }
+
         // Pass 1: reserve a dense id for every node. Iterating the map's values in a fixed order
         // keeps ids stable for a given file, which is what makes a recorded golden run comparable.
         List<TreeNode> ordered = new ArrayList<>(treeNodeMap.size());
@@ -131,8 +144,10 @@ public final class JtFile {
                 }
                 // Reuse the node's own handle so the legacy accessors and the snapshot share one
                 // decode and one arena, instead of decoding the same segment twice.
-                GeometryRef candidate = node.geometry(lod, builder.arena,
-                        guidByObjectId.get(node.objectID));
+                String segmentGuid = guidByObjectId.get(node.objectID);
+                GeometryRef candidate = node.geometry(lod, builder.arena, segmentGuid,
+                        segmentGuid == null ? GeometryRef.TIER_NONE
+                                : tierBySegmentGuid.getOrDefault(segmentGuid, GeometryRef.TIER_NONE));
                 decoded[row] = new DecodedGeometry(candidate, validate(candidate, options));
             });
         }
@@ -155,6 +170,9 @@ public final class JtFile {
             builder.setTransform(index, node.getLocalTransform());
             builder.setInstanceTarget(index, node.getInstanceTarget());
             builder.setNodeFlags(index, node.getNodeFlags());
+            if (node.getElement() instanceof RangeLODNodeElementRecord rangeLod) {
+                builder.setLodSpan(index, LodSelector.LodSpan.of(rangeLod.rangeLimits().valueArray()));
+            }
             if (geometry != null && geometry.rejection() != null) {
                 // The node stays in the graph; only its unusable mesh is dropped, and the reason is
                 // reported instead of silently handing the caller garbage (P4).

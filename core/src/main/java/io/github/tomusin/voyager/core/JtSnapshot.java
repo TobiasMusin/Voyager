@@ -86,6 +86,12 @@ public final class JtSnapshot implements AutoCloseable {
      * from the graph (an unlinked property atom) is reported as visible.
      */
     final boolean[] ignored;
+    /**
+     * Level-of-detail span per node, set only on the nodes whose own element was a {@code RangeLOD}.
+     * The span carries the range limits the file declared for the coarser tiers, which is what lets
+     * a caller pick a tier by measure instead of by tree position.
+     */
+    final LodSelector.LodSpan[] lodSpans;
 
     private final int[] roots;
     private final Map<Integer, NodeId> byObjectId;
@@ -110,7 +116,7 @@ public final class JtSnapshot implements AutoCloseable {
                Attributes[] attributes, GeometryRef[] geometryRefs, TreeNode[] legacyNodes,
                float[] bounds, boolean[] hasBounds,
                float[] transforms, boolean[] hasTransform, float[] worldTransforms,
-               int[] instanceTargets, boolean[] ignored, int[] roots) {
+               int[] instanceTargets, boolean[] ignored, LodSelector.LodSpan[] lodSpans, int[] roots) {
         this.path = path;
         this.fileHeader = fileHeader;
         this.options = options;
@@ -134,10 +140,11 @@ public final class JtSnapshot implements AutoCloseable {
         this.worldTransforms = worldTransforms;
         this.instanceTargets = instanceTargets;
         this.ignored = ignored;
+        this.lodSpans = lodSpans;
         this.roots = roots;
         this.segments = builder.segments();
         this.metadata = builder.metadata();
-        this.pmi = PmiStore.empty();
+        this.pmi = builder.pmi();
         this.diagnostics = List.copyOf(builder.diagnostics());
         this.arena = builder.arena;
 

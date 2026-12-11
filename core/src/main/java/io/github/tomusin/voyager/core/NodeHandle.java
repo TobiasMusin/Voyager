@@ -139,6 +139,30 @@ public final class NodeHandle {
         return ref == null || ref.representation() == null ? null : ref.mesh();
     }
 
+    /**
+     * Which level of detail this node's tessellation came from. The tier is the shape segment the
+     * geometry was read out of: {@code 0} is the finest tessellation, higher numbers are the
+     * coarser ones a {@code RangeLOD} span offers, and {@link GeometryRef#TIER_NONE} marks the
+     * tessellations a file stores without a tier at all.
+     *
+     * @return the tier, or {@link GeometryRef#TIER_NONE} when the node carries no geometry
+     */
+    public int lodTier() {
+        GeometryRef ref = geometry();
+        return ref == null ? GeometryRef.TIER_NONE : ref.lodTier();
+    }
+
+    /**
+     * The level-of-detail span declared by this node, when it is a {@code RangeLOD} node: the
+     * range limits the file stores, one per coarser tier. A caller picks the tier for a measure
+     * with {@link LodSelector.LodSpan#tierFor(float)}.
+     *
+     * @return the span, or null when this node does not declare one
+     */
+    public LodSelector.LodSpan lodSpan() {
+        return snapshot.lodSpans[id.index()];
+    }
+
     /** Attributes resolved onto this node (property table plus attribute atoms). */
     public Attributes attributes() {
         return snapshot.attributes[id.index()];

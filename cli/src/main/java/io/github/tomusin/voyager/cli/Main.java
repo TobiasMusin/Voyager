@@ -92,7 +92,7 @@ public class Main {
 						? cli.threads()
 						: Math.max(1, Runtime.getRuntime().availableProcessors() / 2);
 				pool = new ForkJoinPool(workers);
-				options = JtReadOptions.defaults().withPool(pool).withParallelism(workers);
+				options = JtReadOptions.defaults().withPool(pool).withParallelism(workers).withLod(cli.lod());
 				// Files still get a virtual thread each, because opening one genuinely blocks on
 				// I/O and page faults. The semaphore keeps the number of files in flight near the
 				// pool size, so their barriers do not pile up behind one another.
@@ -124,7 +124,7 @@ public class Main {
 					}
 				}
 			} else {
-				options = JtReadOptions.defaults();
+				options = JtReadOptions.defaults().withLod(cli.lod());
 				for (String filePath : cli.filePaths()) {
 					Logger.info("Reading: {}", filePath);
 					try {

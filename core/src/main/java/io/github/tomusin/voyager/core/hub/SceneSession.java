@@ -3,6 +3,7 @@ package io.github.tomusin.voyager.core.hub;
 import io.github.tomusin.voyager.core.Attributes;
 import io.github.tomusin.voyager.core.BoundingBox;
 import io.github.tomusin.voyager.core.JtSnapshot;
+import io.github.tomusin.voyager.core.LodSelector;
 import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.MetadataStore;
 import io.github.tomusin.voyager.core.NodeHandle;
@@ -180,6 +181,28 @@ public final class SceneSession {
         }
     }
 
+    /**
+     * The tessellations a level-of-detail selection keeps: every visible node whose geometry
+     * {@code selection} admits, in depth-first order. This is the draw list to iterate when the
+     * scene contains {@code RangeLOD} spans and showing every tier of each would draw the same
+     * shape several times over.
+     */
+    public List<SceneNode> geometryNodes(LodSelector.Selection selection) {
+        List<SceneNode> out = new ArrayList<>();
+        for (SceneNode root : roots()) {
+            LodSelector.collect(root, selection, node -> true, out);
+        }
+        return out;
+    }
+
+    /**
+     * The tessellations this session was opened with, i.e. the selection its
+     * {@link JtSnapshot#options()} imply.
+     */
+    public List<SceneNode> geometryNodes() {
+        return geometryNodes(LodSelector.Selection.from(snapshot.options()));
+    }
+
     @Override
     public String toString() {
         return "SceneSession[" + snapshot + ", " + overlay + "]";
@@ -189,7 +212,7 @@ public final class SceneSession {
      * A node as the session sees it: the same read API as {@link NodeHandle}, but visibility and
      * transform answer with the user's edits when there are any.
      */
-    public static final class SceneNode {
+    public static final class SceneNode implements LodSelector.LodNode<SceneNode> {
 
         private final SceneSession session;
         private final NodeHandle handle;
@@ -279,6 +302,16 @@ public final class SceneSession {
 
         public MeshView mesh() {
             return handle.mesh();
+        }
+
+        /** Which level of detail this node's tessellation came from; see {@link NodeHandle#lodTier()}. */
+        public int lodTier() {
+            return handle.lodTier();
+        }
+
+        /** The level-of-detail span this node declares, or null when it is not a tier choice point. */
+        public LodSelector.LodSpan lodSpan() {
+            return handle.lodSpan();
         }
 
         public Attributes attributes() {
