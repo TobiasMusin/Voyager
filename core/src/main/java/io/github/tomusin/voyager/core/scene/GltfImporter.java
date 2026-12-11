@@ -60,6 +60,16 @@ public final class GltfImporter {
     /** Payload is staged through a buffer this size, so importing never allocates per file size. */
     private static final int STAGE_BYTES = 64 * 1024;
 
+    /**
+     * Payload this large or larger is mapped instead of copied. A copy has to be committed before the
+     * first byte can be read, so a 250 MB chunk is 250 MB of resident memory on top of whatever the
+     * caller derives from it; a mapping is demand paged, and the pages the reader never touches never
+     * cost anything. Below the threshold the page faults cost more than the copy is worth, and the
+     * bytes stay in the graph's arena, so closing the graph remains the one operation that releases
+     * everything.
+     */
+    private static final long MAP_THRESHOLD_BYTES = 16L * 1024 * 1024;
+
     private static final String DATA_URI_PREFIX = "data:";
     private static final String BASE64_MARKER = ";base64,";
 
@@ -171,9 +181,13 @@ public final class GltfImporter {
                 if (binLength > Integer.MAX_VALUE - 8) {
                     throw new GltfParseException("Der BIN-Chunk ist mit " + binLength + " Bytes zu groß");
                 }
-                glbBin = arena.allocate(binLength);
-                try (FileChannel channel = FileChannel.open(path, StandardOpenOption.READ)) {
-                    copyInto(channel, binOffset, binLength, glbBin);
+                if (binLength >= MAP_THRESHOLD_BYTES) {
+                    glbBin = mapPayload(path, binOffset, binLength);
+                } else {
+                    glbBin = arena.allocate(binLength);
+                    try (FileChannel channel = FileChannel.open(path, StandardOpenOption.READ)) {
+                        copyInto(channel, binOffset, binLength, glbBin);
+                    }
                 }
             }
             return new Model(arena, diagnostics, glbBin, binLength).build(document, path);
@@ -183,6 +197,21 @@ public final class GltfImporter {
         } catch (IOException exc) {
             arena.close();
             throw new GltfParseException("Datei konnte nicht gelesen werden: " + path, exc);
+        }
+    }
+
+    /**
+     * Maps the payload chunk instead of copying it.
+     *
+     * <p>A glTF reader only ever reads the payload, and a hub consumer repacks the few streams it
+     * keeps into its own arena, so a committed copy of a 250 MB chunk would only overlap the result.
+     * A mapping is paged by the OS, which keeps the peak near the size of the geometry actually kept.
+     * The mapping is released by the buffer's cleaner once it is unreachable, not by the arena, so it
+     * outlives {@link SceneGraph#close()} by design; the file may be deleted while mapped.
+     */
+    private static MemorySegment mapPayload(Path path, long offset, long length) throws IOException {
+        try (FileChannel channel = FileChannel.open(path, StandardOpenOption.READ)) {
+            return MemorySegment.ofBuffer(channel.map(FileChannel.MapMode.READ_ONLY, offset, length));
         }
     }
 
@@ -426,8 +455,13 @@ public final class GltfImporter {
                     } else {
                         try {
                             long size = Files.size(sidecar);
-                            data = size == 0 ? MemorySegment.NULL : arena.allocate(size);
-                            if (size > 0) {
+                            if (size == 0) {
+                                data = MemorySegment.NULL;
+                            } else if (size >= MAP_THRESHOLD_BYTES && size <= Integer.MAX_VALUE - 8L) {
+                                data = mapPayload(sidecar, 0, size);
+                            } else {
+                                // A mapping is addressed by an int, so an oversized sibling is copied instead.
+                                data = arena.allocate(size);
                                 try (FileChannel channel = FileChannel.open(sidecar, StandardOpenOption.READ)) {
                                     copyInto(channel, 0, size, data);
                                 }

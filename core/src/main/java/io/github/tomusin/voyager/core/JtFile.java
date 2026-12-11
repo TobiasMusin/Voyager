@@ -112,6 +112,7 @@ public final class JtFile {
         }
 
         SnapshotBuilder builder = new SnapshotBuilder();
+        builder.markJtBacked();
 
         // Object id -> the GUID of the Shape segment whose geometry landed on it. Built once here so
         // tagging each geometry reference is O(1) instead of a scan of the whole segment table.

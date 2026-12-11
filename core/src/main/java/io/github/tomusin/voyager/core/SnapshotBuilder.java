@@ -82,8 +82,15 @@ final class SnapshotBuilder {
     private final List<Diagnostic> diagnostics = new ArrayList<>();
     private MetadataStore metadata = MetadataStore.empty();
     private PmiStore pmi = PmiStore.empty();
+    /** True when the rows in {@link #segments} came from a real JT table of contents. */
+    private boolean jtBacked;
 
     SnapshotBuilder() {
+    }
+
+    /** Says that the segment rows added so far describe a real JT file on disk. */
+    void markJtBacked() {
+        jtBacked = true;
     }
 
     int size() {
@@ -254,7 +261,7 @@ final class SnapshotBuilder {
         composeWorldTransforms(childSlots);
         propagateIgnored(childSlots);
 
-        return new JtSnapshot(path, fileHeader, options, this,
+        return new JtSnapshot(path, fileHeader, options, this, jtBacked,
                 trim(parents), trim(firstChild), trim(childCount), trimmedSlots, trim(objectIdByIndex),
                 trim(kinds), trim(names), trim(nodeTypes), trim(typeGuids),
                 trim(attributes), trim(geometryRefs),

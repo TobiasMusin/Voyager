@@ -3,9 +3,12 @@ package io.github.tomusin.voyager.core;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import io.github.tomusin.voyager.core.export.GltfExporter;
+import io.github.tomusin.voyager.core.hub.SceneSession;
 import io.github.tomusin.voyager.fileRecords.FileHeaderRecord;
 import io.github.tomusin.voyager.utils.ReadFromBufferUtils;
 import java.io.IOException;
@@ -273,6 +276,30 @@ final class JtWriterTest {
         reader.startReading(written);
         assertNotNull(reader.getFileHeaderRecord());
         assertFalse(reader.getNodeMap().isEmpty(), "the written file lost its scene nodes");
+    }
+
+    /**
+     * A snapshot built by importing a glTF has no JT segments behind it, so there is nothing to reproduce.
+     * The writer has to say so rather than emit a hollow file.
+     */
+    @Test
+    void importedSnapshotIsRefused() throws IOException {
+        Path source = Path.of("src/main/resources/example_block_jt10.3.jt").toAbsolutePath().normalize();
+        Path glb = scratchDir.resolve("imported.glb");
+        try (JtSnapshot jt = JtFile.open(source)) {
+            GltfExporter.export(SceneSession.of(jt), glb, "finest");
+        }
+        Path target = scratchDir.resolve("refused.jt");
+        try (JtSnapshot imported = GltfFile.open(glb)) {
+            assertFalse(imported.isJtBacked(), "an imported snapshot must not claim to be JT backed");
+            JtParseException refused = assertThrows(JtParseException.class,
+                    () -> JtWriter.write(imported, target));
+            assertTrue(refused.getMessage().contains("was imported"),
+                    "the refusal should explain itself, but said: " + refused.getMessage());
+        } finally {
+            deleteQuietly(glb);
+        }
+        assertFalse(Files.exists(target), "a refused write still produced a file");
     }
 
     /** Writes {@code fixture} to a fresh scratch file and returns the target. */

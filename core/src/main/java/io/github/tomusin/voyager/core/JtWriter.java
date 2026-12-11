@@ -82,6 +82,11 @@ public final class JtWriter {
      * @throws JtParseException if the snapshot cannot be reproduced
      */
     public static void write(JtSnapshot snapshot, Path target, boolean recomputeOffsets) {
+        if (!snapshot.isJtBacked()) {
+            throw new JtParseException(snapshot.path()
+                    + " was imported, not read as a JT file, so it has no JT segments to reproduce",
+                    -1, null);
+        }
         long startedAt = System.nanoTime();
         List<SegmentInfo> segments = snapshot.segments();
         FileHeaderRecord header = snapshot.fileHeader();

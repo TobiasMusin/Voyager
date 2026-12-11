@@ -104,10 +104,18 @@ public final class JtSnapshot implements AutoCloseable {
     /** Backing store for every decoded mesh in this snapshot. */
     final Arena arena;
 
+    /**
+     * True when {@link #segments} came from a real JT table of contents. A snapshot built from
+     * another format has no JT bytes behind {@link #path()}, so raw segment access is refused
+     * instead of trying to re-map a file that is not a JT file.
+     */
+    private final boolean jtBacked;
+
     private MemorySegment fileMapping;
     private boolean closed;
 
     JtSnapshot(Path path, FileHeaderRecord fileHeader, JtReadOptions options, SnapshotBuilder builder,
+               boolean jtBacked,
                int[] parents, int[] firstChild, int[] childCount, int[] childSlots, int[] objectIdByIndex,
                NodeKind[] kinds, String[] names, String[] nodeTypes, String[] typeGuids,
                Attributes[] attributes, GeometryRef[] geometryRefs,
@@ -117,6 +125,7 @@ public final class JtSnapshot implements AutoCloseable {
         this.path = path;
         this.fileHeader = fileHeader;
         this.options = options;
+        this.jtBacked = jtBacked;
         this.nodeCount = builder.size();
         this.parents = parents;
         this.firstChild = firstChild;
@@ -265,6 +274,15 @@ public final class JtSnapshot implements AutoCloseable {
     }
 
     /**
+     * True when this snapshot came from a JT file, so its {@link #segments()} rows address real
+     * bytes on disk. A snapshot built by importing another format has an empty segment table and
+     * no JT file behind {@link #path()}.
+     */
+    public boolean isJtBacked() {
+        return jtBacked;
+    }
+
+    /**
      * Undecoded segment bytes, read-only, valid for the lifetime of the snapshot. This is the
      * escape hatch that makes "full access to the data" true even for JT features Voyager has not
      * modelled: any segment can be inspected or re-parsed independently.
@@ -272,6 +290,10 @@ public final class JtSnapshot implements AutoCloseable {
     public MemorySegment rawSegment(SegmentInfo segment) {
         Objects.requireNonNull(segment, "segment");
         ensureOpen();
+        if (!jtBacked) {
+            throw new JtParseException(path + " was imported, not read as a JT file, so it has no "
+                    + "raw segment bytes to hand out", -1, segment.guid());
+        }
         MemorySegment mapping = fileMapping();
         long offset = segment.offset();
         long length = segment.length();

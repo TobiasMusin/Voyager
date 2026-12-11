@@ -10,10 +10,13 @@ import java.util.Set;
 /**
  * A whole glTF document, read into one off-heap arena.
  *
- * <p>Every byte an {@link ElementChannel} reads belongs to a {@link Buffer} allocated in this
- * graph's arena, so closing the graph releases the geometry of every mesh at once. This mirrors
+ * <p>Every byte an {@link ElementChannel} reads belongs to a {@link Buffer}, so closing the graph
+ * releases the geometry of every mesh at once. This mirrors
  * {@link io.github.tomusin.voyager.core.JtSnapshot}: the aggregate owns the arena, the parts are
- * plain value types, and there are no finalizers.
+ * plain value types, and there are no finalizers. A payload too large to be worth copying is mapped
+ * from its file instead, which keeps the peak near the bytes actually read; such a buffer is released
+ * by its own cleaner once the graph is unreachable, so it is the one part of a graph that outlives
+ * {@link #close()}.
  *
  * <p>The lists are in document order and indexed by the same numbers the document's own references
  * use, so an {@code accessor} index read from a primitive is a valid index here. That is what makes
