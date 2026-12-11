@@ -133,10 +133,10 @@ public final class NodeHandle {
         return snapshot.geometryRefs[id.index()];
     }
 
-    /** Decoded mesh, or null when the node has no geometry or no topological representation. */
+    /** Decoded mesh, or null when the node carries no geometry. */
     public MeshView mesh() {
         GeometryRef ref = geometry();
-        return ref == null || ref.representation() == null ? null : ref.mesh();
+        return ref == null ? null : ref.mesh();
     }
 
     /**

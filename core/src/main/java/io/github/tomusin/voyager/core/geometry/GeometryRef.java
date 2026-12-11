@@ -24,12 +24,18 @@ import io.github.tomusin.voyager.core.codec.TriStripSetShapeLODElementRecord;
  * its coordinates: reading positions and normals never touches the topology decoder, while the
  * index streams do. A stage that fails is not cached, so a retry re-attempts it and reports the
  * same error.
+ *
+ * <p>A handle can also be created {@link #ofEncoded(MeshView, Arena, String) from an already
+ * decoded mesh}, which is how a format that stores plain vertex buffers (glTF) contributes
+ * geometry to the same scene graph. Such a handle skips both decode stages: it reports no JT
+ * {@link #representation()} and hands back the mesh it was given.
  */
 public final class GeometryRef implements AutoCloseable {
 
     /** Tier index for geometry that no range LOD owns, i.e. a plain {@code Shape} segment. */
     public static final int TIER_NONE = -1;
 
+    /** Null when the handle was built from an already decoded mesh rather than a JT element. */
     private final TriStripSetShapeLODElementRecord lodGeometry;
     private final Arena arena;
     /** True only for the single-argument constructor; an injected arena is closed by its owner. */
@@ -56,6 +62,13 @@ public final class GeometryRef implements AutoCloseable {
     private MemorySegment corners = GeometryCodec.NULL;
     private MemorySegment cornerNormals = GeometryCodec.NULL;
     private boolean topologyDecoded;
+
+    /**
+     * The mesh handed to {@link #ofEncoded(MeshView, Arena, String)}, null for a handle that
+     * decodes a JT element. Kept separately because an encoded mesh may declare a topology
+     * other than triangles.
+     */
+    private MeshView encoded;
 
     public GeometryRef(TriStripSetShapeLODElementRecord lodGeometry) {
         this(lodGeometry, Arena.ofShared(), null, TIER_NONE, true);
@@ -97,7 +110,50 @@ public final class GeometryRef implements AutoCloseable {
         this.ownsArena = ownsArena;
     }
 
-    /** The compressed ShapeLOD element this handle decodes. */
+    /**
+     * Creates a handle around a mesh that is already decoded, for formats that store plain vertex
+     * buffers instead of compressed streams. The mesh's segments must live in {@code arena} (or
+     * outlive the handle); the handle never allocates and never decodes.
+     *
+     * @param mesh        decoded positions, normals and index streams
+     * @param arena       arena owning the mesh's memory, not closed by {@link #close()}
+     * @param segmentGuid identity for the mesh, may be null
+     */
+    public static GeometryRef ofEncoded(MeshView mesh, Arena arena, String segmentGuid) {
+        Objects.requireNonNull(mesh, "mesh");
+        Objects.requireNonNull(arena, "arena");
+        GeometryRef ref = new GeometryRef(mesh, arena, segmentGuid);
+        ref.positions = mesh.positions();
+        ref.normals = mesh.normals();
+        ref.triangles = mesh.triangles();
+        ref.corners = mesh.corners();
+        ref.cornerNormals = mesh.cornerNormals();
+        ref.vertexCount = mesh.vertexCount();
+        ref.positionComponentCount = mesh.positionComponentCount();
+        ref.normalCount = mesh.normalCount();
+        ref.attributesDecoded = true;
+        ref.topologyDecoded = true;
+        return ref;
+    }
+
+    private GeometryRef(MeshView encoded, Arena arena, String segmentGuid) {
+        this.lodGeometry = null;
+        this.arena = arena;
+        this.segmentGuid = segmentGuid;
+        this.lodTier = TIER_NONE;
+        this.ownsArena = false;
+        this.encoded = encoded;
+    }
+
+    /**
+     * True when this handle wraps an already decoded mesh instead of a compressed JT element.
+     * Such a handle has no {@link #representation()} and its index streams are always present.
+     */
+    public boolean isEncoded() {
+        return encoded != null;
+    }
+
+    /** The compressed ShapeLOD element this handle decodes, null for an already decoded mesh. */
     public TriStripSetShapeLODElementRecord lodGeometry() {
         return lodGeometry;
     }
@@ -134,6 +190,7 @@ public final class GeometryRef implements AutoCloseable {
      * representation that fails to decode is an error and is reported as one.
      */
     public MeshView mesh() {
+        if (encoded != null) return encoded;
         if (representation() == null) return null;
         ensureTopology();
         return new MeshView(PrimitiveTopology.TRIANGLES, vertexCount, positionComponentCount,
@@ -212,12 +269,15 @@ public final class GeometryRef implements AutoCloseable {
 
     /** The raw corner index streams, for callers that want them on the heap. */
     public synchronized DualVFMeshTopologyDecoder.CornerIndices cornerIndices() {
-        ensureTopology();
+        if (encoded == null) {
+            ensureTopology();
+        }
         return new DualVFMeshTopologyDecoder.CornerIndices(readInts(corners), readInts(cornerNormals));
     }
 
     /** The topological representation of this element, or null when it has none. */
     public TopologicallyCompressedRepDataRecord representation() {
+        if (lodGeometry == null) return null;
         if (lodGeometry.vertexShapeLODDataRecord() == null) return null;
         if (lodGeometry.vertexShapeLODDataRecord().topoMeshTopologicallyCompressedLODDataRecord() == null) return null;
         return lodGeometry.vertexShapeLODDataRecord().topoMeshTopologicallyCompressedLODDataRecord()
@@ -290,6 +350,7 @@ public final class GeometryRef implements AutoCloseable {
         normalCount = 0;
         attributesDecoded = false;
         topologyDecoded = false;
+        encoded = null;
         if (ownsArena) {
             arena.close();
         }
