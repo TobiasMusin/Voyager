@@ -18,6 +18,7 @@ import com.dslplatform.json.DslJson;
 import com.dslplatform.json.JsonWriter;
 import com.dslplatform.json.NumberConverter;
 
+import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.geometry.MeshView;
 import io.github.tomusin.voyager.core.hub.SceneSession;
 import io.github.tomusin.voyager.core.model.TreeNode;
@@ -163,7 +164,8 @@ public class GltfExporter {
     public static void export(List<TreeNode> rootNodes, Path outputPath, String lod, NormalMode normals, Format format) throws IOException {
         List<GeoNode> roots = new ArrayList<>(rootNodes.size());
         for (TreeNode root : rootNodes) {
-            roots.add(new TreeNodeGeo(root));
+            Matrix4x4f transform = root.getLocalTransform();
+            roots.add(new TreeNodeGeo(root, transform != null ? transform : Matrix4x4f.IDENTITY));
         }
         exportNodes(roots, outputPath, lod, normals, format);
     }
@@ -208,19 +210,18 @@ public class GltfExporter {
             collectGeometryNodes(root, LodWalk.root(), filter, geometryNodes, new int[1]);
         }
 
-        List<MeshData> meshes = new ArrayList<>();
+        List<MeshSource> meshes = new ArrayList<>();
         for (GeoNode node : geometryNodes) {
-            MeshData mesh = null;
+            MeshSource mesh = null;
             try {
                 MeshView view = node.mesh();
                 if (view == null || !view.hasPositions()) continue;
                 if (view.hasNormals()) {
                     // The segment carries authored normals, so un-weld the mesh on its
                     // (vertex, normal) corner pairs and carry the authored normals through.
-                    mesh = buildExplodedMeshData(node, view);
-                    if (normalMode == NormalMode.NORMALIZED) normalizeNormals(mesh.normals);
+                    mesh = buildExplodedMeshSource(node, view);
                 }
-                if (mesh == null) mesh = buildWeldedMeshData(node, view);
+                if (mesh == null) mesh = buildWeldedMeshSource(node, view);
             } catch (IllegalArgumentException exception) {
                 System.err.printf("Skipping geometry node %d: %s%n", node.objectID(), exception.getMessage());
                 continue;
@@ -240,7 +241,7 @@ public class GltfExporter {
             writeEmptyGltf(writer, rootNodes);
             try (FileOutputStream fos = new FileOutputStream(outputPath.toFile())) {
                 if (format == Format.GLB) {
-                    writeGlbContainer(fos, writer, List.of());
+                    writeGlbContainer(fos, writer, List.of(), normalMode);
                 } else {
                     writer.toStream(fos);
                 }
@@ -253,9 +254,9 @@ public class GltfExporter {
             // The JSON chunk has to carry the BIN chunk's byte length, so the buffer layout is
             // walked while writing it, and the vertex bytes are then streamed straight to the
             // file. Nothing here grows with the payload beyond one staging buffer.
-            writeGltfJson(writer, meshes, false);
+            writeGltfJson(writer, meshes, false, normalMode);
             try (FileOutputStream fos = new FileOutputStream(outputPath.toFile())) {
-                writeGlbContainer(fos, writer, meshes);
+                writeGlbContainer(fos, writer, meshes, normalMode);
             }
             System.out.printf("Exported %d mesh(es) to %s%n", meshes.size(), outputPath);
             return;
@@ -265,7 +266,7 @@ public class GltfExporter {
             // The data URI is written while the JSON is written, so the writer has to be bound
             // to the file first; its buffer then drains itself as it fills up.
             writer.reset(fos);
-            writeGltfJson(writer, meshes, true);
+            writeGltfJson(writer, meshes, true, normalMode);
             writer.flush();
         }
 
@@ -407,16 +408,144 @@ public class GltfExporter {
         /** Whether this node belongs in the model at all (a hidden node drops its subtree). */
         boolean visible();
 
+        /**
+         * The node's transform in scene space, including any edit made through the session.
+         * It is written as the glTF node's {@code translation}/{@code rotation}/{@code scale}
+         * instead of being folded into the vertices.
+         */
+        Matrix4x4f worldTransform();
+
         /** Identity token for this node, used to key the empty-scene graph. */
         Object key();
+    }
+
+    /** {@code parent} applied to {@code child}, treating null as "no transform". */
+    private static Matrix4x4f composed(Matrix4x4f parent, Matrix4x4f child) {
+        if (parent == null || parent.isIdentity()) {
+            return child == null ? Matrix4x4f.IDENTITY : child;
+        }
+        if (child == null || child.isIdentity()) {
+            return parent;
+        }
+        return parent.multiply(child);
+    }
+
+    /** A node transform split the way glTF stores it. */
+    private record Trs(float[] translation, float[] rotation, float[] scale) {
+    }
+
+    /**
+     * Splits an affine transform into translation, unit quaternion (in the {@code x, y, z, w}
+     * order glTF uses) and per-axis scale. Each axis' scale is the length of its column, and the
+     * rotation is what is left after dividing the columns by those lengths - the same
+     * decomposition a JT affine transform is built from.
+     */
+    private static Trs decompose(Matrix4x4f transform) {
+        float[] m = transform.storage();
+        float[] scale = new float[3];
+        for (int axis = 0; axis < 3; axis++) {
+            float cx = m[4 * axis], cy = m[4 * axis + 1], cz = m[4 * axis + 2];
+            scale[axis] = (float) Math.sqrt((double) cx * cx + (double) cy * cy + (double) cz * cz);
+        }
+        float[] rotation;
+        if (scale[0] == 0.0f || scale[1] == 0.0f || scale[2] == 0.0f) {
+            rotation = new float[] { 0.0f, 0.0f, 0.0f, 1.0f };
+        } else {
+            float[][] r = new float[3][3];
+            for (int axis = 0; axis < 3; axis++) {
+                float inverse = 1.0f / scale[axis];
+                r[0][axis] = m[4 * axis] * inverse;
+                r[1][axis] = m[4 * axis + 1] * inverse;
+                r[2][axis] = m[4 * axis + 2] * inverse;
+            }
+            rotation = toQuaternion(r);
+        }
+        return new Trs(new float[] { finite(m[12]), finite(m[13]), finite(m[14]) }, rotation,
+                new float[] { finite(scale[0]), finite(scale[1]), finite(scale[2]) });
+    }
+
+    /** A rotation matrix as a unit quaternion in {@code x, y, z, w} order. */
+    private static float[] toQuaternion(float[][] m) {
+        float x, y, z, w;
+        float trace = m[0][0] + m[1][1] + m[2][2];
+        if (trace > 0.0f) {
+            float s = 0.5f / (float) Math.sqrt(trace + 1.0f);
+            w = 0.25f / s;
+            x = (m[2][1] - m[1][2]) * s;
+            y = (m[0][2] - m[2][0]) * s;
+            z = (m[1][0] - m[0][1]) * s;
+        } else if (m[0][0] > m[1][1] && m[0][0] > m[2][2]) {
+            float s = 2.0f * (float) Math.sqrt(1.0f + m[0][0] - m[1][1] - m[2][2]);
+            w = (m[2][1] - m[1][2]) / s;
+            x = 0.25f * s;
+            y = (m[0][1] + m[1][0]) / s;
+            z = (m[0][2] + m[2][0]) / s;
+        } else if (m[1][1] > m[2][2]) {
+            float s = 2.0f * (float) Math.sqrt(1.0f + m[1][1] - m[0][0] - m[2][2]);
+            w = (m[0][2] - m[2][0]) / s;
+            x = (m[0][1] + m[1][0]) / s;
+            y = 0.25f * s;
+            z = (m[1][2] + m[2][1]) / s;
+        } else {
+            float s = 2.0f * (float) Math.sqrt(1.0f + m[2][2] - m[0][0] - m[1][1]);
+            w = (m[1][0] - m[0][1]) / s;
+            x = (m[0][2] + m[2][0]) / s;
+            y = (m[1][2] + m[2][1]) / s;
+            z = 0.25f * s;
+        }
+        return normalizeQuaternion(new float[] { x, y, z, w });
+    }
+
+    /** Rescales a quaternion to unit length; a degenerate one becomes the identity rotation. */
+    private static float[] normalizeQuaternion(float[] q) {
+        double length = Math.sqrt((double) q[0] * q[0] + (double) q[1] * q[1]
+                + (double) q[2] * q[2] + (double) q[3] * q[3]);
+        if (length < 1e-12) {
+            return new float[] { 0.0f, 0.0f, 0.0f, 1.0f };
+        }
+        float inverse = (float) (1.0 / length);
+        q[0] *= inverse;
+        q[1] *= inverse;
+        q[2] *= inverse;
+        q[3] *= inverse;
+        return q;
+    }
+
+    /**
+     * Writes a node's transform as glTF's TRS triple, leaving out each part that would be the
+     * default. A node with no transform at all - the overwhelming majority - writes nothing, so
+     * the JSON stays byte-identical to the flattened export.
+     */
+    private static void writeTransform(JsonWriter w, Matrix4x4f transform) {
+        if (transform == null || transform.isIdentity()) {
+            return;
+        }
+        Trs trs = decompose(transform);
+        float[] t = trs.translation();
+        if (t[0] != 0.0f || t[1] != 0.0f || t[2] != 0.0f) {
+            writeKey(w, "translation", true);
+            writeFloatArray(w, t);
+        }
+        float[] r = trs.rotation();
+        if (r[0] != 0.0f || r[1] != 0.0f || r[2] != 0.0f || r[3] != 1.0f) {
+            writeKey(w, "rotation", true);
+            writeFloatArray(w, r);
+        }
+        float[] s = trs.scale();
+        if (s[0] != 1.0f || s[1] != 1.0f || s[2] != 1.0f) {
+            writeKey(w, "scale", true);
+            writeFloatArray(w, s);
+        }
     }
 
     /** A node of the legacy {@link TreeNode} tree. */
     private static final class TreeNodeGeo implements GeoNode {
         private final TreeNode node;
+        private final Matrix4x4f worldTransform;
 
-        TreeNodeGeo(TreeNode node) {
+        TreeNodeGeo(TreeNode node, Matrix4x4f worldTransform) {
             this.node = node;
+            this.worldTransform = worldTransform;
         }
 
         @Override
@@ -439,7 +568,8 @@ public class GltfExporter {
             List<? extends TreeNode> children = node.children;
             List<TreeNodeGeo> wrapped = new ArrayList<>(children.size());
             for (TreeNode child : children) {
-                wrapped.add(new TreeNodeGeo(child));
+                Matrix4x4f local = child.getLocalTransform();
+                wrapped.add(new TreeNodeGeo(child, composed(worldTransform, local)));
             }
             return wrapped;
         }
@@ -459,6 +589,11 @@ public class GltfExporter {
             // The legacy tree carries no visibility of its own; the snapshot's ignore flag
             // reaches the exporter through the session path instead.
             return true;
+        }
+
+        @Override
+        public Matrix4x4f worldTransform() {
+            return worldTransform;
         }
 
         @Override
@@ -516,19 +651,88 @@ public class GltfExporter {
         }
 
         @Override
+        public Matrix4x4f worldTransform() {
+            // The session already folds the user's delta on top of the file's world transform.
+            return node.worldTransform();
+        }
+
+        @Override
         public Object key() {
             return node.id();
         }
     }
 
-    private static class MeshData {
+    /**
+     * One exportable mesh, described rather than materialised: the glTF buffer is written
+     * straight out of the segment's {@link MeshView}, so nothing here holds a copy of the
+     * vertices. {@code pairs} is the un-weld map for segments with authored normals and is
+     * {@code null} for the welded fallback, where an output slot <i>is</i> a segment vertex.
+     */
+    private static final class MeshSource {
+        GeoNode node;
         String name;
-        float[] positions;
-        float[] normals;
-        int[] indices;
+        MeshView view;
+        PairMap pairs;
         int vertexCount;
-        float[] min = new float[3];
-        float[] max = new float[3];
+        int indexCount;
+        /** Baked smooth normals for the welded path; {@code null} when normals are authored. */
+        float[] smoothNormals;
+        final float[] min = new float[3];
+        final float[] max = new float[3];
+    }
+
+    /**
+     * The distinct (vertex, normal) pairs of a corner stream as open chains rather than a
+     * {@link HashMap} per vertex: one head slot per segment vertex plus three {@code int}
+     * arrays over the corner count, with no boxing and no per-vertex allocation.
+     *
+     * <p>Pairs are numbered in order of first appearance in the corner stream, exactly as a
+     * map of first insertions numbers them, so the output vertex order is unchanged.
+     * {@code resolve} answers for any corner afterwards, which is what lets the buffer be
+     * written in a later pass without keeping a map alive per mesh.
+     */
+    private static final class PairMap {
+        private final int[] headOfVertex;
+        private final int[] nextPair;
+        final int[] normalOfPair;
+        final int[] cornerOfPair;
+        int pairCount;
+
+        PairMap(int vertexCount, int cornerCount) {
+            headOfVertex = new int[vertexCount];
+            Arrays.fill(headOfVertex, -1);
+            nextPair = new int[cornerCount];
+            normalOfPair = new int[cornerCount];
+            cornerOfPair = new int[cornerCount];
+        }
+
+        /** Numbers the corner's pair, appending it when its vertex has not carried it yet. */
+        void intern(int vertex, int normal, int corner) {
+            for (int pair = headOfVertex[vertex]; pair >= 0; pair = nextPair[pair]) {
+                if (normalOfPair[pair] == normal) return;
+            }
+            normalOfPair[pairCount] = normal;
+            cornerOfPair[pairCount] = corner;
+            nextPair[pairCount] = headOfVertex[vertex];
+            headOfVertex[vertex] = pairCount++;
+        }
+
+        /** The pair number of a corner, or 0 for a corner that was never interned. */
+        int resolve(int vertex, int normal) {
+            for (int pair = headOfVertex[vertex]; pair >= 0; pair = nextPair[pair]) {
+                if (normalOfPair[pair] == normal) return pair;
+            }
+            return 0;
+        }
+    }
+
+    /** Component {@code c} of a planar position array; an out-of-range index reads as zero. */
+    private static float component(MeshView view, int index, int c) {
+        return switch (c) {
+            case 0 -> view.x(index);
+            case 1 -> view.y(index);
+            default -> view.z(index);
+        };
     }
 
     /**
@@ -538,8 +742,7 @@ public class GltfExporter {
      * what keeps a hard crease sharp: glTF has no smooth/flat flag, so a welded
      * vertex can only average the normals of every incident face.
      */
-    @SuppressWarnings("unchecked")
-    private static MeshData buildExplodedMeshData(GeoNode node, MeshView view) {
+    private static MeshSource buildExplodedMeshSource(GeoNode node, MeshView view) {
         int cornerCount = view.cornerCount();
         if (cornerCount == 0 || cornerCount % 3 != 0) return null;
 
@@ -547,47 +750,36 @@ public class GltfExporter {
         int uniqueNormals = view.normalCount();
 
         // First-seen (vertex, normal) pair ordering, as the corner stream presents them.
-        int[] pairOfCorner = new int[cornerCount];
-        int[] pairSource = new int[cornerCount];
-        int pairCount = 0;
-        Map<Integer, Integer>[] pairs = new HashMap[uniqueVertices];
+        PairMap pairs = new PairMap(uniqueVertices, cornerCount);
         for (int corner = 0; corner < cornerCount; corner++) {
             int vertex = view.corner(corner);
             if (vertex < 0 || vertex >= uniqueVertices) continue;
-            Map<Integer, Integer> byNormal = pairs[vertex];
-            if (byNormal == null) {
-                byNormal = new HashMap<>();
-                pairs[vertex] = byNormal;
-            }
-            Integer known = byNormal.get(view.cornerNormal(corner));
-            if (known != null) {
-                pairOfCorner[corner] = known;
-                continue;
-            }
-            byNormal.put(view.cornerNormal(corner), pairCount);
-            pairSource[pairCount] = corner;
-            pairOfCorner[corner] = pairCount;
-            pairCount++;
+            pairs.intern(vertex, view.cornerNormal(corner), corner);
         }
 
-        MeshData m = new MeshData();
+        MeshSource m = new MeshSource();
+        m.node = node;
         m.name = node.name() != null ? node.name() : "mesh_" + node.objectID();
-        m.vertexCount = pairCount;
-        m.positions = new float[pairCount * 3];
-        m.normals = new float[pairCount * 3];
-        m.indices = pairOfCorner;
+        m.view = view;
+        m.pairs = pairs;
+        m.vertexCount = pairs.pairCount;
+        // The index stream addresses every corner, including the ones whose vertex
+        // id was out of range; those resolve to pair 0, exactly as before.
+        m.indexCount = cornerCount;
 
         m.min[0] = Float.MAX_VALUE; m.min[1] = Float.MAX_VALUE; m.min[2] = Float.MAX_VALUE;
         m.max[0] = -Float.MAX_VALUE; m.max[1] = -Float.MAX_VALUE; m.max[2] = -Float.MAX_VALUE;
 
         int pastEnd = 0;
-        for (int out = 0; out < pairCount; out++) {
-            int corner = pairSource[out];
-            if (!copyPosition(view, view.corner(corner), m.positions, out)) pastEnd++;
-            if (!copyNormal(view, view.cornerNormal(corner), m.normals, out)) pastEnd++;
+        for (int out = 0; out < m.vertexCount; out++) {
+            int corner = pairs.cornerOfPair[out];
+            int vertex = view.corner(corner);
+            int normal = view.cornerNormal(corner);
+            if (vertex < 0 || vertex >= uniqueVertices) pastEnd++;
+            if (normal < 0 || normal >= uniqueNormals) pastEnd++;
 
             for (int c = 0; c < 3; c++) {
-                float x = m.positions[out * 3 + c];
+                float x = finite(component(view, vertex, c));
                 if (x < m.min[c]) m.min[c] = x;
                 if (x > m.max[c]) m.max[c] = x;
             }
@@ -604,37 +796,45 @@ public class GltfExporter {
      * welded vertex list and bake smooth normals from the triangles, the same
      * cross-product recipe used for a primitive that has no NORMAL attribute.
      */
-    private static MeshData buildWeldedMeshData(GeoNode node, MeshView view) {
+    private static MeshSource buildWeldedMeshSource(GeoNode node, MeshView view) {
         int indexCount = view.triangleCount();
         if (indexCount == 0 || indexCount % 3 != 0) return null;
 
         int n = view.vertexCount();
-        MeshData m = new MeshData();
+        MeshSource m = new MeshSource();
+        m.node = node;
         m.name = node.name() != null ? node.name() : "mesh_" + node.objectID();
+        m.view = view;
         m.vertexCount = n;
-        m.positions = new float[n * 3];
-        m.normals = new float[n * 3];
-        m.indices = new int[indexCount];
+        m.indexCount = indexCount;
 
         m.min[0] = Float.MAX_VALUE; m.min[1] = Float.MAX_VALUE; m.min[2] = Float.MAX_VALUE;
         m.max[0] = -Float.MAX_VALUE; m.max[1] = -Float.MAX_VALUE; m.max[2] = -Float.MAX_VALUE;
 
-        for (int i = 0; i < indexCount; i++) {
-            m.indices[i] = view.triangle(i);
-        }
         for (int i = 0; i < n; i++) {
             float x = finite(view.x(i));
             float y = finite(view.y(i));
             float z = finite(view.z(i));
-            m.positions[i * 3]     = x;
-            m.positions[i * 3 + 1] = y;
-            m.positions[i * 3 + 2] = z;
             if (x < m.min[0]) m.min[0] = x; if (x > m.max[0]) m.max[0] = x;
             if (y < m.min[1]) m.min[1] = y; if (y > m.max[1]) m.max[1] = y;
             if (z < m.min[2]) m.min[2] = z; if (z > m.max[2]) m.max[2] = z;
         }
 
-        accumulateSmoothNormals(m.positions, m.indices, m.normals);
+        // Smooth normals have to be accumulated over whole faces, so they need a
+        // per-mesh scratch array; the positions come straight off the arena.
+        int[] indices = new int[indexCount];
+        for (int i = 0; i < indexCount; i++) {
+            indices[i] = view.triangle(i);
+        }
+        float[] positions = new float[n * 3];
+        for (int i = 0; i < n; i++) {
+            positions[i * 3]     = finite(view.x(i));
+            positions[i * 3 + 1] = finite(view.y(i));
+            positions[i * 3 + 2] = finite(view.z(i));
+        }
+        float[] smooth = new float[n * 3];
+        accumulateSmoothNormals(positions, indices, smooth);
+        m.smoothNormals = smooth;
         return m;
     }
 
@@ -656,37 +856,6 @@ public class GltfExporter {
                 normals[i] = 0f; normals[i + 1] = 0f; normals[i + 2] = 0f;
             }
         }
-    }
-
-    /**
-     * Copies one vertex out of the position stream into slot {@code out} of {@code dest}.
-     * A negative or out-of-range index reads as zero and returns whether the index was real.
-     */
-    private static boolean copyPosition(MeshView view, int index, float[] dest, int out) {
-        if (index < 0 || index >= view.vertexCount()) {
-            dest[out * 3] = 0f; dest[out * 3 + 1] = 0f; dest[out * 3 + 2] = 0f;
-            return false;
-        }
-        dest[out * 3]     = finite(view.x(index));
-        dest[out * 3 + 1] = finite(view.y(index));
-        dest[out * 3 + 2] = finite(view.z(index));
-        return true;
-    }
-
-    /**
-     * Copies one authored normal out of the normal stream into slot {@code out} of
-     * {@code dest}. A negative or out-of-range index reads as zero and returns whether
-     * the index was real.
-     */
-    private static boolean copyNormal(MeshView view, int index, float[] dest, int out) {
-        if (index < 0 || index >= view.normalCount()) {
-            dest[out * 3] = 0f; dest[out * 3 + 1] = 0f; dest[out * 3 + 2] = 0f;
-            return false;
-        }
-        dest[out * 3]     = finite(view.normalComponent(index, 0));
-        dest[out * 3 + 1] = finite(view.normalComponent(index, 1));
-        dest[out * 3 + 2] = finite(view.normalComponent(index, 2));
-        return true;
     }
 
     private static float finite(float value) {
@@ -743,7 +912,8 @@ public class GltfExporter {
      *                     base64 data URI; false for GLB, where the buffer has no URI and
      *                     its bytes arrive later in the BIN chunk.
      */
-    private static void writeGltfJson(JsonWriter w, List<MeshData> meshes, boolean embedDataUri)
+    private static void writeGltfJson(JsonWriter w, List<MeshSource> meshes, boolean embedDataUri,
+                                      NormalMode normalMode)
             throws IOException {
         w.writeByte(JsonWriter.OBJECT_START);
 
@@ -773,8 +943,10 @@ public class GltfExporter {
         for (int i = 0; i < meshes.size(); i++) {
             if (i > 0) w.writeByte(JsonWriter.COMMA);
             w.writeByte(JsonWriter.OBJECT_START);
-            writeKey(w, "name", false); w.writeString(meshes.get(i).name);
+            MeshSource m = meshes.get(i);
+            writeKey(w, "name", false); w.writeString(m.name);
             writeKey(w, "mesh", true); NumberConverter.serialize(i, w);
+            writeTransform(w, m.node.worldTransform());
             w.writeByte(JsonWriter.OBJECT_END);
         }
         w.writeByte(JsonWriter.ARRAY_END);
@@ -806,7 +978,7 @@ public class GltfExporter {
         writeKey(w, "accessors", true);
         w.writeByte(JsonWriter.ARRAY_START);
         for (int i = 0; i < meshes.size(); i++) {
-            MeshData m = meshes.get(i);
+            MeshSource m = meshes.get(i);
             if (i > 0) w.writeByte(JsonWriter.COMMA);
             w.writeByte(JsonWriter.OBJECT_START);
             writeKey(w, "bufferView", false); NumberConverter.serialize(i * 3, w);
@@ -827,7 +999,7 @@ public class GltfExporter {
             w.writeByte(JsonWriter.OBJECT_START);
             writeKey(w, "bufferView", false); NumberConverter.serialize(i * 3 + 2, w);
             writeKey(w, "componentType", true); NumberConverter.serialize(5125, w); // UNSIGNED_INT
-            writeKey(w, "count", true); NumberConverter.serialize(m.indices.length, w);
+            writeKey(w, "count", true); NumberConverter.serialize(m.indexCount, w);
             writeKey(w, "type", true); w.writeString("SCALAR");
             w.writeByte(JsonWriter.OBJECT_END);
         }
@@ -838,7 +1010,7 @@ public class GltfExporter {
         w.writeByte(JsonWriter.ARRAY_START);
         long byteOffset = 0;
         for (int i = 0; i < meshes.size(); i++) {
-            MeshData m = meshes.get(i);
+            MeshSource m = meshes.get(i);
             long byteLength = (long) m.vertexCount * 3 * 4;
             if (i > 0) w.writeByte(JsonWriter.COMMA);
             w.writeByte(JsonWriter.OBJECT_START);
@@ -860,18 +1032,18 @@ public class GltfExporter {
             w.writeByte(JsonWriter.OBJECT_START);
             writeKey(w, "buffer", false); NumberConverter.serialize(0, w);
             writeKey(w, "byteOffset", true); NumberConverter.serialize(byteOffset, w);
-            writeKey(w, "byteLength", true); NumberConverter.serialize(m.indices.length * 4, w);
+            writeKey(w, "byteLength", true); NumberConverter.serialize((long) m.indexCount * 4, w);
             writeKey(w, "target", true); NumberConverter.serialize(34963, w); // ELEMENT_ARRAY_BUFFER
             w.writeByte(JsonWriter.OBJECT_END);
-            byteOffset += m.indices.length * 4;
+            byteOffset += (long) m.indexCount * 4;
         }
         w.writeByte(JsonWriter.ARRAY_END);
 
         // buffers — one buffer for the whole file. The JSON container embeds it as a base64
         // data URI; GLB omits the URI and receives the bytes later in the BIN chunk.
         long totalBytes = 0;
-        for (MeshData m : meshes) {
-            totalBytes += (long) m.vertexCount * 3 * 4 * 2 + (long) m.indices.length * 4;
+        for (MeshSource m : meshes) {
+            totalBytes += (long) m.vertexCount * 3 * 4 * 2 + (long) m.indexCount * 4;
         }
 
         writeKey(w, "buffers", true);
@@ -879,7 +1051,7 @@ public class GltfExporter {
         w.writeByte(JsonWriter.OBJECT_START);
         if (embedDataUri) {
             writeKey(w, "uri", false);
-            writeBinaryDataUri(w, meshes);
+            writeBinaryDataUri(w, meshes, normalMode);
             writeKey(w, "byteLength", true);
         } else {
             writeKey(w, "byteLength", false);
@@ -897,19 +1069,109 @@ public class GltfExporter {
      * bufferViews are built from (positions, normals, indices), staged a chunk at a time, so
      * the payload never exists in more than one small buffer at a time.
      */
-    private static void writeBinaryDataUri(JsonWriter w, List<MeshData> meshes) throws IOException {
+    private static void writeBinaryDataUri(JsonWriter w, List<MeshSource> meshes, NormalMode normalMode)
+            throws IOException {
         w.writeByte(JsonWriter.QUOTE);
         w.writeAscii(DATA_URI_PREFIX);
 
         Base64Sink sink = new Base64Sink(w);
-        for (MeshData m : meshes) {
-            sink.putFloats(m.positions);
-            sink.putFloats(m.normals);
-            sink.putInts(m.indices);
+        for (MeshSource m : meshes) {
+            writeMeshBinary(sink, m, normalMode);
         }
         sink.finish();
 
         w.writeByte(JsonWriter.QUOTE);
+    }
+
+    /** A stream of little-endian f32/i32 payload elements. */
+    private interface BinWriter {
+        void putFloat(float value) throws IOException;
+
+        void putInt(int value) throws IOException;
+
+        /** Flushes anything still buffered. */
+        void finish() throws IOException;
+    }
+
+    /**
+     * Emits one mesh's POSITION, NORMAL and index elements in the order the accessors and
+     * bufferViews describe, reading each value out of the segment on demand. Nothing here
+     * materialises a mesh: the only per-mesh state is the {@link PairMap} built earlier.
+     */
+    private static void writeMeshBinary(BinWriter sink, MeshSource m, NormalMode normalMode)
+            throws IOException {
+        MeshView view = m.view;
+        boolean normalize = normalMode == NormalMode.NORMALIZED;
+        PairMap pairs = m.pairs;
+
+        if (pairs == null) {
+            // Welded fallback: an output slot is a segment vertex, normals are the baked
+            // smooth ones.
+            for (int i = 0; i < m.vertexCount; i++) {
+                sink.putFloat(finite(view.x(i)));
+                sink.putFloat(finite(view.y(i)));
+                sink.putFloat(finite(view.z(i)));
+            }
+            for (int i = 0; i < m.vertexCount; i++) {
+                int slot = i * 3;
+                writeNormal(sink, m.smoothNormals[slot], m.smoothNormals[slot + 1],
+                        m.smoothNormals[slot + 2], normalize);
+            }
+            for (int i = 0; i < m.indexCount; i++) {
+                sink.putInt(view.triangle(i));
+            }
+            return;
+        }
+
+        int uniqueVertices = view.vertexCount();
+        int uniqueNormals = view.normalCount();
+        // glTF wants each attribute as one contiguous block, so the three streams go out in
+        // separate passes. The pair table is what makes pass two and pass three agree with
+        // pass one on vertex order.
+        for (int pair = 0; pair < m.vertexCount; pair++) {
+            int vertex = view.corner(pairs.cornerOfPair[pair]);
+            sink.putFloat(finite(view.x(vertex)));
+            sink.putFloat(finite(view.y(vertex)));
+            sink.putFloat(finite(view.z(vertex)));
+        }
+        for (int pair = 0; pair < m.vertexCount; pair++) {
+            int normal = view.cornerNormal(pairs.cornerOfPair[pair]);
+            if (normal < 0 || normal >= uniqueNormals) {
+                writeNormal(sink, 0f, 0f, 0f, normalize);
+            } else {
+                writeNormal(sink, finite(view.normalComponent(normal, 0)),
+                        finite(view.normalComponent(normal, 1)),
+                        finite(view.normalComponent(normal, 2)), normalize);
+            }
+        }
+        for (int corner = 0; corner < m.indexCount; corner++) {
+            int vertex = view.corner(corner);
+            if (vertex < 0 || vertex >= uniqueVertices) {
+                sink.putInt(0); // never interned, as in the first pass
+            } else {
+                sink.putInt(pairs.resolve(vertex, view.cornerNormal(corner)));
+            }
+        }
+    }
+
+    /**
+     * Writes one normal vector, rescaled to unit length when {@code normalize} is set. The
+     * arithmetic is the same as {@link #normalizeNormals} applied to a whole array, so the
+     * bytes are identical whichever way the mode is threaded.
+     */
+    private static void writeNormal(BinWriter sink, float nx, float ny, float nz, boolean normalize)
+            throws IOException {
+        if (normalize) {
+            float len = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+            if (len > 1e-12f && Float.isFinite(len)) {
+                nx /= len; ny /= len; nz /= len;
+            } else {
+                nx = 0f; ny = 0f; nz = 0f;
+            }
+        }
+        sink.putFloat(nx);
+        sink.putFloat(ny);
+        sink.putFloat(nz);
     }
 
     /**
@@ -918,7 +1180,7 @@ public class GltfExporter {
      * chunk boundary can split a group; only the final, shorter run carries padding. That is
      * what makes the chunked output byte-for-byte what encoding the payload at once gives.
      */
-    private static final class Base64Sink {
+    private static final class Base64Sink implements BinWriter {
         private final JsonWriter w;
         private final byte[] in = new byte[B64_STAGE_BYTES];
         private final byte[] out = new byte[B64_OUT_BYTES];
@@ -929,26 +1191,25 @@ public class GltfExporter {
             this.w = w;
         }
 
-        void putFloats(float[] values) throws IOException {
-            for (float v : values) {
-                if (stage.remaining() < 4) {
-                    drain();
-                }
-                stage.putFloat(v);
+        @Override
+        public void putFloat(float value) throws IOException {
+            if (stage.remaining() < 4) {
+                drain();
             }
+            stage.putFloat(value);
         }
 
-        void putInts(int[] values) throws IOException {
-            for (int v : values) {
-                if (stage.remaining() < 4) {
-                    drain();
-                }
-                stage.putInt(v);
+        @Override
+        public void putInt(int value) throws IOException {
+            if (stage.remaining() < 4) {
+                drain();
             }
+            stage.putInt(value);
         }
 
         /** Encodes whatever is left in the stage. */
-        void finish() throws IOException {
+        @Override
+        public void finish() throws IOException {
             stage.flip();
             int length = stage.limit();
             if (length > 0) {
@@ -977,12 +1238,13 @@ public class GltfExporter {
      * {@link #writeGltfJson}, because both walks follow the identical per-mesh order
      * (positions, normals, indices) that the accessors and bufferViews are built from.
      */
-    private static void writeGlbContainer(FileOutputStream fos, JsonWriter writer, List<MeshData> meshes)
+    private static void writeGlbContainer(FileOutputStream fos, JsonWriter writer,
+                                          List<MeshSource> meshes, NormalMode normalMode)
             throws IOException {
         byte[] json = writer.toByteArray();
         long binLength = 0;
-        for (MeshData m : meshes) {
-            binLength += (long) m.vertexCount * 3 * 4 * 2 + (long) m.indices.length * 4;
+        for (MeshSource m : meshes) {
+            binLength += (long) m.vertexCount * 3 * 4 * 2 + (long) m.indexCount * 4;
         }
         int jsonPadding = (4 - (json.length & 3)) & 3;
         int binPadding = (int) ((4 - (binLength & 3)) & 3);
@@ -1009,16 +1271,11 @@ public class GltfExporter {
             return;
         }
         writeGlbChunkHeader(fos, binLength + binPadding, GLB_BIN_CHUNK);
-        ByteBuffer stage = ByteBuffer.allocate(BIN_STAGE_BYTES).order(ByteOrder.LITTLE_ENDIAN);
-        for (MeshData m : meshes) {
-            stageFloats(stage, m.positions, fos);
-            stageFloats(stage, m.normals, fos);
-            stageInts(stage, m.indices, fos);
+        BinWriter stage = new StageSink(fos);
+        for (MeshSource m : meshes) {
+            writeMeshBinary(stage, m, normalMode);
         }
-        stage.flip();
-        if (stage.hasRemaining()) {
-            fos.write(stage.array(), 0, stage.limit());
-        }
+        stage.finish();
         writePadding(fos, binPadding, (byte) 0x00);
     }
 
@@ -1034,23 +1291,42 @@ public class GltfExporter {
         }
     }
 
-    /** Append floats to the staging buffer, draining it into the file whenever it fills up. */
-    private static void stageFloats(ByteBuffer stage, float[] values, FileOutputStream fos) throws IOException {
-        for (float v : values) {
-            if (stage.remaining() < 4) {
-                drainStage(stage, fos);
-            }
-            stage.putFloat(v);
-        }
-    }
+    /**
+     * Streams payload elements into the BIN chunk through a fixed staging buffer, so the
+     * file receives writes of {@link #BIN_STAGE_BYTES} rather than one write per float.
+     */
+    private static final class StageSink implements BinWriter {
+        private final FileOutputStream fos;
+        private final ByteBuffer stage =
+                ByteBuffer.allocate(BIN_STAGE_BYTES).order(ByteOrder.LITTLE_ENDIAN);
 
-    /** Append indices to the staging buffer, draining it into the file whenever it fills up. */
-    private static void stageInts(ByteBuffer stage, int[] values, FileOutputStream fos) throws IOException {
-        for (int v : values) {
+        StageSink(FileOutputStream fos) {
+            this.fos = fos;
+        }
+
+        @Override
+        public void putFloat(float value) throws IOException {
             if (stage.remaining() < 4) {
                 drainStage(stage, fos);
             }
-            stage.putInt(v);
+            stage.putFloat(value);
+        }
+
+        @Override
+        public void putInt(int value) throws IOException {
+            if (stage.remaining() < 4) {
+                drainStage(stage, fos);
+            }
+            stage.putInt(value);
+        }
+
+        @Override
+        public void finish() throws IOException {
+            stage.flip();
+            if (stage.hasRemaining()) {
+                fos.write(stage.array(), 0, stage.limit());
+            }
+            stage.clear();
         }
     }
 
