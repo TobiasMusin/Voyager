@@ -15,7 +15,9 @@ import org.tinylog.Logger;
 import org.tinylog.configuration.Configuration;
 
 import io.github.tomusin.voyager.cli.CliArgs.Mode;
+import io.github.tomusin.voyager.core.BoundingBox;
 import io.github.tomusin.voyager.core.Diagnostic;
+import io.github.tomusin.voyager.core.GltfFile;
 import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.JtParseException;
 import io.github.tomusin.voyager.core.JtWriter;
@@ -23,12 +25,9 @@ import io.github.tomusin.voyager.core.JtReadOptions;
 import io.github.tomusin.voyager.core.JtSnapshot;
 import io.github.tomusin.voyager.core.RendererService;
 import io.github.tomusin.voyager.core.export.GltfExporter;
+import io.github.tomusin.voyager.core.geometry.MeshView;
 import io.github.tomusin.voyager.core.hub.SceneSession;
 import io.github.tomusin.voyager.core.hub.SceneSession.SceneNode;
-import io.github.tomusin.voyager.core.scene.GltfImporter;
-import io.github.tomusin.voyager.core.scene.GltfParseException;
-import io.github.tomusin.voyager.core.scene.Mesh;
-import io.github.tomusin.voyager.core.scene.SceneGraph;
 
 public class Main {
 
@@ -70,14 +69,15 @@ public class Main {
 			} catch (Exception ignored) { /* best-effort */ }
 		}
 
-		// Import reads glTF into Voyager's own scene graph, which is a different object model from
-		// the JT snapshot tree below: no JT segments are parsed, no decode pool is needed, and the
-		// geometry stays off heap in the graph's arena. Keep it separate so the JT path stays as it is.
-		if (cli.mode() == Mode.IMPORT) return runImport(cli);
-
+		// Both doors lead to the same scene: a .jt file is read by JtFile, a .glb/.gltf file by
+		// GltfFile, and each hands back a JtSnapshot. Everything below this point is therefore
+		// identical for the two formats, which is what lets an imported model be rendered, edited
+		// and written back out without a second code path.
+		//
 		// One pool for the whole run. Every file's decode phases submit their tasks here, so the
 		// per-file barriers share a single queue of work and work-stealing can cross file
-		// boundaries. Minting a pool per file and phase cost more than the work it scheduled.
+		// boundaries. Minting a pool per file and phase cost more than the work it scheduled. A
+		// glTF file has no decode phases, so it simply never submits anything.
 		ForkJoinPool pool = null;
 		final JtReadOptions options;
 		List<JtSnapshot> snapshots = Collections.synchronizedList(new ArrayList<>());
@@ -104,7 +104,7 @@ public class Main {
 							permits.acquire();
 							try {
 								Logger.info("Reading: {}", filePath);
-								snapshots.add(JtFile.open(Path.of(filePath), options));
+								snapshots.add(openFile(filePath, options));
 							} finally {
 								permits.release();
 							}
@@ -128,7 +128,7 @@ public class Main {
 				for (String filePath : cli.filePaths()) {
 					Logger.info("Reading: {}", filePath);
 					try {
-						snapshots.add(JtFile.open(Path.of(filePath), options));
+						snapshots.add(openFile(filePath, options));
 					} catch (Exception e) {
 						Logger.error(e, "Failed to read: {}", filePath);
 						errors.add(e);
@@ -218,7 +218,9 @@ public class Main {
 					}
 				}
 				case PARSE -> { /* already printed summary above */ }
-				case IMPORT -> { /* handled before the JT read, so it never reaches here */ }
+				case IMPORT -> {
+					for (SceneSession session : sessions) printSceneSummary(session);
+				}
 			}
 			return errors.isEmpty() ? 0 : 1;
 		} finally {
@@ -280,43 +282,41 @@ public class Main {
 	}
 
 	/**
-	 * Reads each glTF argument into a {@link SceneGraph} and prints what was found. The graph owns
-	 * the arena its geometry lives in, so it is closed as soon as the summary is written.
+	 * Picks the reader by extension. Both return the same snapshot type, so nothing downstream has
+	 * to know which door a scene came through.
 	 */
-	private static int runImport(CliArgs cli) {
-		GltfImporter importer = new GltfImporter();
-		int failed = 0;
-		for (String path : cli.filePaths()) {
-			Path file = Path.of(path);
-			try (SceneGraph graph = importer.importFile(file)) {
-				printSceneSummary(file, graph);
-			} catch (GltfParseException ex) {
-				Logger.error(ex, "Failed to read {}: {}", file, ex.getMessage());
-				failed++;
-			}
-		}
-		if (failed > 0) Logger.warn("{} file(s) failed to read", failed);
-		return failed == 0 ? 0 : 1;
+	private static JtSnapshot openFile(String filePath, JtReadOptions options) throws IOException {
+		return GltfFile.isGltf(filePath)
+				? GltfFile.open(Path.of(filePath), options)
+				: JtFile.open(Path.of(filePath), options);
 	}
 
-	private static void printSceneSummary(Path file, SceneGraph graph) {
+	/**
+	 * Prints the scene as the hub sees it: the same counts a JT file yields, which is the point of
+	 * importing into the hub rather than into a copy of the glTF document.
+	 */
+	private static void printSceneSummary(SceneSession session) {
+		JtSnapshot snapshot = session.snapshot();
 		long vertices = 0;
-		int primitives = 0;
-		for (Mesh mesh : graph.meshes()) {
-			primitives += mesh.primitives().size();
-			vertices += mesh.vertexCount();
+		long triangles = 0;
+		int hidden = 0;
+		int transformed = 0;
+		BoundingBox box = BoundingBox.EMPTY;
+		for (SceneNode node : session.nodes()) {
+			if (!node.visible()) hidden++;
+			if (!node.worldTransform().isIdentity()) transformed++;
+			MeshView view = node.mesh();
+			if (view == null || !view.hasPositions()) continue;
+			vertices += view.vertexCount();
+			triangles += view.triangleCount() / 3;
+			if (node.bounds().isValid()) box = box.merge(node.bounds());
 		}
-		String generator = graph.assetGenerator();
-		System.out.printf("%s  glTF %s%s%n", file.getFileName(),
-				graph.assetVersion() == null ? "?" : graph.assetVersion(),
-				generator == null ? "" : " (" + generator + ")");
-		System.out.printf("  buffers %d (%d bytes)  bufferViews %d  accessors %d%n",
-				graph.buffers().size(), graph.totalBufferBytes(), graph.views().size(), graph.accessors().size());
-		System.out.printf("  materials %d  meshes %d (%d primitives)  nodes %d (%d roots)%n",
-				graph.materials().size(), graph.meshes().size(), primitives,
-				graph.nodes().size(), graph.rootNodes().size());
-		System.out.printf("  vertices %d%n", vertices);
-		for (Diagnostic diagnostic : graph.diagnostics()) {
+		System.out.printf("%s%n", snapshot.path().getFileName());
+		System.out.printf("  nodes %d (%d roots, %d hidden)  geometry %d%n",
+				snapshot.nodeCount(), session.roots().size(), hidden, snapshot.geometryCount());
+		System.out.printf("  vertices %d  triangles %d  transformed %d%n", vertices, triangles, transformed);
+		System.out.printf("  bounds %s%n", box.isValid() ? box : "unknown");
+		for (Diagnostic diagnostic : snapshot.diagnostics()) {
 			if (diagnostic.severity() == Diagnostic.Severity.ERROR) Logger.error("[{}] {}", diagnostic.code(), diagnostic.message());
 			else if (diagnostic.severity() == Diagnostic.Severity.WARNING) Logger.warn("[{}] {}", diagnostic.code(), diagnostic.message());
 			else Logger.info("[{}] {}", diagnostic.code(), diagnostic.message());

@@ -56,6 +56,9 @@ class MainImportTest {
 		assertEquals(0, exit);
 		String summary = out.toString(StandardCharsets.UTF_8);
 		assertEquals(true, summary.contains("example.glb"), summary);
-		assertEquals(true, summary.contains("accessors"), summary);
+		// The hub counts, not the glTF document counts: the import has to reach the scene model.
+		assertEquals(true, summary.contains("vertices "), summary);
+		assertEquals(true, summary.contains("triangles "), summary);
+		assertEquals(false, summary.contains("vertices 0"), summary);
 	}
 }

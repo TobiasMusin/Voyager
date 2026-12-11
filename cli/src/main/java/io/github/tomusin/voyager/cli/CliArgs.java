@@ -65,9 +65,14 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 		}
 		if (requestedMode != null) mode = requestedMode;
 		// Extensions a directory argument offers, and a bare argument has to carry to be accepted.
-		String[] inputExtensions = mode == Mode.IMPORT
-				? new String[] { ".glb", ".gltf" }
-				: new String[] { ".jt" };
+		// PARSE reports the JT table of contents, so it stays JT-only, and IMPORT was added to read
+		// glTF, so it stays glTF-only. RENDER and EXPORT work on the scene graph, which both readers
+		// fill, so they accept either container.
+		String[] inputExtensions = switch (mode) {
+			case IMPORT -> new String[] { ".glb", ".gltf" };
+			case PARSE -> new String[] { ".jt" };
+			default -> new String[] { ".jt", ".glb", ".gltf" };
+		};
 
 		for (int i = 0; i < args.length; i++) {
 			String flag = args[i].toLowerCase();
@@ -150,7 +155,7 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 		}
 
 		if (filePaths.isEmpty()) {
-			System.err.println(mode == Mode.IMPORT ? "No .glb or .gltf files specified." : "No .jt files specified.");
+			System.err.println("No " + String.join(", ", inputExtensions) + " files specified.");
 			printUsage();
 			System.exit(1);
 		}
@@ -196,17 +201,17 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 	
 	private static void printUsage() {
 		System.out.println("""
-			Usage: voyager [options] <file.jt | directory> [...]
+			Usage: voyager [options] <file.jt | file.glb | file.gltf | directory> [...]
 			          voyager --import [options] <file.glb | file.gltf | directory> [...]
 
 			Modes (default: --parse):
-			  -p, --parse           Parse and print geometry summary only
-			  -r, --render          Parse and open 3D viewer
-			  -e, --export          Parse and export the geometry to a .glb or .gltf file, or to a
-			                        .jt file with --format jt (see --format)
-			  --import              Read .glb or .gltf files into Voyager's own scene graph and
-			                        print a summary of it. JT options (--lod, --normals, --render,
-			                        --export, --output) do not apply in this mode.
+			  -p, --parse           Read .jt files and print their geometry summary
+			  -r, --render          Read .jt or .glb/.gltf files and open the 3D viewer
+			  -e, --export          Read .jt or .glb/.gltf files and export the geometry to a .glb
+			                        or .gltf file, or to a .jt file with --format jt (see --format)
+			  --import              Read .glb or .gltf files and print a summary of the scene graph
+			                        Voyager built from them. --render, --export and --output work in
+			                        this mode too; they simply name the glTF input.
 
 			Options:
 			  -h, --help            Show this help message
@@ -215,14 +220,16 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 			  -o, --output PATH     Output file or directory for --export (default: derived from input)
 			  --lod SPEC            Level of detail for --export: "finest" (default, only the
 			                        finest non-empty tier of each range LOD), "all" (every tier),
-			                        or comma-separated levels (e.g. "0,1")
+			                        or comma-separated levels (e.g. "0,1"). Only JT files carry
+			                        level-of-detail nodes, so this has nothing to choose for glTF.
 			  --normals MODE        Vertex normal magnitude for --export: "normalized" (default,
 			                        rescale authored normals to unit length as glTF 2.0 requires)
-			                        or "raw" (write them exactly as the JT file stores them)
+			                        or "raw" (write them exactly as the source file stores them)
 			  --parallel            Read multiple files in parallel
 			  --recursive           Also pick up input files in subdirectories of a directory
 			                        argument (by default only those directly inside it are used).
-			                        Applies to .jt files, or to .glb and .gltf files with --import.
+			                        A directory offers .jt files for --parse, .glb and .gltf files
+			                        for --import, and all three for --render and --export.
 			  --threads N           Worker threads used for decoding when combined with --parallel
 			                        (0 or omitted = half the available processors). Also bounds how
 			                        many files are decoded at once.
@@ -233,6 +240,8 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 			                        reads back as the same scene). For glb and gltf, if --format is
 			                        omitted the output file's extension decides (.glb or .gltf),
 			                        falling back to glb. A .jt output extension selects "jt".
+			                        "jt" needs a JT source: a scene imported from glTF has no JT
+			                        segments to reproduce.
 			""");
 	}
 }
