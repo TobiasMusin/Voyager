@@ -165,7 +165,9 @@ class GoldenSnapshotTest {
 	                        int worldXformNodes,
 	                        long worldXformHash,
 	                        int hiddenNodes,
-	                        long visibilityHash) {
+	                        long visibilityHash,
+	                        int metadataNodes,
+	                        long metadataHash) {
 
 		String toLine() {
 			return String.join("\t",
@@ -184,7 +186,9 @@ class GoldenSnapshotTest {
 					"xwnodes=" + worldXformNodes,
 					"xform=" + Long.toHexString(worldXformHash),
 					"hidden=" + hiddenNodes,
-					"vis=" + Long.toHexString(visibilityHash));
+					"vis=" + Long.toHexString(visibilityHash),
+					"meta=" + metadataNodes,
+					"metastr=" + Long.toHexString(metadataHash));
 		}
 
 		static Snapshot fromLine(String line) {
@@ -209,7 +213,9 @@ class GoldenSnapshotTest {
 					Integer.parseInt(f.getOrDefault("xwnodes", "0")),
 					Long.parseUnsignedLong(f.getOrDefault("xform", "0"), 16),
 					Integer.parseInt(f.getOrDefault("hidden", "0")),
-					Long.parseUnsignedLong(f.getOrDefault("vis", "0"), 16));
+					Long.parseUnsignedLong(f.getOrDefault("vis", "0"), 16),
+					Integer.parseInt(f.getOrDefault("meta", "0")),
+					Long.parseUnsignedLong(f.getOrDefault("metastr", "0"), 16));
 		}
 	}
 
@@ -262,6 +268,8 @@ class GoldenSnapshotTest {
 		long worldXformHash = 0;
 		int hiddenNodes = 0;
 		long visibilityHash = 0;
+		int metadataNodes = 0;
+		long metadataHash = 0;
 		try (JtSnapshot snapshot = JtFile.open(fixture)) {
 			for (NodeHandle node : snapshot.nodes()) {
 				BoundingBox box = node.bounds();
@@ -286,13 +294,37 @@ class GoldenSnapshotTest {
 				// is read but not propagated down the tree as well as one that is missed entirely.
 				visibilityHash = mixScalar(visibilityHash, node.id().index());
 				visibilityHash = mixScalar(visibilityHash, node.visible() ? 1L : 0L);
+				// Metadata is the per-node key/value view. Summing a per-node checksum over the
+				// properties keeps the column independent of node order while still catching a
+				// property that lands on the wrong node or a value that changed.
+				List<MetadataStore.Property> props = node.properties();
+				if (!props.isEmpty()) {
+					metadataNodes++;
+					long h = 0xcbf29ce484222325L;
+					for (MetadataStore.Property prop : props) {
+						h = mixText(h, prop.key());
+						h = mixText(h, prop.value());
+						h = mixText(h, prop.type());
+					}
+					metadataHash += h;
+				}
 			}
 		}
 
 		return new Snapshot(allNodes.size(), types, withGeometry.size(),
 				vertices, triangles, corners, normalVertices, posHash, normHash,
 				boundsNodes, boundsHash, localXformNodes, worldXformNodes, worldXformHash,
-				hiddenNodes, visibilityHash);
+				hiddenNodes, visibilityHash, metadataNodes, metadataHash);
+	}
+
+	/** FNV-1a over the characters of a string, mixed into a running checksum. */
+	private static long mixText(long seed, String text) {
+		long h = seed;
+		for (int i = 0; i < text.length(); i++) {
+			h ^= text.charAt(i);
+			h *= 0x100000001b3L;
+		}
+		return h;
 	}
 
 	/**

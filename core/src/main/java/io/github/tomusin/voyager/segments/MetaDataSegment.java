@@ -2,92 +2,100 @@ package io.github.tomusin.voyager.segments;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.MappedByteBuffer;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
 import org.tinylog.Logger;
 
+import io.github.tomusin.voyager.core.model.NodeElementType;
 import io.github.tomusin.voyager.datastructures.BufferDeserializable;
 import io.github.tomusin.voyager.datastructures.LogicalElementHeaderRecord;
-import io.github.tomusin.voyager.core.model.NodeElementType;
 import io.github.tomusin.voyager.fileRecords.SegmentHeaderRecord;
 import io.github.tomusin.voyager.utils.BitByteBuffer;
 import io.github.tomusin.voyager.utils.ReadFromBufferUtils;
 import io.github.tomusin.voyager.utils.ReadNodesFromBufferUtils;
 import io.github.tomusin.voyager.utils.SegmentCompression;
 
+/**
+ * A Meta Data segment: a compressed payload holding a flat list of logical elements
+ * (typically {@code PropertyProxyMetaDataElement} key/value pairs).
+ *
+ * <p>Elements are kept in segment order. They must not be keyed by {@code objectID}: that
+ * field is zero for every element in a Meta Data segment, so a map keyed by it would
+ * collapse the whole segment to a single entry.
+ *
+ * <p>Decoding is best effort. A malformed or unregistered element is recorded in
+ * {@link #getFailures()} and the walk continues with the next element, so one bad record
+ * cannot discard the metadata of an otherwise readable file.
+ */
 public class MetaDataSegment extends DataSegment {
-	ByteOrder fileByteOrder;
 
-	/**
-	 * Every logical element deserialized from this segment, in the order the element headers were
-	 * walked. Callers need these to expose metadata through the snapshot; previously they were
-	 * parsed and thrown away.
-	 */
-	private final List<BufferDeserializable> elements = new ArrayList<>();
+    /** The end-of-elements signifier GUID that terminates the element list. */
+    private static final String END_OF_ELEMENTS = "{FFFFFFFF-FFFF-FFFF-FF-FF-FF-FF-FF-FF-FF-FF}";
 
-	public List<BufferDeserializable> getElements() {
-		return elements;
-	}
+    private final List<BufferDeserializable> elements = new ArrayList<>();
+    private final List<String> failures = new ArrayList<>();
 
-	public MetaDataSegment(SegmentHeaderRecord segmentHeaderRecord, MappedByteBuffer buffer, int segmentStartIndex, ByteOrder fileByteOrder, int majorVersion) {
-		super(segmentHeaderRecord);
-		this.fileByteOrder = fileByteOrder;
-		buffer.order(fileByteOrder);
-		// The compression envelope of a Meta Data segment tells us how its logical elements are stored.
-		byte[] decompressedLSGSegment = SegmentCompression.readSegmentPayload(
-				buffer, segmentStartIndex, segmentHeaderRecord.segmentLength(),
-				DataSegmentType.META_DATA.getTypeId());
+    public MetaDataSegment(SegmentHeaderRecord segmentHeaderRecord, ByteBuffer buffer, int segmentStartIndex,
+            ByteOrder fileByteOrder, int majorVersion) {
+        super(segmentHeaderRecord);
 
-		if (decompressedLSGSegment != null) {
-			try {
-				BitByteBuffer decompressedLSGSegmentBuffer = new BitByteBuffer(ByteBuffer.wrap(decompressedLSGSegment).order(fileByteOrder));
-				decompressedLSGSegmentBuffer.setMajorVersion(majorVersion);
-				Map<Integer ,LogicalElementHeaderRecord> logicalElementHeaderRecordMap = new HashMap<>();
-				Set<String> validGUIDS = ReadFromBufferUtils.formatGUIDs();
-				
-				int startIndex = 0;
-				Set<String> guidsUsed = new HashSet<>();
-				while (startIndex < decompressedLSGSegmentBuffer.capacity()) {
-					LogicalElementHeaderRecord logicalElementHeaderRecord = ReadNodesFromBufferUtils.readLogicalElementHeader(decompressedLSGSegmentBuffer, startIndex);
-					if (!"{FFFFFFFF-FFFF-FFFF-FF-FF-FF-FF-FF-FF-FF-FF}".equals(logicalElementHeaderRecord.objectTypeID())){
-						Logger.info("logicalElementHeaderRecord is: {}", logicalElementHeaderRecord);
-						logicalElementHeaderRecordMap.put(logicalElementHeaderRecord.objectID(), logicalElementHeaderRecord);
-						startIndex += logicalElementHeaderRecord.elementLength() + 4;
-						if (validGUIDS.contains(logicalElementHeaderRecord.objectTypeID().toLowerCase())) {
-							Logger.info("GUID is correct: {}", logicalElementHeaderRecord.objectTypeID());
-							guidsUsed.add(logicalElementHeaderRecord.objectTypeID().toLowerCase());
-						} 
-					} else if ("{FFFFFFFF-FFFF-FFFF-FF-FF-FF-FF-FF-FF-FF-FF}".equals(logicalElementHeaderRecord.objectTypeID())) {
-						Logger.info("Found identifier to signal End-Of-Elements");
-						break;
-					}
-				}
-				
-				for (LogicalElementHeaderRecord logicalElementHeaderRecord : logicalElementHeaderRecordMap.values()) {
-					Logger.info("LogicalElementHeader objectID is: {}", logicalElementHeaderRecord.objectID());
-					if (validGUIDS.contains(logicalElementHeaderRecord.objectTypeID().toLowerCase())) {
-						NodeElementType.fromGuid(logicalElementHeaderRecord.objectTypeID())
-								.ifPresentOrElse(nodeElementType -> {
-									BufferDeserializable obj = nodeElementType.deserialize(decompressedLSGSegmentBuffer,
-											logicalElementHeaderRecord.jtEndIndex());
-									elements.add(obj);
-									Logger.info("Deserialized object is: {}", obj);
-								}, () -> Logger.warn("Unknown objectTypeID: {}",
-										logicalElementHeaderRecord.objectTypeID()));
-					} else {
-						Logger.info("GUID not found: {}", logicalElementHeaderRecord.objectTypeID());
-						Logger.info("Skipping element, next GUID: ");
-					}
-				}
-			} catch (Exception e) {
-				Logger.error(e, "MetaDataSegment: Exception during parsing: {}", e.getMessage());
-			}
-		}
-	}
+        // The envelope is read straight out of the mapped file, so the view handed to us has to be
+        // in the file's byte order before anything is read from it.
+        buffer.order(fileByteOrder);
+        byte[] payload = SegmentCompression.readSegmentPayload(buffer, segmentStartIndex,
+                segmentHeaderRecord.segmentLength(), DataSegmentType.META_DATA.getTypeId());
+        if (payload == null) {
+            failures.add("Unable to decompress meta data segment");
+            return;
+        }
+
+        BitByteBuffer decompressed = new BitByteBuffer(ByteBuffer.wrap(payload).order(fileByteOrder));
+        decompressed.setMajorVersion(majorVersion);
+
+        // Pass 1: collect the element headers in walk order.
+        List<LogicalElementHeaderRecord> headers = new ArrayList<>();
+        int startIndex = 0;
+        while (startIndex + 25 <= decompressed.capacity()) {
+            LogicalElementHeaderRecord header = ReadNodesFromBufferUtils.readLogicalElementHeader(decompressed,
+                    startIndex);
+            if (END_OF_ELEMENTS.equalsIgnoreCase(header.objectTypeID())) {
+                break;
+            }
+            if (header.elementLength() <= 0 || startIndex + header.elementLength() + 4 > decompressed.capacity()) {
+                failures.add("Malformed element header at offset " + startIndex + " (length "
+                        + header.elementLength() + ", capacity " + decompressed.capacity() + ")");
+                break;
+            }
+            headers.add(header);
+            startIndex += header.elementLength() + 4;
+        }
+
+        // Pass 2: deserialize each known element; never let one failure abort the segment.
+        for (LogicalElementHeaderRecord header : headers) {
+            String guid = header.objectTypeID();
+            if (!ReadFromBufferUtils.formatGUIDs().contains(guid.toLowerCase())) {
+                failures.add("No deserializer registered for " + guid);
+                continue;
+            }
+            NodeElementType.fromGuid(guid).ifPresentOrElse(elementType -> {
+                try {
+                    elements.add(elementType.deserialize(decompressed, header.jtEndIndex()));
+                } catch (RuntimeException e) {
+                    String message = "Failed to deserialize " + guid + " at offset " + header.jtEndIndex() + ": " + e;
+                    failures.add(message);
+                    Logger.warn(message);
+                }
+            }, () -> failures.add("No deserializer registered for " + guid));
+        }
+    }
+
+    public List<BufferDeserializable> getElements() {
+        return elements;
+    }
+
+    /** Human readable reasons for elements that could not be decoded, in segment order. */
+    public List<String> getFailures() {
+        return failures;
+    }
 }

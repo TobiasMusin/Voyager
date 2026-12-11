@@ -17,6 +17,7 @@ import io.github.tomusin.voyager.core.model.NodeElementType;
 import io.github.tomusin.voyager.core.model.TreeNode;
 import io.github.tomusin.voyager.fileRecords.SegmentHeaderRecord;
 import io.github.tomusin.voyager.fileRecords.TOCRecord;
+import io.github.tomusin.voyager.metaDataElements.PropertyProxyMetaDataElementRecord;
 import io.github.tomusin.voyager.segments.DataSegmentType;
 import io.github.tomusin.voyager.segments.MetaDataSegment;
 import io.github.tomusin.voyager.utils.Parallel;
@@ -45,6 +46,12 @@ public final class JtFile {
 
     /** Element type name to its JT GUID, resolved once rather than per node. */
     private static final Map<String, String> TYPE_GUIDS = new HashMap<>();
+
+    /** LSG attribute whose value is the GUID of the Meta Data segment describing a node. */
+    private static final String METADATA_ATTRIBUTE = "JT_LLPROP_METADATA";
+
+    /** Property value type id to its name; index is the type id from the JT record. */
+    private static final String[] PROPERTY_TYPES = {"none", "string", "int", "float", "date"};
 
     static {
         for (NodeElementType type : NodeElementType.values()) {
@@ -220,7 +227,7 @@ public final class JtFile {
             }
         }
 
-        builder.setMetadata(metadataStore(reader));
+        builder.setMetadata(metadataStore(reader, builder, diagnostics));
         builder.setPmi(PmiStore.empty());
         for (Diagnostic diagnostic : diagnostics) {
             builder.addDiagnostic(diagnostic);
@@ -229,12 +236,74 @@ public final class JtFile {
         return builder.build(path, reader.getFileHeaderRecord(), options);
     }
 
-    private static MetadataStore metadataStore(JtReader reader) {
+    /**
+     * Collects the Meta Data segments and attaches their key/value records to the nodes that point
+     * at them. A node names its metadata segment with the {@code JT_LLPROP_METADATA} late-load
+     * attribute, whose value is that segment's GUID, exactly like {@code JT_LLPROP_SHAPEIMPL} names
+     * a Shape segment.
+     */
+    private static MetadataStore metadataStore(JtReader reader, SnapshotBuilder builder,
+            List<Diagnostic> diagnostics) {
         List<BufferDeserializable> elements = new ArrayList<>();
+        Map<String, List<MetadataStore.Property>> propsBySegment = new HashMap<>();
         for (MetaDataSegment segment : reader.getMetaDataSegments()) {
             elements.addAll(segment.getElements());
+            String guid = segment.getSegmentHeaderRecord().guid();
+            List<MetadataStore.Property> props =
+                    propsBySegment.computeIfAbsent(guid.toLowerCase(), k -> new ArrayList<>());
+            for (BufferDeserializable element : segment.getElements()) {
+                if (element instanceof PropertyProxyMetaDataElementRecord proxy) {
+                    MetadataStore.Property property = toProperty(proxy);
+                    if (property != null) {
+                        props.add(property);
+                    }
+                }
+            }
+            for (String failure : segment.getFailures()) {
+                diagnostics.add(new Diagnostic(Diagnostic.Severity.INFO, "metadata.element",
+                        failure, null, guid));
+            }
         }
-        return new MetadataStore(elements, Map.of());
+
+        Map<NodeId, List<MetadataStore.Property>> byNode = new HashMap<>();
+        for (TreeNode node : reader.getTreeNodeMap().values()) {
+            if (node == null) {
+                continue;
+            }
+            String guid = node.attributes.get(METADATA_ATTRIBUTE);
+            if (guid == null) {
+                continue;
+            }
+            List<MetadataStore.Property> props = propsBySegment.get(guid.toLowerCase());
+            if (props == null || props.isEmpty()) {
+                continue;
+            }
+            int index = builder.indexOf(node.objectID);
+            if (index < 0) {
+                continue;
+            }
+            byNode.put(new NodeId(index), List.copyOf(props));
+        }
+        return new MetadataStore(elements, byNode);
+    }
+
+    /** The modelled property of a proxy meta data element, {@code null} when it carries no value. */
+    private static MetadataStore.Property toProperty(PropertyProxyMetaDataElementRecord proxy) {
+        String key = proxy.mbString();
+        if (key == null || key.isBlank()) {
+            return null;
+        }
+        String value = switch (proxy.propertyValueType()) {
+            case 1 -> proxy.stringPropertyValue();
+            case 2 -> Integer.toString(proxy.intPropertyValue());
+            case 3 -> Float.toString(proxy.floatPropertyValue());
+            case 4 -> proxy.date() == null ? null : proxy.date().toString();
+            default -> null;
+        };
+        if (value == null) {
+            return null;
+        }
+        return new MetadataStore.Property(key, value, PROPERTY_TYPES[proxy.propertyValueType()]);
     }
 
     private static String typeGuid(String nodeType) {
