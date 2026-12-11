@@ -18,8 +18,8 @@ import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Test;
 
-import io.github.tomusin.voyager.core.model.TreeNode;
 import io.github.tomusin.voyager.core.export.GltfExporter;
+import io.github.tomusin.voyager.core.hub.SceneSession;
 
 
 /**
@@ -85,17 +85,15 @@ class GltfExporterNormalsTest {
     }
 
     private static List<float[]> exportAndReadNormals(GltfExporter.NormalMode mode) throws Exception {
-        JtReader reader = new JtReader();
-        reader.startReading(FIXTURE);
-        List<TreeNode> roots = reader.getRootNodes();
-        assumeTrue(!roots.isEmpty(), "CoffeeMaker fixture produced no scene graph");
-
-        Path out = Files.createTempFile("voyager-normals-", ".gltf");
-        try {
-            GltfExporter.export(roots, out, "finest", mode);
-            return readNormals(Files.readString(out));
-        } finally {
-            Files.deleteIfExists(out);
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            assumeTrue(!snapshot.roots().isEmpty(), "CoffeeMaker fixture produced no scene graph");
+            Path out = Files.createTempFile("voyager-normals-", ".gltf");
+            try {
+                GltfExporter.export(SceneSession.of(snapshot), out, "finest", mode);
+                return readNormals(Files.readString(out));
+            } finally {
+                Files.deleteIfExists(out);
+            }
         }
     }
 

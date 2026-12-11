@@ -1,33 +1,53 @@
 package io.github.tomusin.voyager.viewer;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 
-import io.github.tomusin.voyager.core.model.TreeNode;
+import io.github.tomusin.voyager.core.hub.SceneSession;
+import io.github.tomusin.voyager.core.hub.SceneSession.SceneNode;
+import io.github.tomusin.voyager.core.geometry.MeshView;
 
-/** Retained render hierarchy built from parsed JT scene graph roots. */
+/**
+ * The viewer's scene: a projection of a {@link SceneSession} plus the state the viewer owns.
+ *
+ * <p>The hub supplies structure, visibility and geometry. This class mirrors the hub's node tree so
+ * the scene-graph window and the camera have something stable to hold on to, and it keeps each
+ * node's tessellation next to the node that owns it, so the draw list never has to search for a
+ * mesh.</p>
+ */
 public final class RenderScene {
+    private final List<SceneSession> sessions;
     private final List<RenderSceneNode> roots;
     private RenderSceneNode selectedNode;
 
-    private RenderScene(List<RenderSceneNode> roots) {
+    private RenderScene(List<SceneSession> sessions, List<RenderSceneNode> roots) {
+        this.sessions = List.copyOf(sessions);
         this.roots = List.copyOf(roots);
     }
 
-    public static RenderScene fromRoots(List<TreeNode> sourceRoots) {
-        Objects.requireNonNull(sourceRoots, "sourceRoots");
-        Set<Integer> visitedObjectIds = new HashSet<>();
+    public static RenderScene fromSession(SceneSession source) {
+        return fromSessions(List.of(source));
+    }
+
+    /**
+     * Projects several sessions into one forest, which is how the CLI renders more than one file:
+     * each file keeps its own tree, and the viewer draws them side by side.
+     */
+    public static RenderScene fromSessions(List<SceneSession> sources) {
+        Objects.requireNonNull(sources, "sources");
         List<RenderSceneNode> sceneRoots = new ArrayList<>();
-        for (TreeNode sourceRoot : sourceRoots) {
-            RenderSceneNode root = buildNode(sourceRoot, visitedObjectIds);
-            if (root != null) {
-                sceneRoots.add(root);
+        for (SceneSession source : sources) {
+            for (SceneNode sourceRoot : source.roots()) {
+                sceneRoots.add(buildNode(sourceRoot));
             }
         }
-        return new RenderScene(sceneRoots);
+        return new RenderScene(sources, sceneRoots);
+    }
+
+    /** The sessions this scene was projected from, in the order their trees appear in {@link #roots()}. */
+    public List<SceneSession> sessions() {
+        return sessions;
     }
 
     public List<RenderSceneNode> roots() {
@@ -73,60 +93,60 @@ public final class RenderScene {
         }
     }
 
+    /** Nodes to draw this frame, in tree order; a hidden node prunes its whole subtree. */
     public List<RenderSceneNode> visibleGeometryNodes() {
         List<RenderSceneNode> geometryNodes = new ArrayList<>();
         for (RenderSceneNode root : roots) {
-            collectVisibleGeometry(root, true, geometryNodes);
+            collectVisibleGeometry(root, geometryNodes);
         }
         return geometryNodes;
     }
 
-    private static RenderSceneNode buildNode(TreeNode sourceNode, Set<Integer> visitedObjectIds) {
-        if (sourceNode == null || !visitedObjectIds.add(sourceNode.objectID)) {
-            return null;
-        }
+    private static RenderSceneNode buildNode(SceneNode sourceNode) {
         RenderSceneNode renderNode = new RenderSceneNode(sourceNode, decodeMesh(sourceNode));
-        for (TreeNode sourceChild : sourceNode.children) {
-            RenderSceneNode renderChild = buildNode(sourceChild, visitedObjectIds);
-            if (renderChild != null) {
-                renderNode.addChild(renderChild);
-            }
+        for (SceneNode sourceChild : sourceNode.children()) {
+            renderNode.addChild(buildNode(sourceChild));
         }
         return renderNode;
     }
 
-    private static RenderMesh decodeMesh(TreeNode sourceNode) {
+    /**
+     * Copies one hub {@link MeshView} into the interleaved layout the driver wants, rejecting a
+     * mesh whose stored positions or indices are unusable rather than drawing garbage.
+     */
+    private static RenderMesh decodeMesh(SceneNode sourceNode) {
         if (!sourceNode.hasGeometry()) {
             return null;
         }
+        MeshView mesh = sourceNode.mesh();
+        if (mesh == null || !mesh.hasPositions()) {
+            return null;
+        }
+        int vertexCount = mesh.vertexCount();
+        int indexCount = mesh.triangleCount();
+        if (vertexCount == 0 || indexCount == 0 || indexCount % 3 != 0) {
+            return null;
+        }
         try {
-            float[][] coordinates = sourceNode.getVertexCoordinates();
-            int[] triangleIndices = sourceNode.getTriangleIndices();
-            if (coordinates == null || coordinates.length < 3 || coordinates[0] == null
-                    || coordinates[1] == null || coordinates[2] == null || triangleIndices == null
-                    || triangleIndices.length == 0 || triangleIndices.length % 3 != 0) {
-                return null;
-            }
-            int vertexCount = coordinates[0].length;
-            if (coordinates[1].length != vertexCount || coordinates[2].length != vertexCount || vertexCount == 0) {
-                return null;
-            }
             float[] positions = new float[vertexCount * 3];
-            for (int index = 0; index < vertexCount; index++) {
-                float x = coordinates[0][index];
-                float y = coordinates[1][index];
-                float z = coordinates[2][index];
+            for (int vertex = 0; vertex < vertexCount; vertex++) {
+                float x = mesh.x(vertex);
+                float y = mesh.y(vertex);
+                float z = mesh.z(vertex);
                 if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) {
                     return null;
                 }
-                positions[index * 3] = x;
-                positions[index * 3 + 1] = y;
-                positions[index * 3 + 2] = z;
+                positions[vertex * 3] = x;
+                positions[vertex * 3 + 1] = y;
+                positions[vertex * 3 + 2] = z;
             }
-            for (int triangleIndex : triangleIndices) {
-                if (triangleIndex < 0 || triangleIndex >= vertexCount) {
+            int[] triangleIndices = new int[indexCount];
+            for (int index = 0; index < indexCount; index++) {
+                int vertexIndex = mesh.triangle(index);
+                if (vertexIndex < 0 || vertexIndex >= vertexCount) {
                     return null;
                 }
+                triangleIndices[index] = vertexIndex;
             }
             return new RenderMesh(positions, triangleIndices);
         } catch (RuntimeException exception) {
@@ -134,17 +154,15 @@ public final class RenderScene {
         }
     }
 
-    private static void collectVisibleGeometry(RenderSceneNode node, boolean ancestorsVisible,
-            List<RenderSceneNode> geometryNodes) {
-        boolean effectivelyVisible = ancestorsVisible && node.visible();
-        if (!effectivelyVisible) {
+    private static void collectVisibleGeometry(RenderSceneNode node, List<RenderSceneNode> out) {
+        if (!node.visible()) {
             return;
         }
         if (node.hasGeometry()) {
-            geometryNodes.add(node);
+            out.add(node);
         }
         for (RenderSceneNode child : node.children()) {
-            collectVisibleGeometry(child, true, geometryNodes);
+            collectVisibleGeometry(child, out);
         }
     }
 

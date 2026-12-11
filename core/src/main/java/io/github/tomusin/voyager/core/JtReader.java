@@ -18,7 +18,7 @@ import org.tinylog.Logger;
 
 import io.github.tomusin.voyager.core.codec.TriStripSetShapeLODElementRecord;
 import io.github.tomusin.voyager.datastructures.BufferDeserializable;
-import io.github.tomusin.voyager.core.model.TreeNode;
+import io.github.tomusin.voyager.segments.LsgNode;
 import io.github.tomusin.voyager.fileRecords.FileHeaderRecord;
 import io.github.tomusin.voyager.fileRecords.SegmentHeaderRecord;
 import io.github.tomusin.voyager.fileRecords.TOCRecord;
@@ -31,7 +31,7 @@ import io.github.tomusin.voyager.utils.Parallel;
 import io.github.tomusin.voyager.utils.ReadFromBufferUtils;
 
 /**
- * JT parse pipeline: reads segments into mutable records and a {@link TreeNode} graph.
+ * JT parse pipeline: reads segments into mutable records and a {@link LsgNode} graph.
  *
  * <p>{@link JtFile} is the entry point applications should use; it drives this parser and folds the
  * result into an immutable {@link JtSnapshot}. The segment-level accessors stay package-internal so
@@ -125,15 +125,15 @@ class JtReader {
 	 * Returns the root nodes of the scene graph tree with geometry linked.
 	 * Call after {@link #startReading(Path)}.
 	 */
-	public List<TreeNode> getRootNodes() {
+	public List<LsgNode> getRootNodes() {
 		return lsgSegment != null ? lsgSegment.getRootNodes() : List.of();
 	}
 
 	/**
-	 * Returns all tree nodes indexed by object ID.
+	 * Returns all scene-graph nodes indexed by object ID.
 	 */
-	public Map<Integer, TreeNode> getTreeNodeMap() {
-		return lsgSegment != null ? lsgSegment.getTreeNodeMap() : Map.of();
+	public Map<Integer, LsgNode> getNodeMap() {
+		return lsgSegment != null ? lsgSegment.getNodeMap() : Map.of();
 	}
 
 	/**
@@ -225,7 +225,7 @@ class JtReader {
 	private void linkGeometryToTree() {
 		if (lsgSegment == null || shapeLOD0Segments.isEmpty()) return;
 
-		Map<Integer, TreeNode> treeNodeMap = lsgSegment.getTreeNodeMap();
+		Map<Integer, LsgNode> nodeMap = lsgSegment.getNodeMap();
 
 		for (ShapeLOD0DataSegment shapeSeg : shapeLOD0Segments) {
 			String segmentGuid = shapeSeg.getSegmentHeaderRecord().guid();
@@ -234,7 +234,7 @@ class JtReader {
 				BufferDeserializable obj = entry.getValue();
 
 				if (obj instanceof TriStripSetShapeLODElementRecord lodElement) {
-					TreeNode lateLoadedNode = findLateLoadedShapeNode(treeNodeMap, segmentGuid);
+					LsgNode lateLoadedNode = findLateLoadedShapeNode(nodeMap, segmentGuid);
 					if (lateLoadedNode != null) {
 						lateLoadedNode.setLodGeometry(lodElement);
 						segmentToObjectId.put(segmentGuid, lateLoadedNode.objectID);
@@ -244,7 +244,7 @@ class JtReader {
 					}
 
 					// Check if this object ID is already a tree node (direct match)
-					TreeNode node = treeNodeMap.get(objectID);
+					LsgNode node = nodeMap.get(objectID);
 					if (node != null) {
 						node.setLodGeometry(lodElement);
 						segmentToObjectId.put(segmentGuid, node.objectID);
@@ -253,7 +253,7 @@ class JtReader {
 					}
 
 					// Otherwise, find tree nodes that reference this ID as a child
-					for (TreeNode treeNode : treeNodeMap.values()) {
+					for (LsgNode treeNode : nodeMap.values()) {
 						BufferDeserializable element = treeNode.getElement();
 						if (element == null) continue;
 
@@ -271,12 +271,12 @@ class JtReader {
 		}
 
 		// Log summary
-		long geometryCount = treeNodeMap.values().stream().filter(TreeNode::hasGeometry).count();
+		long geometryCount = nodeMap.values().stream().filter(node -> node.getLodGeometry() != null).count();
 		Logger.info("Linked {} geometry elements to tree nodes", geometryCount);
 	}
 
-	private TreeNode findLateLoadedShapeNode(Map<Integer, TreeNode> treeNodeMap, String segmentGuid) {
-		return treeNodeMap.values().stream()
+	private LsgNode findLateLoadedShapeNode(Map<Integer, LsgNode> nodeMap, String segmentGuid) {
+		return nodeMap.values().stream()
 				.filter(node -> "TRI_STRIP_SET_SHAPE_NODE_ELEMENT".equals(node.nodeType))
 				.filter(node -> node.lateLoadGuids.stream().anyMatch(segmentGuid::equalsIgnoreCase))
 				.findFirst()

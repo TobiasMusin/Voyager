@@ -1,7 +1,7 @@
 package io.github.tomusin.voyager.core;
 
 import io.github.tomusin.voyager.core.export.GltfExporter;
-import io.github.tomusin.voyager.core.model.TreeNode;
+import io.github.tomusin.voyager.core.hub.SceneSession;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -11,7 +11,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
-import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -105,17 +104,16 @@ public class GlbExportTest {
     }
 
     private byte[] export(GltfExporter.Format format) throws IOException {
-        JtReader reader = new JtReader();
-        reader.startReading(FIXTURE);
-        List<TreeNode> roots = reader.getRootNodes();
-        assumeTrue(!roots.isEmpty(), "fixture produced no scene graph");
-
-        Path out = Files.createTempFile("voyager-glb-", format.extension());
-        try {
-            GltfExporter.export(roots, out, "finest", GltfExporter.NormalMode.NORMALIZED, format);
-            return Files.readAllBytes(out);
-        } finally {
-            Files.deleteIfExists(out);
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            assumeTrue(!snapshot.roots().isEmpty(), "fixture produced no scene graph");
+            Path out = Files.createTempFile("voyager-glb-", format.extension());
+            try {
+                GltfExporter.export(SceneSession.of(snapshot), out, "finest",
+                        GltfExporter.NormalMode.NORMALIZED, format);
+                return Files.readAllBytes(out);
+            } finally {
+                Files.deleteIfExists(out);
+            }
         }
     }
 

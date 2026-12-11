@@ -272,7 +272,7 @@ final class JtWriterTest {
         JtReader reader = new JtReader();
         reader.startReading(written);
         assertNotNull(reader.getFileHeaderRecord());
-        assertFalse(reader.getTreeNodeMap().isEmpty(), "the written file lost its scene nodes");
+        assertFalse(reader.getNodeMap().isEmpty(), "the written file lost its scene nodes");
     }
 
     /** Writes {@code fixture} to a fresh scratch file and returns the target. */

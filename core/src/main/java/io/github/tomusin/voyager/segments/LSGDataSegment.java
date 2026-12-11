@@ -35,7 +35,6 @@ import io.github.tomusin.voyager.datastructures.ElementPropertyTableRecord;
 import io.github.tomusin.voyager.datastructures.LogicalElementHeaderRecord;
 import io.github.tomusin.voyager.core.model.NodeElementType;
 import io.github.tomusin.voyager.datastructures.PropertyTableRecord;
-import io.github.tomusin.voyager.core.model.TreeNode;
 import io.github.tomusin.voyager.fileRecords.SegmentHeaderRecord;
 import io.github.tomusin.voyager.utils.BitByteBuffer;
 import io.github.tomusin.voyager.utils.Parallel;
@@ -50,14 +49,14 @@ public class LSGDataSegment extends DataSegment{
 	ByteOrder fileByteOrder;
 
 	/** Root nodes of the scene graph (nodes that are not children of any other node) */
-	private final List<TreeNode> rootNodes = new ArrayList<>();
-	/** All tree nodes indexed by object ID */
-	private final Map<Integer, TreeNode> treeNodeMap = new ConcurrentHashMap<>();
+	private final List<LsgNode> rootNodes = new ArrayList<>();
+	/** All scene nodes indexed by object ID */
+	private final Map<Integer, LsgNode> nodeMap = new ConcurrentHashMap<>();
 	/** Shared decode pool for the per-element phases; null means "use the common pool". Never closed here. */
 	private final ForkJoinPool pool;
 
-	public List<TreeNode> getRootNodes() { return rootNodes; }
-	public Map<Integer, TreeNode> getTreeNodeMap() { return treeNodeMap; }
+	public List<LsgNode> getRootNodes() { return rootNodes; }
+	public Map<Integer, LsgNode> getNodeMap() { return nodeMap; }
 
 	public LSGDataSegment(SegmentHeaderRecord segmentHeaderRecord, MappedByteBuffer buffer, int segmentStartIndex, ByteOrder fileByteOrder, int majorVersion) {
 		this(segmentHeaderRecord, buffer, segmentStartIndex, fileByteOrder, majorVersion, null);
@@ -151,23 +150,23 @@ public class LSGDataSegment extends DataSegment{
 				Logger.info("Time until timeUntilElementMapIsBuilt: {}", (timeUntilElementMapIsBuilt - startTime)/ 1_000_000);
 				Logger.info("Time for timeUntilElementMapIsBuilt: {}", (timeUntilElementMapIsBuilt -timeUntillogicalElementHeaderRecordMapIsBuilt)/ 1_000_000);
 
-				// First, create TreeNode objects for each LogicalElement
+				// First, create a scene node for each logical element
 
-				createTreeNodeForEachLogicalElementParallel(logicalElementHeaderRecordMap, propertyTableRecord, treeNodeMap, elementMap, elementMap.size());
-				long createTreeNodeForEachLogicalElementParallel = System.nanoTime();
-				Logger.info("Time until createTreeNodeForEachLogicalElementParallel: {}", (createTreeNodeForEachLogicalElementParallel - startTime)/ 1_000_000);
-				Logger.info("Time for createTreeNodeForEachLogicalElementParallel: {}", (createTreeNodeForEachLogicalElementParallel -timeUntilElementMapIsBuilt)/ 1_000_000);
-				attachAttributesToTreeNodes(decompressedLSGSegmentBuffer, logicalElementHeaderRecordMap, treeNodeMap, elementMap);
-				long attachAttributesToTreeNodes = System.nanoTime();
-				Logger.info("Time until attachAttributesToTreeNodes: {}", (attachAttributesToTreeNodes - startTime)/ 1_000_000);
-				Logger.info("Time for attachAttributesToTreeNodes: {}", (attachAttributesToTreeNodes -timeUntilElementMapIsBuilt)/ 1_000_000);
-				connectTreeHierarchy(decompressedLSGSegmentBuffer, logicalElementHeaderRecordMap, treeNodeMap, childObjectIDs, elementMap);
-				long connectTreeHierarchy = System.nanoTime();
-				Logger.info("Time until connectTreeHierarchy: {}", (connectTreeHierarchy - startTime)/ 1_000_000);
-				Logger.info("Time for connectTreeHierarchy: {}", (connectTreeHierarchy -attachAttributesToTreeNodes)/ 1_000_000);
+				createNodeForEachLogicalElementParallel(logicalElementHeaderRecordMap, propertyTableRecord, nodeMap, elementMap, elementMap.size());
+				long nodesCreated = System.nanoTime();
+				Logger.info("Time until createNodeForEachLogicalElementParallel: {}", (nodesCreated - startTime)/ 1_000_000);
+				Logger.info("Time for createNodeForEachLogicalElementParallel: {}", (nodesCreated -timeUntilElementMapIsBuilt)/ 1_000_000);
+				attachAttributesToNodes(decompressedLSGSegmentBuffer, logicalElementHeaderRecordMap, nodeMap, elementMap);
+				long attributesAttached = System.nanoTime();
+				Logger.info("Time until attachAttributesToNodes: {}", (attributesAttached - startTime)/ 1_000_000);
+				Logger.info("Time for attachAttributesToNodes: {}", (attributesAttached -timeUntilElementMapIsBuilt)/ 1_000_000);
+				connectNodeHierarchy(logicalElementHeaderRecordMap, nodeMap, childObjectIDs, elementMap);
+				long hierarchyConnected = System.nanoTime();
+				Logger.info("Time until connectNodeHierarchy: {}", (hierarchyConnected - startTime)/ 1_000_000);
+				Logger.info("Time for connectNodeHierarchy: {}", (hierarchyConnected -attributesAttached)/ 1_000_000);
 				
 				// Collect root nodes (nodes that are not children of any other node)
-				for (TreeNode node : treeNodeMap.values()) {
+				for (LsgNode node : nodeMap.values()) {
 				    if (!childObjectIDs.contains(node.objectID)) {
 				        rootNodes.add(node);
 				        printTree(node, "");
@@ -180,9 +179,9 @@ public class LSGDataSegment extends DataSegment{
 		}
 	}
 	
-	private void attachAttributesToTreeNodes(BitByteBuffer decompressedLSGSegmentBuffer,
+	private void attachAttributesToNodes(BitByteBuffer decompressedLSGSegmentBuffer,
 			Map<Integer, LogicalElementHeaderRecord> logicalElementHeaderRecordMap,
-			Map<Integer, TreeNode> treeNodeMap, Map<LogicalElementHeaderRecord, BufferDeserializable> elementMap) {
+			Map<Integer, LsgNode> nodeMap, Map<LogicalElementHeaderRecord, BufferDeserializable> elementMap) {
 		for (LogicalElementHeaderRecord header : logicalElementHeaderRecordMap.values()) {
 
 		    BufferDeserializable obj = elementMap.get(header);
@@ -202,7 +201,7 @@ public class LSGDataSegment extends DataSegment{
 		            default -> EMPTY_INT_SET;
 		        };
 
-		        TreeNode parent = treeNodeMap.get(header.objectID());
+		        LsgNode parent = nodeMap.get(header.objectID());
 		        if (parent == null) continue;
 
 		        for (Integer attrID : attributeObjectIDs) {
@@ -238,8 +237,8 @@ public class LSGDataSegment extends DataSegment{
 		}
 	}
 	
-	private void connectTreeHierarchy(BitByteBuffer decompressedLSGSegmentBuffer,
-			Map<Integer, LogicalElementHeaderRecord> logicalElementHeaderRecordMap, Map<Integer, TreeNode> treeNodeMap,
+	private void connectNodeHierarchy(
+			Map<Integer, LogicalElementHeaderRecord> logicalElementHeaderRecordMap, Map<Integer, LsgNode> nodeMap,
 			Set<Integer> childObjectIDs, Map<LogicalElementHeaderRecord, BufferDeserializable> elementMap) {
 		for (LogicalElementHeaderRecord header : logicalElementHeaderRecordMap.values()) {
 		    BufferDeserializable obj = elementMap.get(header);
@@ -257,11 +256,11 @@ public class LSGDataSegment extends DataSegment{
 		        default -> Set.of();
 		    };
 
-		    TreeNode parent = treeNodeMap.get(header.objectID());
+		    LsgNode parent = nodeMap.get(header.objectID());
 		    if (parent == null) continue;
 
 		    for (Integer childID : children) {
-		        TreeNode child = treeNodeMap.get(childID);
+		        LsgNode child = nodeMap.get(childID);
 		        if (child != null) {
 		            parent.addChild(child);
 		            childObjectIDs.add(childID);
@@ -270,25 +269,25 @@ public class LSGDataSegment extends DataSegment{
 		}
 	}
 	
-	private void createTreeNodeForEachLogicalElementParallel(Map<Integer, LogicalElementHeaderRecord> logicalElementHeaderRecordMap, PropertyTableRecord propertyTableRecord, Map<Integer, TreeNode> treeNodeMap, Map<LogicalElementHeaderRecord, BufferDeserializable> elementMap, int logicalElementCount) {
+	private void createNodeForEachLogicalElementParallel(Map<Integer, LogicalElementHeaderRecord> logicalElementHeaderRecordMap, PropertyTableRecord propertyTableRecord, Map<Integer, LsgNode> nodeMap, Map<LogicalElementHeaderRecord, BufferDeserializable> elementMap, int logicalElementCount) {
 		List<Map.Entry<LogicalElementHeaderRecord, BufferDeserializable>> elements = new ArrayList<>(elementMap.entrySet());
 		Parallel.forEach(pool, logicalElementCount, i -> {
 		    Map.Entry<LogicalElementHeaderRecord, BufferDeserializable> entry = elements.get(i);
 		    LogicalElementHeaderRecord header = entry.getKey();
 		    BufferDeserializable obj = entry.getValue();
-		    TreeNode node;
+		    LsgNode node;
 
 		    String nodeType = NodeElementType.fromGuid(header.objectTypeID())
 		            .map(NodeElementType::toString)
 		            .orElse("Unknown");
 
 		    switch (obj) {
-		        case StringPropertyAtomElementRecord stringPropertyRecord -> node = new TreeNode(header.objectID(), nodeType, stringPropertyRecord.mbString());
-		        case LateLoadedPropertyAtomElementRecord lateLoadedPropertyRecord -> node = new TreeNode(header.objectID(), nodeType, String.valueOf(lateLoadedPropertyRecord.GUID()));
+		        case StringPropertyAtomElementRecord stringPropertyRecord -> node = new LsgNode(header.objectID(), nodeType, stringPropertyRecord.mbString());
+		        case LateLoadedPropertyAtomElementRecord lateLoadedPropertyRecord -> node = new LsgNode(header.objectID(), nodeType, String.valueOf(lateLoadedPropertyRecord.GUID()));
 		        default -> {
 		            ElementPropertyTableRecord propertyRecord =
 		                propertyTableRecord.elementPropertyTableRecordMap().get(header.objectID());
-		            node = new TreeNode(header.objectID(), nodeType);
+		            node = new LsgNode(header.objectID(), nodeType);
 		            if (propertyRecord != null) {
 		                for (Map.Entry<Integer, Integer> attributeEntry : propertyRecord.elementPropertiesMap().entrySet()) {
 		                    int keyID = attributeEntry.getKey();
@@ -317,7 +316,7 @@ public class LSGDataSegment extends DataSegment{
 		        node.setInstanceTarget(instance.childNodeObjectID());
 		    }
 		    node.setNodeFlags(nodeFlagsOf(obj));
-		    treeNodeMap.put(header.objectID(), node);
+		    nodeMap.put(header.objectID(), node);
 		});
 	}
 
@@ -341,7 +340,7 @@ public class LSGDataSegment extends DataSegment{
 		return base == null ? 0L : base.nodeFlags();
 	}
 	
-	private void printTree(TreeNode node, String indent) {
+	private void printTree(LsgNode node, String indent) {
 		if (node.nodeType.endsWith("ATOM_ELEMENT") || node.nodeType.equals("MATERIAL_ATTRIBUTE_ELEMENT")) {
 			return;
 		}
@@ -354,7 +353,7 @@ public class LSGDataSegment extends DataSegment{
 	        }
 	    }
 
-	    for (TreeNode child : node.children) {
+	    for (LsgNode child : node.children) {
 	        printTree(child, indent + "  ");
 	    }
 	}

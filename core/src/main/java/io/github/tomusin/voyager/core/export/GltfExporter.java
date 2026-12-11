@@ -20,10 +20,9 @@ import io.github.tomusin.voyager.core.LodSelector;
 import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.geometry.MeshView;
 import io.github.tomusin.voyager.core.hub.SceneSession;
-import io.github.tomusin.voyager.core.model.TreeNode;
 
 /**
- * Exports JT geometry tree nodes to a glTF 2.0 file using DSL-JSON.
+ * Exports the geometry of a {@link SceneSession} to a glTF 2.0 file using DSL-JSON.
  * Two containers are available: {@link Format#GLB} (the default) writes the binary
  * glTF container, streaming the vertex data straight into the file as a BIN chunk;
  * {@link Format#GLTF} writes the JSON container with the vertex data base64-embedded
@@ -119,62 +118,11 @@ public class GltfExporter {
     }
 
     /**
-     * Export all nodes with geometry from the given root nodes to a .gltf file,
-     * keeping only the finest non-empty tier of each range LOD (the default,
-     * matching what a viewer shows and FerroJT's as-shown export), with normals
-     * rescaled to unit length.
-     */
-    public static void export(List<TreeNode> rootNodes, Path outputPath) throws IOException {
-        export(rootNodes, outputPath, "finest");
-    }
-
-    /**
-     * Export with unit-length normals (the default).
-     *
-     * @see #export(List, Path, String, NormalMode)
-     */
-    public static void export(List<TreeNode> rootNodes, Path outputPath, String lod) throws IOException {
-        export(rootNodes, outputPath, lod, NormalMode.NORMALIZED);
-    }
-
-    /**
-     * Export nodes with geometry from the given root nodes to a glTF file.
-     * The container is chosen from the output file's extension: {@code .glb} writes
-     * the binary container, {@code .gltf} writes the JSON container with base64 data,
-     * anything else writes GLB.
-     *
-     * @param lod level-of-detail selection: {@code "finest"} (default) keeps only
-     *            the finest non-empty tier of each range LOD; {@code "all"} keeps
-     *            every tier; a comma-separated list of levels (e.g. {@code "0,1"})
-     *            keeps those tiers. Mirrors FerroJT's {@code to_model} (finest) vs
-     *            {@code to_model_with_all_lods} (all).
-     * @param normals how to treat the magnitude of authored vertex normals; see
-     *                {@link NormalMode}.
-     */
-    public static void export(List<TreeNode> rootNodes, Path outputPath, String lod, NormalMode normals) throws IOException {
-        Format format = Format.fromPath(outputPath);
-        export(rootNodes, outputPath, lod, normals, format != null ? format : Format.GLB);
-    }
-
-    /**
-     * Export nodes with geometry from the given root nodes, writing the container
-     * named by {@code format} regardless of the output file's extension.
-     */
-    public static void export(List<TreeNode> rootNodes, Path outputPath, String lod, NormalMode normals, Format format) throws IOException {
-        List<GeoNode> roots = new ArrayList<>(rootNodes.size());
-        for (TreeNode root : rootNodes) {
-            Matrix4x4f transform = root.getLocalTransform();
-            roots.add(new TreeNodeGeo(root, transform != null ? transform : Matrix4x4f.IDENTITY));
-        }
-        exportNodes(roots, outputPath, lod, normals, format);
-    }
-
-    /**
      * Export what a {@link SceneSession} currently shows. This is the hub path: it walks the session
      * instead of the file, so nodes the user hid (and everything under them) are left out, and a
      * session with no edits exports exactly what the file describes.
      *
-     * @see #export(List, Path, String, NormalMode)
+     * @see #export(SceneSession, Path, String, NormalMode)
      */
     public static void export(SceneSession session, Path outputPath) throws IOException {
         export(session, outputPath, "finest");
@@ -274,9 +222,9 @@ public class GltfExporter {
 
     /**
      * The exporter's view of one scene-graph node, which is also the view
-     * {@link LodSelector} walks. Both entry points hand the walk this: {@link TreeNodeGeo} for the
-     * legacy tree and {@link SessionGeo} for a {@link SceneSession}, which is where a user's edits
-     * (and the file's own ignore flag) decide what is in the model at all.
+     * {@link LodSelector} walks. {@link SessionGeo} is the only implementation: the exporter walks a
+     * {@link SceneSession}, where the file's own ignore flag and any edits made through the session
+     * decide what is in the model at all.
      */
     private interface GeoNode extends LodSelector.LodNode<GeoNode> {
         int objectID();
@@ -296,17 +244,6 @@ public class GltfExporter {
 
         /** Identity token for this node, used to key the empty-scene graph. */
         Object key();
-    }
-
-    /** {@code parent} applied to {@code child}, treating null as "no transform". */
-    private static Matrix4x4f composed(Matrix4x4f parent, Matrix4x4f child) {
-        if (parent == null || parent.isIdentity()) {
-            return child == null ? Matrix4x4f.IDENTITY : child;
-        }
-        if (child == null || child.isIdentity()) {
-            return parent;
-        }
-        return parent.multiply(child);
     }
 
     /** A node transform split the way glTF stores it. */
@@ -414,70 +351,6 @@ public class GltfExporter {
         if (s[0] != 1.0f || s[1] != 1.0f || s[2] != 1.0f) {
             writeKey(w, "scale", true);
             writeFloatArray(w, s);
-        }
-    }
-
-    /** A node of the legacy {@link TreeNode} tree. */
-    private static final class TreeNodeGeo implements GeoNode {
-        private final TreeNode node;
-        private final Matrix4x4f worldTransform;
-
-        TreeNodeGeo(TreeNode node, Matrix4x4f worldTransform) {
-            this.node = node;
-            this.worldTransform = worldTransform;
-        }
-
-        @Override
-        public int objectID() {
-            return node.objectID;
-        }
-
-        @Override
-        public String name() {
-            return node.nodeName;
-        }
-
-        @Override
-        public String nodeType() {
-            return node.nodeType;
-        }
-
-        @Override
-        public List<GeoNode> children() {
-            List<? extends TreeNode> children = node.children;
-            List<GeoNode> wrapped = new ArrayList<>(children.size());
-            for (TreeNode child : children) {
-                Matrix4x4f local = child.getLocalTransform();
-                wrapped.add(new TreeNodeGeo(child, composed(worldTransform, local)));
-            }
-            return wrapped;
-        }
-
-        @Override
-        public boolean hasGeometry() {
-            return node.hasGeometry();
-        }
-
-        @Override
-        public MeshView mesh() {
-            return node.mesh();
-        }
-
-        @Override
-        public boolean visible() {
-            // The legacy tree carries no visibility of its own; the snapshot's ignore flag
-            // reaches the exporter through the session path instead.
-            return true;
-        }
-
-        @Override
-        public Matrix4x4f worldTransform() {
-            return worldTransform;
-        }
-
-        @Override
-        public Object key() {
-            return node;
         }
     }
 

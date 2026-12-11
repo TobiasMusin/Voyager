@@ -20,6 +20,8 @@ import javax.swing.ToolTipManager;
 import javax.swing.tree.DefaultMutableTreeNode;
 import javax.swing.tree.DefaultTreeCellRenderer;
 
+import io.github.tomusin.voyager.core.Attributes;
+
 /** Swing control surface for inspecting and controlling the retained render scene. */
 final class SceneGraphWindow {
     private volatile JFrame frame;
@@ -122,12 +124,13 @@ final class SceneGraphWindow {
         StringBuilder tooltip = new StringBuilder("<html><b>")
                 .append(escapeHtml(node.label()))
                 .append("</b><br>ID: ").append(node.objectId())
-                .append("<br>Type: ").append(escapeHtml(node.sourceNode().nodeType))
+                .append("<br>Type: ").append(escapeHtml(node.nodeType()))
                 .append("<br>Geometry: ").append(node.hasGeometry() ? "yes" : "no")
                 .append("<br>Visible: ").append(node.visible() ? "yes" : "no");
-        if (!node.sourceNode().attributes.isEmpty()) {
+        Attributes attributes = node.sourceNode().attributes();
+        if (!attributes.isEmpty()) {
             tooltip.append("<br><br><b>Attributes</b>");
-            for (Map.Entry<String, String> attribute : node.sourceNode().attributes.entrySet()) {
+            for (Map.Entry<String, String> attribute : attributes.asMap().entrySet()) {
                 tooltip.append("<br>").append(escapeHtml(attribute.getKey())).append(": ")
                         .append(escapeHtml(attribute.getValue()));
             }

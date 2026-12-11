@@ -19,8 +19,8 @@ class ShapeLODLinkingTest {
         JtReader reader = new JtReader();
         reader.startReading(Path.of("src", "main", "resources", "example_block_jt10.3.jt").toAbsolutePath());
 
-        assertNotNull(reader.getTreeNodeMap().get(8).getLodGeometry());
-        assertFalse(reader.getTreeNodeMap().get(0).hasGeometry());
+        assertNotNull(reader.getNodeMap().get(8).getLodGeometry());
+        assertFalse(reader.getNodeMap().get(0).hasGeometry());
     }
 
     /**

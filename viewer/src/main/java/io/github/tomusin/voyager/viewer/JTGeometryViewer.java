@@ -1,5 +1,7 @@
 package io.github.tomusin.voyager.viewer;
 
+import io.github.tomusin.voyager.core.hub.SceneSession;
+
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import org.lwjgl.glfw.*;
@@ -7,7 +9,6 @@ import org.lwjgl.opengl.*;
 import org.lwjgl.system.MemoryStack;
 
 import java.nio.FloatBuffer;
-import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -111,65 +112,9 @@ public class JTGeometryViewer {
         new JTGeometryViewer().launchWithCoords(coords);
     }
 
-    /**
-     * Launch the viewer with all geometry from the given tree nodes.
-    * Merges all vertex arrays into one indexed triangle mesh.
-     */
-    public static void showAll(java.util.List<io.github.tomusin.voyager.core.model.TreeNode> geometryNodes) {
-        if (geometryNodes.isEmpty()) {
-            System.out.println("No geometry nodes to render.");
-            return;
-        }
-
-        List<float[][]> allCoords = new ArrayList<>();
-        List<int[]> allIndices = new ArrayList<>();
-        int totalVertices = 0;
-        for (var node : geometryNodes) {
-            float[][] coords = node.getVertexCoordinates();
-            if (coords != null && coords.length >= 3 && coords[0].length > 0) {
-                try {
-                    int[] indices = node.getTriangleIndices();
-                    if (indices == null || indices.length == 0 || indices.length % 3 != 0) continue;
-                    allCoords.add(coords);
-                    allIndices.add(indices);
-                    totalVertices += coords[0].length;
-                } catch (IllegalArgumentException exception) {
-                    System.err.printf("Skipping geometry node %d: %s%n", node.objectID, exception.getMessage());
-                }
-            }
-        }
-
-        if (allCoords.isEmpty()) {
-            System.out.println("No decodable triangle geometry found to render.");
-            return;
-        }
-
-        // Merge into one coordinate buffer and adjust every node-local index.
-        float[][] merged = new float[3][totalVertices];
-        List<Integer> mergedIndices = new ArrayList<>();
-        int offset = 0;
-        for (int nodeIndex = 0; nodeIndex < allCoords.size(); nodeIndex++) {
-            float[][] coords = allCoords.get(nodeIndex);
-            int n = coords[0].length;
-            System.arraycopy(coords[0], 0, merged[0], offset, n);
-            System.arraycopy(coords[1], 0, merged[1], offset, n);
-            System.arraycopy(coords[2], 0, merged[2], offset, n);
-            int[] indices = allIndices.get(nodeIndex);
-            if (indices != null) {
-                for (int index : indices) mergedIndices.add(offset + index);
-            }
-            offset += n;
-        }
-
-        int[] triangles = mergedIndices.stream().mapToInt(Integer::intValue).toArray();
-        System.out.printf("Rendering %d geometry nodes, %d total vertices, %d triangles%n",
-                allCoords.size(), totalVertices, triangles.length / 3);
-        new JTGeometryViewer().launchWithCoords(merged, triangles);
-    }
-
-    /** Launch the viewer with the parsed JT scene hierarchy retained for rendering. */
-    public static void showScene(List<io.github.tomusin.voyager.core.model.TreeNode> roots) {
-        new JTGeometryViewer().launchWithScene(roots);
+    /** Launch the viewer with the scene hierarchy of every session retained for rendering. */
+    public static void showScene(List<SceneSession> sessions) {
+        new JTGeometryViewer().launchWithScene(sessions);
     }
 
     // ───────── public API ─────────
@@ -191,8 +136,8 @@ public class JTGeometryViewer {
         cleanup();
     }
 
-    private void launchWithScene(List<io.github.tomusin.voyager.core.model.TreeNode> roots) {
-        renderScene = RenderScene.fromRoots(roots);
+    private void launchWithScene(List<SceneSession> sessions) {
+        renderScene = RenderScene.fromSessions(sessions);
         if (renderScene.visibleGeometryNodes().isEmpty()) {
             System.out.println("No decodable triangle geometry found to render.");
             return;

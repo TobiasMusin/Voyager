@@ -14,7 +14,7 @@ import io.github.tomusin.voyager.core.codec.TriStripSetShapeLODElementRecord;
 import io.github.tomusin.voyager.core.geometry.GeometryRef;
 import io.github.tomusin.voyager.datastructures.BufferDeserializable;
 import io.github.tomusin.voyager.core.model.NodeElementType;
-import io.github.tomusin.voyager.core.model.TreeNode;
+import io.github.tomusin.voyager.segments.LsgNode;
 import io.github.tomusin.voyager.fileRecords.SegmentHeaderRecord;
 import io.github.tomusin.voyager.fileRecords.TOCRecord;
 import io.github.tomusin.voyager.metaDataElements.PropertyProxyMetaDataElementRecord;
@@ -105,8 +105,8 @@ public final class JtFile {
      */
     static JtSnapshot toSnapshot(JtReader reader, Path path, JtReadOptions options) {
         List<Diagnostic> diagnostics = new ArrayList<>();
-        Map<Integer, TreeNode> treeNodeMap = reader.getTreeNodeMap();
-        if (treeNodeMap.isEmpty()) {
+        Map<Integer, LsgNode> nodeMap = reader.getNodeMap();
+        if (nodeMap.isEmpty()) {
             diagnostics.add(Diagnostic.warning("no-scene-graph",
                     "No logical scene graph nodes were parsed"));
         }
@@ -133,8 +133,8 @@ public final class JtFile {
 
         // Pass 1: reserve a dense id for every node. Iterating the map's values in a fixed order
         // keeps ids stable for a given file, which is what makes a recorded golden run comparable.
-        List<TreeNode> ordered = new ArrayList<>(treeNodeMap.size());
-        for (TreeNode node : treeNodeMap.values()) {
+        List<LsgNode> ordered = new ArrayList<>(nodeMap.size());
+        for (LsgNode node : nodeMap.values()) {
             if (node != null) {
                 ordered.add(node);
             }
@@ -148,13 +148,13 @@ public final class JtFile {
         DecodedGeometry[] decoded = new DecodedGeometry[ordered.size()];
         if (options.decodeGeometry()) {
             Parallel.forEach(options.pool(), options.parallelism(), ordered.size(), row -> {
-                TreeNode node = ordered.get(row);
+                LsgNode node = ordered.get(row);
                 TriStripSetShapeLODElementRecord lod = node.getLodGeometry();
                 if (lod == null) {
                     return;
                 }
-                // Reuse the node's own handle so the legacy accessors and the snapshot share one
-                // decode and one arena, instead of decoding the same segment twice.
+                // Reuse the node's own handle so the parse pass and the snapshot share one decode
+                // and one arena, instead of decoding the same segment twice.
                 String segmentGuid = guidByObjectId.get(node.objectID);
                 GeometryRef candidate = node.geometry(lod, builder.arena, segmentGuid,
                         segmentGuid == null ? GeometryRef.TIER_NONE
@@ -166,7 +166,7 @@ public final class JtFile {
         // Pass 1b: reserve a dense id for every node. Iterating in a fixed order keeps ids stable
         // for a given file, which is what makes a recorded golden run comparable.
         for (int row = 0; row < ordered.size(); row++) {
-            TreeNode node = ordered.get(row);
+            LsgNode node = ordered.get(row);
             DecodedGeometry geometry = decoded[row];
             GeometryRef ref = geometry == null || geometry.rejection() != null ? null : geometry.ref();
             int index = builder.addNode(node.objectID,
@@ -175,8 +175,7 @@ public final class JtFile {
                     node.nodeType,
                     typeGuid(node.nodeType),
                     Attributes.of(node.attributes),
-                    ref,
-                    node);
+                    ref);
             builder.setBounds(index, NodeElementBounds.of(node.getElement()));
             builder.setTransform(index, node.getLocalTransform());
             builder.setInstanceTarget(index, node.getInstanceTarget());
@@ -194,14 +193,14 @@ public final class JtFile {
 
         // Pass 2: declare the hierarchy. Children are the ones the LSG parser attached, in the
         // order it attached them; the builder resolves them to ids and drops repeats.
-        for (TreeNode node : ordered) {
+        for (LsgNode node : ordered) {
             int index = builder.indexOf(node.objectID);
             if (node.children.isEmpty()) {
                 continue;
             }
             int[] childIds = new int[node.children.size()];
             int written = 0;
-            for (TreeNode child : node.children) {
+            for (LsgNode child : node.children) {
                 if (child != null) {
                     childIds[written++] = child.objectID;
                 }
@@ -211,7 +210,7 @@ public final class JtFile {
 
         int[] rootIds = new int[reader.getRootNodes().size()];
         int rootCount = 0;
-        for (TreeNode root : reader.getRootNodes()) {
+        for (LsgNode root : reader.getRootNodes()) {
             if (root != null) {
                 rootIds[rootCount++] = root.objectID;
             }
@@ -270,7 +269,7 @@ public final class JtFile {
         }
 
         Map<NodeId, List<MetadataStore.Property>> byNode = new HashMap<>();
-        for (TreeNode node : reader.getTreeNodeMap().values()) {
+        for (LsgNode node : reader.getNodeMap().values()) {
             if (node == null) {
                 continue;
             }
@@ -320,7 +319,7 @@ public final class JtFile {
         }
 
         Map<NodeId, List<SegmentInfo>> byNode = new HashMap<>();
-        for (TreeNode node : reader.getTreeNodeMap().values()) {
+        for (LsgNode node : reader.getNodeMap().values()) {
             if (node == null) {
                 continue;
             }

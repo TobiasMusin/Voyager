@@ -9,7 +9,6 @@ import java.util.Map;
 
 import io.github.tomusin.voyager.core.codec.BaseNodeDataRecord;
 import io.github.tomusin.voyager.core.geometry.GeometryRef;
-import io.github.tomusin.voyager.core.model.TreeNode;
 import io.github.tomusin.voyager.fileRecords.FileHeaderRecord;
 
 /**
@@ -40,7 +39,6 @@ final class SnapshotBuilder {
     private String[] typeGuids = new String[64];
     private Attributes[] attributes = new Attributes[64];
     private GeometryRef[] geometryRefs = new GeometryRef[64];
-    private TreeNode[] legacyNodes = new TreeNode[64];
     /** Six floats per node: minX, minY, minZ, maxX, maxY, maxZ. Valid only where {@link #hasBounds}. */
     private float[] bounds = new float[64 * 6];
     private boolean[] hasBounds = new boolean[64];
@@ -94,7 +92,7 @@ final class SnapshotBuilder {
 
     /** Reserves the next {@link NodeId} for a node with the given JT object id. */
     int addNode(int objectId, NodeKind kind, String name, String nodeType, String typeGuid,
-                Attributes nodeAttributes, GeometryRef geometry, TreeNode legacyNode) {
+                Attributes nodeAttributes, GeometryRef geometry) {
         int index = size++;
         ensureCapacity(size);
         parents[index] = NO_PARENT;
@@ -107,7 +105,6 @@ final class SnapshotBuilder {
         typeGuids[index] = typeGuid;
         attributes[index] = nodeAttributes == null ? Attributes.EMPTY : nodeAttributes;
         geometryRefs[index] = geometry;
-        legacyNodes[index] = legacyNode;
         while (pendingChildIds.size() < size) {
             pendingChildIds.add(null);
         }
@@ -159,7 +156,7 @@ final class SnapshotBuilder {
 
     /**
      * Records the node flags the file stored for this node. Only the ignore flag is defined, so the
-     * word is reduced to it here; a writer that needs the raw word keeps it on the legacy node.
+     * word is reduced to it here.
      */
     void setNodeFlags(int index, long nodeFlags) {
         ignored[index] = BaseNodeDataRecord.isIgnored(nodeFlags);
@@ -260,7 +257,7 @@ final class SnapshotBuilder {
         return new JtSnapshot(path, fileHeader, options, this,
                 trim(parents), trim(firstChild), trim(childCount), trimmedSlots, trim(objectIdByIndex),
                 trim(kinds), trim(names), trim(nodeTypes), trim(typeGuids),
-                trim(attributes), trim(geometryRefs), trim(legacyNodes),
+                trim(attributes), trim(geometryRefs),
                 java.util.Arrays.copyOf(bounds, size * 6), java.util.Arrays.copyOf(hasBounds, size),
                 java.util.Arrays.copyOf(transforms, size * 16), java.util.Arrays.copyOf(hasTransform, size),
                 java.util.Arrays.copyOf(worldTransforms, size * 16),
@@ -432,7 +429,6 @@ final class SnapshotBuilder {
         typeGuids = java.util.Arrays.copyOf(typeGuids, next);
         attributes = java.util.Arrays.copyOf(attributes, next);
         geometryRefs = java.util.Arrays.copyOf(geometryRefs, next);
-        legacyNodes = java.util.Arrays.copyOf(legacyNodes, next);
         bounds = java.util.Arrays.copyOf(bounds, next * 6);
         hasBounds = java.util.Arrays.copyOf(hasBounds, next);
         transforms = java.util.Arrays.copyOf(transforms, next * 16);
@@ -482,10 +478,6 @@ final class SnapshotBuilder {
 
     GeometryRef[] geometryTable() {
         return geometryRefs;
-    }
-
-    TreeNode[] legacyTable() {
-        return legacyNodes;
     }
 
     float[] boundsTable() {

@@ -17,15 +17,15 @@ import org.junit.jupiter.api.Test;
 
 import io.github.tomusin.voyager.core.codec.BaseNodeDataRecord;
 import io.github.tomusin.voyager.core.geometry.MeshView;
-import io.github.tomusin.voyager.core.model.TreeNode;
 
+import io.github.tomusin.voyager.segments.LsgNode;
 import io.github.tomusin.voyager.segments.MetaDataSegment;
 import io.github.tomusin.voyager.segments.PmiDataSegment;
 
 /**
- * The snapshot must describe exactly the same file the reader has always described. Every
- * assertion here compares the new index-addressed form against the legacy {@link TreeNode} walk,
- * so the API layer cannot quietly change what a file means.
+ * The snapshot must describe exactly the same file the reader has always described. The assertions
+ * here compare the index-addressed tables against the parse state the reader produced, so the API
+ * layer cannot quietly change what a file means.
  */
 class JtSnapshotTest {
 
@@ -36,17 +36,17 @@ class JtSnapshotTest {
     void snapshotMatchesReader() throws Exception {
         JtReader reader = new JtReader();
         reader.startReading(EXAMPLE);
-        Map<Integer, TreeNode> legacy = reader.getTreeNodeMap();
+        Map<Integer, LsgNode> parsed = reader.getNodeMap();
 
         try (JtSnapshot snapshot = JtFile.open(EXAMPLE)) {
             assertFalse(snapshot.isClosed());
-            assertEquals(legacy.size(), snapshot.nodeCount(), "node count");
+            assertEquals(parsed.size(), snapshot.nodeCount(), "node count");
 
-            long legacyGeometry = legacy.values().stream().filter(TreeNode::hasGeometry).count();
-            assertEquals(legacyGeometry, snapshot.geometryCount(), "geometry count");
+            long parsedGeometry = parsed.values().stream().filter(LsgNode::hasGeometry).count();
+            assertEquals(parsedGeometry, snapshot.geometryCount(), "geometry count");
 
-            // Every legacy object ID is addressable and reports the same shape.
-            for (TreeNode node : legacy.values()) {
+            // Every object ID the parser saw is addressable and reports the same shape.
+            for (LsgNode node : parsed.values()) {
                 NodeHandle handle = snapshot.byObjectId(node.objectID);
                 assertNotNull(handle, "node " + node.objectID + " missing from snapshot");
                 assertEquals(node.objectID, handle.objectId());
@@ -67,11 +67,11 @@ class JtSnapshotTest {
                 assertNull(root.parent(), "root " + root.objectId() + " has a parent");
                 reachable += assertSubtree(snapshot, root, reachableIds);
             }
-            int legacyReachable = 0;
-            for (TreeNode root : reader.getRootNodes()) {
-                legacyReachable += countLegacy(root);
+            int parsedReachable = 0;
+            for (LsgNode root : reader.getRootNodes()) {
+                parsedReachable += countParsed(root);
             }
-            assertEquals(legacyReachable, reachable, "nodes reachable from the roots");
+            assertEquals(parsedReachable, reachable, "nodes reachable from the roots");
 
             // Segment table of contents is exposed verbatim.
             assertEquals(reader.getTOCRecords().size(), snapshot.segments().size());
@@ -91,10 +91,10 @@ class JtSnapshotTest {
         }
     }
 
-    private static int countLegacy(TreeNode node) {
+    private static int countParsed(LsgNode node) {
         int total = 1;
-        for (TreeNode child : node.children) {
-            total += countLegacy(child);
+        for (LsgNode child : node.children) {
+            total += countParsed(child);
         }
         return total;
     }
@@ -208,6 +208,8 @@ class JtSnapshotTest {
     @Test
     void transformsComposeDownTheTree() throws Exception {
         Path assembly = Path.of("src", "main", "resources", "9.5", "CoffeeMaker.jt").toAbsolutePath();
+        JtReader reader = new JtReader();
+        reader.startReading(assembly);
         try (JtSnapshot snapshot = JtFile.open(assembly)) {
             int local = 0;
             int instances = 0;
@@ -215,10 +217,11 @@ class JtSnapshotTest {
                 Matrix4x4f own = node.localTransform();
                 if (!own.isIdentity()) {
                     local++;
-                    // The legacy node the parser filled is the only other source of the number, so
-                    // the snapshot table cannot quietly reinterpret it.
-                    Matrix4x4f legacy = node.legacyNode().getLocalTransform();
-                    assertEquals(legacy, own, "local transform of " + node.objectId());
+                    // The parse state the reader produced is the only other source of the number,
+                    // so the snapshot table cannot quietly reinterpret it.
+                    LsgNode parsed = reader.getNodeMap().get(node.objectId());
+                    assertNotNull(parsed, "no parsed node for " + node.objectId());
+                    assertEquals(parsed.getLocalTransform(), own, "local transform of " + node.objectId());
                 }
 
                 Matrix4x4f world = node.worldTransform();
@@ -283,13 +286,13 @@ class JtSnapshotTest {
     void ignoreFlagHidesTheWholeSubtree() {
         SnapshotBuilder builder = new SnapshotBuilder();
         int root = builder.addNode(1, NodeKind.ASSEMBLY, "root", "GROUP_NODE_ELEMENT", "g1",
-                null, null, null);
+                null, null);
         int hidden = builder.addNode(2, NodeKind.PART, "hidden", "PART_NODE_ELEMENT", "g2",
-                null, null, null);
+                null, null);
         int buried = builder.addNode(3, NodeKind.SHAPE, "buried", "TRI_STRIP_SET_SHAPE_NODE_ELEMENT",
-                "g3", null, null, null);
+                "g3", null, null);
         int sibling = builder.addNode(4, NodeKind.PART, "sibling", "PART_NODE_ELEMENT", "g4",
-                null, null, null);
+                null, null);
         builder.setNodeFlags(hidden, BaseNodeDataRecord.IGNORE_FLAG);
         // linkChildren takes object IDs, not node indices.
         builder.linkChildren(root, new int[] {2, 4});
@@ -313,7 +316,7 @@ class JtSnapshotTest {
     void reservedNodeFlagBitsDoNotAffectVisibility() {
         SnapshotBuilder builder = new SnapshotBuilder();
         int root = builder.addNode(1, NodeKind.ASSEMBLY, "root", "GROUP_NODE_ELEMENT", "g1",
-                null, null, null);
+                null, null);
         builder.setNodeFlags(root, 0xFFFF_FFFFL & ~BaseNodeDataRecord.IGNORE_FLAG);
         builder.setRoots(new int[] {1});
 

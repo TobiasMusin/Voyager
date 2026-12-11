@@ -77,26 +77,6 @@ public final class GeometryCodec {
         return segment;
     }
 
-    /**
-     * Copies a planar off-heap block back into the {@code float[component][count]} shape the
-     * legacy {@code TreeNode} accessors return. An absent block yields an all-zero array rather
-     * than {@code null}, so callers only have to check the component count.
-     */
-    public static float[][] toPlanarArrays(MemorySegment segment, int componentCount, int count) {
-        float[][] out = new float[componentCount][count];
-        if (segment == null || segment == NULL || count <= 0) {
-            return out;
-        }
-        for (int component = 0; component < componentCount; component++) {
-            MemorySegment view = segment.asSlice((long) component * count * Float.BYTES,
-                    (long) count * Float.BYTES);
-            for (int i = 0; i < count; i++) {
-                out[component][i] = view.getAtIndex(JAVA_FLOAT, i);
-            }
-        }
-        return out;
-    }
-
     /** Reads one planar component value, or {@code 0.0f} when the stream is absent or short. */
     public static float component(MemorySegment segment, int vertexCount, int component, int index) {
         if (segment == null || segment == NULL || index < 0 || index >= vertexCount) {

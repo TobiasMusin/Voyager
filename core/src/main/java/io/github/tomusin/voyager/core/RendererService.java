@@ -2,7 +2,7 @@ package io.github.tomusin.voyager.core;
 
 import java.util.List;
 
-import io.github.tomusin.voyager.core.model.TreeNode;
+import io.github.tomusin.voyager.core.hub.SceneSession;
 
 /**
  * Optional rendering capability that a renderer module contributes at runtime.
@@ -14,6 +14,6 @@ import io.github.tomusin.voyager.core.model.TreeNode;
  */
 public interface RendererService {
 
-    /** Opens an interactive window showing the scene rooted at the given nodes. */
-    void showScene(List<TreeNode> roots);
+    /** Opens an interactive window showing the scenes of the given sessions. */
+    void showScene(List<SceneSession> sessions);
 }

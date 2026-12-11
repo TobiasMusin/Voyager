@@ -3,7 +3,7 @@ package io.github.tomusin.voyager.viewer;
 import java.util.List;
 
 import io.github.tomusin.voyager.core.RendererService;
-import io.github.tomusin.voyager.core.model.TreeNode;
+import io.github.tomusin.voyager.core.hub.SceneSession;
 
 /**
  * Service-provider implementation that contributes the interactive viewer to a build
@@ -16,7 +16,7 @@ public final class ViewerRendererService implements RendererService {
     }
 
     @Override
-    public void showScene(List<TreeNode> roots) {
-        JTGeometryViewer.showScene(roots);
+    public void showScene(List<SceneSession> sessions) {
+        JTGeometryViewer.showScene(sessions);
     }
 }

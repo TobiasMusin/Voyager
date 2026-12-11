@@ -4,29 +4,38 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
-import io.github.tomusin.voyager.core.model.TreeNode;
+import io.github.tomusin.voyager.core.hub.SceneSession.SceneNode;
 
-/** A viewer-owned node that retains source hierarchy and mutable render state. */
+/**
+ * A viewer-owned node: the hub's node, plus the render state the viewer decides at runtime.
+ *
+ * <p>Structure and geometry come from the hub {@link SceneNode}; this class only tracks whether the
+ * user hid the node and whether it is selected.</p>
+ */
 public final class RenderSceneNode {
-    private final TreeNode sourceNode;
+    private final SceneNode sourceNode;
     private final String label;
     private final List<RenderSceneNode> children = new ArrayList<>();
     private final RenderMesh mesh;
-    private volatile boolean visible = true;
+    private volatile boolean userVisible = true;
     private volatile boolean selected;
 
-    RenderSceneNode(TreeNode sourceNode, RenderMesh mesh) {
+    RenderSceneNode(SceneNode sourceNode, RenderMesh mesh) {
         this.sourceNode = Objects.requireNonNull(sourceNode, "sourceNode");
         this.label = createLabel(sourceNode);
         this.mesh = mesh;
     }
 
-    public TreeNode sourceNode() {
+    public SceneNode sourceNode() {
         return sourceNode;
     }
 
     public int objectId() {
-        return sourceNode.objectID;
+        return sourceNode.objectId();
+    }
+
+    public String nodeType() {
+        return sourceNode.nodeType();
     }
 
     public String label() {
@@ -45,12 +54,13 @@ public final class RenderSceneNode {
         return mesh;
     }
 
+    /** True unless the user hid this node or the file hid it (or either of them hid an ancestor). */
     public boolean visible() {
-        return visible;
+        return userVisible && sourceNode.visible();
     }
 
     public void setVisible(boolean visible) {
-        this.visible = visible;
+        this.userVisible = visible;
     }
 
     public boolean selected() {
@@ -65,11 +75,11 @@ public final class RenderSceneNode {
         children.add(Objects.requireNonNull(child, "child"));
     }
 
-    private static String createLabel(TreeNode node) {
-        String name = node.nodeName;
+    private static String createLabel(SceneNode node) {
+        String name = node.name();
         if (name != null && !name.isBlank()) {
-            return name + " [" + node.objectID + "]";
+            return name + " [" + node.objectId() + "]";
         }
-        return node.nodeType + " [" + node.objectID + "]";
+        return node.nodeType() + " [" + node.objectId() + "]";
     }
 }

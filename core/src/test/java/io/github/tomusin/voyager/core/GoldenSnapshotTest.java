@@ -1,11 +1,13 @@
 package io.github.tomusin.voyager.core;
 
-import io.github.tomusin.voyager.core.codec.DualVFMeshTopologyDecoder;
-import io.github.tomusin.voyager.core.model.TreeNode;
+import io.github.tomusin.voyager.core.geometry.GeometryCodec;
+import io.github.tomusin.voyager.core.geometry.GeometryRef;
+import io.github.tomusin.voyager.segments.LsgNode;
 
 import org.junit.jupiter.api.DynamicNode;
 import org.junit.jupiter.api.TestFactory;
 
+import java.lang.foreign.MemorySegment;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -236,44 +238,21 @@ class GoldenSnapshotTest {
 		JtReader reader = new JtReader();
 		reader.startReading(fixture);
 
-		Map<Integer, TreeNode> allNodes = reader.getTreeNodeMap();
 		Map<String, Integer> typeCounts = new TreeMap<>();
-		for (TreeNode node : allNodes.values()) {
+		for (LsgNode node : reader.getNodeMap().values()) {
 			typeCounts.merge(node.nodeType, 1, Integer::sum);
 		}
 
-		List<TreeNode> withGeometry = new ArrayList<>();
-		for (TreeNode root : reader.getRootNodes()) {
-			withGeometry.addAll(root.findNodesWithGeometry());
-		}
-
-		int vertices = 0, triangles = 0, corners = 0, normalVertices = 0;
-		long posHash = 0, normHash = 0;
-
-		for (TreeNode node : withGeometry) {
-			float[][] pos = node.getVertexCoordinates();
-			if (pos != null && pos.length == 3) {
-				vertices += pos[0].length;
-				posHash = mix(posHash, pos);
-			}
-			int[] idx = node.getTriangleIndices();
-			if (idx != null) triangles += idx.length / 3;
-
-			DualVFMeshTopologyDecoder.CornerIndices ci = node.getCornerIndices();
-			if (ci != null) corners += ci.normalIndices().length;
-
-			float[][] nrm = node.getVertexNormals();
-			if (nrm != null && nrm.length == 3) {
-				normalVertices += nrm[0].length;
-				normHash = mix(normHash, nrm);
-			}
-		}
+		int allNodes = reader.getNodeMap().size();
 
 		String types = typeCounts.entrySet().stream()
 				.map(e -> e.getKey() + ":" + e.getValue())
 				.reduce((a, b) -> a + "," + b)
 				.orElse("");
 
+		int withGeometry = 0;
+		int vertices = 0, triangles = 0, corners = 0, normalVertices = 0;
+		long posHash = 0, normHash = 0;
 		int boundsNodes = 0;
 		long boundsHash = 0;
 		int localXformNodes = 0;
@@ -287,6 +266,33 @@ class GoldenSnapshotTest {
 		int pmiSegments = 0;
 		long pmiHash = 0;
 		try (JtSnapshot snapshot = JtFile.open(fixture)) {
+			// Geometry is read through the handles, walking the tree in the same preorder the
+			// legacy node tree produced. The checksums sum per vertex so they do not depend on the
+			// order, but the geometry count does: only nodes reachable from a root are counted.
+			List<NodeHandle> geometryNodes = new ArrayList<>();
+			for (NodeHandle root : snapshot.roots()) {
+				collectGeometryNodes(root, geometryNodes);
+			}
+			withGeometry = geometryNodes.size();
+			for (NodeHandle node : geometryNodes) {
+				GeometryRef ref = node.geometry();
+				if (ref == null) {
+					continue;
+				}
+				if (ref.positionComponentCount() == 3) {
+					vertices += ref.vertexCount();
+					posHash = mix(posHash, ref.positions(), 3, ref.vertexCount());
+				}
+				if (ref.representation() != null) {
+					triangles += (int) (ref.triangles().byteSize() / Integer.BYTES) / 3;
+					corners += (int) (ref.corners().byteSize() / Integer.BYTES);
+				}
+				if (ref.normalCount() > 0) {
+					normalVertices += ref.normalCount();
+					normHash = mix(normHash, ref.normals(), 3, ref.normalCount());
+				}
+			}
+
 			for (NodeHandle node : snapshot.nodes()) {
 				BoundingBox box = node.bounds();
 				if (box.isValid()) {
@@ -340,7 +346,7 @@ class GoldenSnapshotTest {
 			pmiSegments = snapshot.pmi().pmiSegments().size();
 		}
 
-		return new Snapshot(allNodes.size(), types, withGeometry.size(),
+		return new Snapshot(allNodes, types, withGeometry,
 				vertices, triangles, corners, normalVertices, posHash, normHash,
 				boundsNodes, boundsHash, localXformNodes, worldXformNodes, worldXformHash,
 				hiddenNodes, visibilityHash, metadataNodes, metadataHash,
@@ -400,21 +406,35 @@ class GoldenSnapshotTest {
 	 * Summation is commutative, so the checksum is independent of vertex order: it guards the
 	 * decoded values, not the traversal order. A refactor that reorders vertices without
 	 * changing their coordinates still matches; one that flips a single bit anywhere does not.
+	 *
+	 * <p>The buffer is planar: {@code components} planes of {@code count} floats each, so
+	 * component {@code c} of vertex {@code i} lives at {@code c * count + i}.</p>
 	 */
-	private static long mix(long seed, float[][] buffer) {
-		int components = buffer.length;
-		if (components == 0) return seed;
-		int vertexCount = buffer[0].length;
+	private static long mix(long seed, MemorySegment buffer, int components, int count) {
+		if (buffer == null || buffer == GeometryCodec.NULL || components <= 0 || count <= 0) {
+			return seed;
+		}
 		long sum = seed;
-		for (int i = 0; i < vertexCount; i++) {
+		for (int i = 0; i < count; i++) {
 			long h = 0xcbf29ce484222325L;
 			for (int c = 0; c < components; c++) {
-				h ^= (Float.floatToRawIntBits(buffer[c][i]) & 0xffffffffL);
+				float value = buffer.getAtIndex(GeometryCodec.JAVA_FLOAT, (long) c * count + i);
+				h ^= (Float.floatToRawIntBits(value) & 0xffffffffL);
 				h *= 0x100000001b3L;
 			}
 			sum += h;
 		}
 		return sum;
+	}
+
+	/** Preorder walk that keeps every node carrying geometry, mirroring the legacy tree walk. */
+	private static void collectGeometryNodes(NodeHandle node, List<NodeHandle> out) {
+		if (node.hasGeometry()) {
+			out.add(node);
+		}
+		for (NodeHandle child : node.children()) {
+			collectGeometryNodes(child, out);
+		}
 	}
 
 	// ---- golden file -----------------------------------------------------------------------

@@ -1,7 +1,7 @@
 package io.github.tomusin.voyager.core;
 
 import io.github.tomusin.voyager.core.export.GltfExporter;
-import io.github.tomusin.voyager.core.model.TreeNode;
+import io.github.tomusin.voyager.core.hub.SceneSession;
 import io.github.tomusin.voyager.core.scene.Accessor;
 import io.github.tomusin.voyager.core.scene.Buffer;
 import io.github.tomusin.voyager.core.scene.BufferView;
@@ -394,15 +394,13 @@ public class GltfImportTest {
     /** The fixture exported into both containers, deleted when closed. */
     private static Exported exportFixture() throws IOException {
         assumeTrue(Files.isRegularFile(FIXTURE), "Fixture " + FIXTURE + " not present");
-        List<TreeNode> roots;
-        JtReader reader = new JtReader();
-        reader.startReading(FIXTURE);
-        roots = reader.getRootNodes();
-
         Path glb = Files.createTempFile("voyager-import-", ".glb");
         Path gltf = Files.createTempFile("voyager-import-", ".gltf");
-        GltfExporter.export(roots, glb, "finest");
-        GltfExporter.export(roots, gltf, "finest");
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            SceneSession session = SceneSession.of(snapshot);
+            GltfExporter.export(session, glb, "finest");
+            GltfExporter.export(session, gltf, "finest");
+        }
         return new Exported(glb, gltf);
     }
 

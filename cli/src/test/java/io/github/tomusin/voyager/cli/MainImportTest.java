@@ -13,13 +13,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.JtSnapshot;
-import io.github.tomusin.voyager.core.NodeHandle;
 import io.github.tomusin.voyager.core.export.GltfExporter;
-import io.github.tomusin.voyager.core.model.TreeNode;
+import io.github.tomusin.voyager.core.hub.SceneSession;
 
-import java.util.ArrayList;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Set;
 
 /**
@@ -35,9 +32,8 @@ class MainImportTest {
 	void importsAGlbTheExporterWrote(@TempDir Path root) throws Exception {
 		Path glb = root.resolve("example.glb");
 		try (JtSnapshot snapshot = JtFile.open(EXAMPLE_FILE)) {
-			List<TreeNode> roots = new ArrayList<>();
-			for (NodeHandle root2 : snapshot.roots()) roots.add(root2.legacyNode());
-			GltfExporter.export(roots, glb, "finest", GltfExporter.NormalMode.NORMALIZED, GltfExporter.Format.GLB);
+			GltfExporter.export(SceneSession.of(snapshot), glb, "finest",
+					GltfExporter.NormalMode.NORMALIZED, GltfExporter.Format.GLB);
 		}
 		assertEquals(true, Files.isRegularFile(glb));
 

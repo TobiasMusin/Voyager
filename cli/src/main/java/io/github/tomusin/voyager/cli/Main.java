@@ -21,12 +21,10 @@ import io.github.tomusin.voyager.core.JtParseException;
 import io.github.tomusin.voyager.core.JtWriter;
 import io.github.tomusin.voyager.core.JtReadOptions;
 import io.github.tomusin.voyager.core.JtSnapshot;
-import io.github.tomusin.voyager.core.NodeHandle;
 import io.github.tomusin.voyager.core.RendererService;
 import io.github.tomusin.voyager.core.export.GltfExporter;
 import io.github.tomusin.voyager.core.hub.SceneSession;
-import io.github.tomusin.voyager.core.model.TreeNode;
-import io.github.tomusin.voyager.core.Diagnostic;
+import io.github.tomusin.voyager.core.hub.SceneSession.SceneNode;
 import io.github.tomusin.voyager.core.scene.GltfImporter;
 import io.github.tomusin.voyager.core.scene.GltfParseException;
 import io.github.tomusin.voyager.core.scene.Mesh;
@@ -147,24 +145,25 @@ public class Main {
 			Logger.warn("{} file(s) failed to read", errors.size());
 
 		try {
-			List<TreeNode> allRoots = new ArrayList<>();
-			for (JtSnapshot snapshot : snapshots) allRoots.addAll(legacyRoots(snapshot));
+			List<SceneSession> sessions = new ArrayList<>();
+			for (JtSnapshot snapshot : snapshots) sessions.add(SceneSession.of(snapshot));
 
-			if (allRoots.isEmpty()) {
+			boolean anyRoot = sessions.stream().anyMatch(session -> !session.roots().isEmpty());
+			if (!anyRoot) {
 				Logger.warn("No scene graph found.");
 				return 1;
 			}
 
 			// Collect geometry nodes once
-			List<TreeNode> allGeoNodes = new ArrayList<>();
-			for (TreeNode root : allRoots) allGeoNodes.addAll(root.findNodesWithGeometry());
+			List<SceneNode> allGeoNodes = new ArrayList<>();
+			for (SceneSession session : sessions) allGeoNodes.addAll(session.geometryNodes());
 
 			// Print geometry summary in PARSE mode, or when verbose
 			if (cli.mode() == Mode.PARSE || cli.verbose()) {
-				for (TreeNode node : allGeoNodes) {
+				for (SceneSession.SceneNode node : allGeoNodes) {
 					var view = node.mesh();
 					System.out.printf("Node %d (%s): %d vertices%n",
-							node.objectID, node.nodeName, view != null ? view.vertexCount() : 0);
+							node.objectId(), node.name(), view != null ? view.vertexCount() : 0);
 				}
 			}
 
@@ -179,14 +178,14 @@ public class Main {
 						Logger.error("No renderer on the classpath/module path. Run the viewer module, or use --export.");
 						return 1;
 					}
-					renderer.get().showScene(allRoots);
+					renderer.get().showScene(sessions);
 				}
 				case EXPORT -> {
 					if (writesJt(cli)) return exportJt(cli, snapshots);
 					Path outDir = cli.outputFile() != null ? Path.of(cli.outputFile()) : null;
 					boolean outIsDir = outDir != null && Files.isDirectory(outDir);
 					GltfExporter.NormalMode normalMode = GltfExporter.NormalMode.parse(cli.normals());
-					if (outDir != null && !outIsDir && snapshots.size() == 1) {
+					if (outDir != null && !outIsDir && sessions.size() == 1) {
 						// -o names the output file itself, so its extension picks the container
 						// unless --format says otherwise.
 						GltfExporter.Format format = cli.format() != null
@@ -194,7 +193,7 @@ public class Main {
 								: GltfExporter.Format.fromPath(outDir);
 						if (format == null) format = GltfExporter.Format.GLB;
 						try {
-							GltfExporter.export(SceneSession.of(snapshots.get(0)), outDir, cli.lod(), normalMode, format);
+							GltfExporter.export(sessions.get(0), outDir, cli.lod(), normalMode, format);
 						} catch (IOException e) {
 							Logger.error(e, "Failed to export glTF: {}", e.getMessage());
 							return 1;
@@ -203,10 +202,9 @@ public class Main {
 						GltfExporter.Format format = cli.format() != null
 								? GltfExporter.Format.parse(cli.format())
 								: GltfExporter.Format.GLB;
-						for (JtSnapshot snapshot : snapshots) {
-							SceneSession session = SceneSession.of(snapshot);
+						for (SceneSession session : sessions) {
 							if (session.roots().isEmpty()) continue;
-							Path inputPath = snapshot.path();
+							Path inputPath = session.snapshot().path();
 							String baseName = inputPath.getFileName().toString().replaceFirst("\\.[^.]+$", "");
 							Path parent = outDir != null ? outDir : inputPath.getParent();
 							Path gltfPath = parent.resolve(baseName + format.extension());
@@ -323,16 +321,5 @@ public class Main {
 			else if (diagnostic.severity() == Diagnostic.Severity.WARNING) Logger.warn("[{}] {}", diagnostic.code(), diagnostic.message());
 			else Logger.info("[{}] {}", diagnostic.code(), diagnostic.message());
 		}
-	}
-
-	/**
-	 * The scene-graph roots of a snapshot as legacy nodes. Only the viewer still walks
-	 * {@link TreeNode}; the exporters read through {@link SceneSession}. These nodes must
-	 * not outlive the snapshot.
-	 */
-	private static List<TreeNode> legacyRoots(JtSnapshot snapshot) {
-		List<TreeNode> roots = new ArrayList<>();
-		for (NodeHandle root : snapshot.roots()) roots.add(root.legacyNode());
-		return roots;
 	}
 }

@@ -191,15 +191,6 @@ public final class NodeHandle {
         return snapshot.parent(id);
     }
 
-    /**
-     * The mutable legacy node this snapshot entry was built from. Exists only while
-     * {@code TreeNode} consumers are being migrated; it goes away with the adapter.
-     */
-    @Deprecated
-    public io.github.tomusin.voyager.core.model.TreeNode legacyNode() {
-        return snapshot.legacyNodes[id.index()];
-    }
-
     @Override
     public boolean equals(Object other) {
         return other instanceof NodeHandle handle && handle.snapshot == snapshot && handle.id.equals(id);

@@ -13,7 +13,6 @@ import java.util.Map;
 import java.util.Objects;
 
 import io.github.tomusin.voyager.core.geometry.GeometryRef;
-import io.github.tomusin.voyager.core.model.TreeNode;
 import io.github.tomusin.voyager.fileRecords.FileHeaderRecord;
 
 /**
@@ -53,8 +52,6 @@ public final class JtSnapshot implements AutoCloseable {
     final String[] typeGuids;
     final Attributes[] attributes;
     final GeometryRef[] geometryRefs;
-    /** Legacy nodes, present only while {@code TreeNode} consumers are being migrated. */
-    final TreeNode[] legacyNodes;
     /**
      * Axis-aligned box per node, six floats (minX, minY, minZ, maxX, maxY, maxZ) at
      * {@code index * 6}. A node has a box when its own element carried one in the file or when any
@@ -113,7 +110,7 @@ public final class JtSnapshot implements AutoCloseable {
     JtSnapshot(Path path, FileHeaderRecord fileHeader, JtReadOptions options, SnapshotBuilder builder,
                int[] parents, int[] firstChild, int[] childCount, int[] childSlots, int[] objectIdByIndex,
                NodeKind[] kinds, String[] names, String[] nodeTypes, String[] typeGuids,
-               Attributes[] attributes, GeometryRef[] geometryRefs, TreeNode[] legacyNodes,
+               Attributes[] attributes, GeometryRef[] geometryRefs,
                float[] bounds, boolean[] hasBounds,
                float[] transforms, boolean[] hasTransform, float[] worldTransforms,
                int[] instanceTargets, boolean[] ignored, LodSelector.LodSpan[] lodSpans, int[] roots) {
@@ -132,7 +129,6 @@ public final class JtSnapshot implements AutoCloseable {
         this.typeGuids = typeGuids;
         this.attributes = attributes;
         this.geometryRefs = geometryRefs;
-        this.legacyNodes = legacyNodes;
         this.bounds = bounds;
         this.hasBounds = hasBounds;
         this.transforms = transforms;

@@ -9,7 +9,6 @@ import io.github.tomusin.voyager.core.codec.BaseNodeDataRecord;
 import io.github.tomusin.voyager.core.export.GltfExporter;
 import io.github.tomusin.voyager.core.hub.SceneSession;
 import io.github.tomusin.voyager.core.hub.SceneSession.SceneNode;
-import io.github.tomusin.voyager.core.model.TreeNode;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -207,16 +206,16 @@ class SceneSessionTest {
     private static JtSnapshot synthetic() {
         SnapshotBuilder builder = new SnapshotBuilder();
         int root = builder.addNode(1, NodeKind.ASSEMBLY, "root", "GROUP_NODE_ELEMENT", "g1",
-                null, null, null);
+                null, null);
         int partition = builder.addNode(2, NodeKind.PARTITION, "partition", "PART_NODE_ELEMENT", "g2",
-                null, null, null);
+                null, null);
         int shape = builder.addNode(3, NodeKind.SHAPE, "block", "TRI_STRIP_SET_SHAPE_NODE_ELEMENT",
-                "g3", null, null, null);
+                "g3", null, null);
         int flagged = builder.addNode(4, NodeKind.PART, "hidden", "PART_NODE_ELEMENT", "g4",
-                null, null, null);
-        builder.addNode(5, NodeKind.PART, "buried", "PART_NODE_ELEMENT", "g5", null, null, null);
+                null, null);
+        builder.addNode(5, NodeKind.PART, "buried", "PART_NODE_ELEMENT", "g5", null, null);
         builder.addNode(6, NodeKind.SHAPE, "child", "TRI_STRIP_SET_SHAPE_NODE_ELEMENT", "g6",
-                null, null, null);
+                null, null);
 
         builder.setNodeFlags(flagged, BaseNodeDataRecord.IGNORE_FLAG);
         builder.setTransform(shape, FILE_TRANSFORM);
@@ -245,29 +244,6 @@ class SceneSessionTest {
 
     private static final java.nio.file.Path FIXTURE =
             java.nio.file.Path.of("src/main/resources/9.5/CoffeeMaker.jt");
-
-    @Test
-    void exportingThroughTheSessionMatchesTheLegacyTree() throws java.io.IOException {
-        org.junit.jupiter.api.Assumptions.assumeTrue(java.nio.file.Files.exists(FIXTURE),
-                "committed fixture missing");
-        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
-            java.nio.file.Path viaSession = java.nio.file.Path.of(
-                    System.getProperty("java.io.tmpdir"), "voyager-session-export.glb");
-            java.nio.file.Path viaLegacy = java.nio.file.Path.of(
-                    System.getProperty("java.io.tmpdir"), "voyager-legacy-export.glb");
-
-            GltfExporter.export(SceneSession.of(snapshot), viaSession, "finest",
-                    GltfExporter.NormalMode.NORMALIZED, GltfExporter.Format.GLB);
-            List<TreeNode> legacy = new ArrayList<>();
-            for (NodeHandle root : snapshot.roots()) legacy.add(root.legacyNode());
-            GltfExporter.export(legacy, viaLegacy, "finest",
-                    GltfExporter.NormalMode.NORMALIZED, GltfExporter.Format.GLB);
-
-            assertArrayEquals(java.nio.file.Files.readAllBytes(viaLegacy),
-                    java.nio.file.Files.readAllBytes(viaSession),
-                    "routing the export through the session must not change the bytes");
-        }
-    }
 
     @Test
     void hidingANodeDropsItsMeshesFromTheExport() throws java.io.IOException {
