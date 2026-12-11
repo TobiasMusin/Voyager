@@ -173,6 +173,14 @@ public final class NodeHandle {
         return snapshot.metadata().properties(id);
     }
 
+    /**
+     * PMI segments owned by this node. The bytes stay in the file: pass a returned segment to
+     * {@link JtSnapshot#rawSegment(SegmentInfo)} to read the annotations.
+     */
+    public List<SegmentInfo> pmiSegments() {
+        return snapshot.pmi().segments(id);
+    }
+
     /** Children in file order. */
     public List<NodeHandle> children() {
         return snapshot.children(id);

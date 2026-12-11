@@ -20,6 +20,7 @@ import io.github.tomusin.voyager.fileRecords.TOCRecord;
 import io.github.tomusin.voyager.metaDataElements.PropertyProxyMetaDataElementRecord;
 import io.github.tomusin.voyager.segments.DataSegmentType;
 import io.github.tomusin.voyager.segments.MetaDataSegment;
+import io.github.tomusin.voyager.segments.PmiDataSegment;
 import io.github.tomusin.voyager.utils.Parallel;
 
 /**
@@ -49,6 +50,9 @@ public final class JtFile {
 
     /** LSG attribute whose value is the GUID of the Meta Data segment describing a node. */
     private static final String METADATA_ATTRIBUTE = "JT_LLPROP_METADATA";
+
+    /** The late-load attribute naming the PMI Data segment a node owns. */
+    private static final String PMI_ATTRIBUTE = "JT_LLPROP_PMI";
 
     /** Property value type id to its name; index is the type id from the JT record. */
     private static final String[] PROPERTY_TYPES = {"none", "string", "int", "float", "date"};
@@ -228,7 +232,7 @@ public final class JtFile {
         }
 
         builder.setMetadata(metadataStore(reader, builder, diagnostics));
-        builder.setPmi(PmiStore.empty());
+        builder.setPmi(pmiStore(reader, builder, diagnostics));
         for (Diagnostic diagnostic : diagnostics) {
             builder.addDiagnostic(diagnostic);
         }
@@ -285,6 +289,57 @@ public final class JtFile {
             byNode.put(new NodeId(index), List.copyOf(props));
         }
         return new MetadataStore(elements, byNode);
+    }
+
+    /**
+     * Collects the PMI Data segments and attaches them to the nodes that point at them, using the
+     * {@code JT_LLPROP_PMI} late-load attribute the same way metadata and geometry are attached.
+     * Only the segment identity and the element envelopes are kept: the annotation bodies stay in the
+     * file until a consumer asks for the bytes, so a PMI-heavy file costs nothing it does not use.
+     */
+    private static PmiStore pmiStore(JtReader reader, SnapshotBuilder builder,
+            List<Diagnostic> diagnostics) {
+        Map<String, SegmentInfo> segmentByGuid = new HashMap<>();
+        for (SegmentInfo segment : builder.segments()) {
+            segmentByGuid.put(segment.guid().toLowerCase(), segment);
+        }
+
+        List<BufferDeserializable> elements = new ArrayList<>();
+        List<SegmentInfo> pmiSegments = new ArrayList<>();
+        for (PmiDataSegment segment : reader.getPmiDataSegments()) {
+            elements.addAll(segment.getElements());
+            String guid = segment.getSegmentHeaderRecord().guid();
+            SegmentInfo info = segmentByGuid.get(guid.toLowerCase());
+            if (info != null) {
+                pmiSegments.add(info);
+            }
+            for (String failure : segment.getFailures()) {
+                diagnostics.add(new Diagnostic(Diagnostic.Severity.INFO, "pmi.element",
+                        failure, null, guid));
+            }
+        }
+
+        Map<NodeId, List<SegmentInfo>> byNode = new HashMap<>();
+        for (TreeNode node : reader.getTreeNodeMap().values()) {
+            if (node == null) {
+                continue;
+            }
+            String guid = node.attributes.get(PMI_ATTRIBUTE);
+            if (guid == null) {
+                continue;
+            }
+            SegmentInfo info = segmentByGuid.get(guid.toLowerCase());
+            if (info == null) {
+                continue;
+            }
+            int index = builder.indexOf(node.objectID);
+            if (index < 0) {
+                continue;
+            }
+            byNode.computeIfAbsent(new NodeId(index), k -> new ArrayList<>()).add(info);
+        }
+        byNode.replaceAll((nodeId, infos) -> List.copyOf(infos));
+        return new PmiStore(elements, byNode, pmiSegments);
     }
 
     /** The modelled property of a proxy meta data element, {@code null} when it carries no value. */

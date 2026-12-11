@@ -301,7 +301,7 @@ public final class JtSnapshot implements AutoCloseable {
         return metadata;
     }
 
-    /** PMI annotations. Empty until PMI decoding lands; the segment rows are already exposed. */
+    /** PMI segments in the file and the nodes that own them; annotation bytes stay lazy. */
     public PmiStore pmi() {
         return pmi;
     }

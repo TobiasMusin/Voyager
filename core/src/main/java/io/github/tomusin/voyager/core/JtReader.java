@@ -25,6 +25,7 @@ import io.github.tomusin.voyager.fileRecords.TOCRecord;
 import io.github.tomusin.voyager.segments.DataSegmentType;
 import io.github.tomusin.voyager.segments.LSGDataSegment;
 import io.github.tomusin.voyager.segments.MetaDataSegment;
+import io.github.tomusin.voyager.segments.PmiDataSegment;
 import io.github.tomusin.voyager.segments.ShapeLOD0DataSegment;
 import io.github.tomusin.voyager.utils.Parallel;
 import io.github.tomusin.voyager.utils.ReadFromBufferUtils;
@@ -62,6 +63,8 @@ class JtReader {
 	private final Map<String, SegmentHeaderRecord> segmentHeaders = new ConcurrentHashMap<>();
 	/** Every Meta Data segment parsed, so the Core snapshot can expose its elements. */
 	private final List<MetaDataSegment> metaDataSegments = new ArrayList<>();
+	/** Every PMI Data segment parsed, so the Core snapshot can address its annotations. */
+	private final List<PmiDataSegment> pmiDataSegments = new ArrayList<>();
 	/** Shape segment GUID to the object ID of the node its geometry was attached to. */
 	private final Map<String, Integer> segmentToObjectId = new ConcurrentHashMap<>();
 	/** Worker count for segment parsing; 0 means "half the available processors". */
@@ -105,6 +108,11 @@ class JtReader {
 		return metaDataSegments;
 	}
 
+	/** Parsed PMI Data segments, available after {@link #startReading(Path)}. */
+	public List<PmiDataSegment> getPmiDataSegments() {
+		return pmiDataSegments;
+	}
+
 	/**
 	 * Maps a Shape/ShapeLOD segment GUID to the object ID of the tree node its geometry ended up
 	 * on, which is the reverse of the three-way matching in {@link #linkGeometryToTree()}.
@@ -144,6 +152,7 @@ class JtReader {
 	        tocRecords.clear();
 	        segmentHeaders.clear();
 	        metaDataSegments.clear();
+	        pmiDataSegments.clear();
 	        segmentToObjectId.clear();
 	        
 	        // Map the file into memory
@@ -189,6 +198,8 @@ class JtReader {
 	                lsgSegment = segment.lsg();
 	            } else if (segment.meta() != null) {
 	                metaDataSegments.add(segment.meta());
+	            } else if (segment.pmi() != null) {
+	                pmiDataSegments.add(segment.pmi());
 	            } else if (segment.shape() != null) {
 	                shapeLOD0Segments.add(segment.shape());
 	            }
@@ -315,8 +326,8 @@ class JtReader {
 		Logger.info("Created TOCRecord: {} -> {}", tocRecord, segmentType.getContents());
 	}
 	
-	/** The three kinds of segment the reader parses, filled in by {@link #readSegmentHeaderEntry}. */
-	private record SegmentParse(LSGDataSegment lsg, MetaDataSegment meta, ShapeLOD0DataSegment shape) {
+	/** The kinds of segment the reader parses, filled in by {@link #readSegmentHeaderEntry}. */
+	private record SegmentParse(LSGDataSegment lsg, MetaDataSegment meta, ShapeLOD0DataSegment shape, PmiDataSegment pmi) {
 	}
 
 	/**
@@ -334,12 +345,14 @@ class JtReader {
 		DataSegmentType type = DataSegmentType.getByTypeId(segmentType);
 		int majorVersion = fileHeaderRecord.majorVersion();
 		if (type == DataSegmentType.LOGICAL_SCENE_GRAPH) {
-			return new SegmentParse(new LSGDataSegment(header, buffer.duplicate(), startIndex, fileByteOrder, majorVersion, pool), null, null);
+			return new SegmentParse(new LSGDataSegment(header, buffer.duplicate(), startIndex, fileByteOrder, majorVersion, pool), null, null, null);
 		} else if (type == DataSegmentType.META_DATA) {
-			return new SegmentParse(null, new MetaDataSegment(header, buffer.duplicate(), startIndex, fileByteOrder, majorVersion), null);
+			return new SegmentParse(null, new MetaDataSegment(header, buffer.duplicate(), startIndex, fileByteOrder, majorVersion), null, null);
+		} else if (type == DataSegmentType.PMI_DATA) {
+			return new SegmentParse(null, null, null, new PmiDataSegment(header, buffer.duplicate(), startIndex, fileByteOrder, majorVersion));
 		} else if (isShapeSegment(type)) {
 			// Every shape segment (Shape, Shape LOD0..LOD9) holds one tessellation element.
-			return new SegmentParse(null, null, new ShapeLOD0DataSegment(header, buffer.duplicate(), startIndex, fileByteOrder, majorVersion));
+			return new SegmentParse(null, null, new ShapeLOD0DataSegment(header, buffer.duplicate(), startIndex, fileByteOrder, majorVersion), null);
 		}
 		return null;
 	}

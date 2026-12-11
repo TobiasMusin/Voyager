@@ -20,6 +20,7 @@ import io.github.tomusin.voyager.core.geometry.MeshView;
 import io.github.tomusin.voyager.core.model.TreeNode;
 
 import io.github.tomusin.voyager.segments.MetaDataSegment;
+import io.github.tomusin.voyager.segments.PmiDataSegment;
 
 /**
  * The snapshot must describe exactly the same file the reader has always described. Every
@@ -80,7 +81,13 @@ class JtSnapshotTest {
                 legacyMetadata += segment.getElements().size();
             }
             assertEquals(legacyMetadata, snapshot.metadata().elements().size(), "metadata elements");
-            assertTrue(snapshot.pmi().isEmpty(), "PMI is not implemented yet");
+            int legacyPmi = 0;
+            for (PmiDataSegment segment : reader.getPmiDataSegments()) {
+                legacyPmi += segment.getElements().size();
+            }
+            assertEquals(legacyPmi, snapshot.pmi().elements().size(), "pmi elements");
+            assertEquals(reader.getPmiDataSegments().size(), snapshot.pmi().pmiSegments().size(),
+                    "pmi segments addressed by the snapshot");
         }
     }
 

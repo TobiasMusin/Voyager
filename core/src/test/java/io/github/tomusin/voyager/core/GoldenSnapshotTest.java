@@ -167,7 +167,10 @@ class GoldenSnapshotTest {
 	                        int hiddenNodes,
 	                        long visibilityHash,
 	                        int metadataNodes,
-	                        long metadataHash) {
+	                        long metadataHash,
+	                        int pmiNodes,
+	                        int pmiSegments,
+	                        long pmiHash) {
 
 		String toLine() {
 			return String.join("\t",
@@ -188,7 +191,10 @@ class GoldenSnapshotTest {
 					"hidden=" + hiddenNodes,
 					"vis=" + Long.toHexString(visibilityHash),
 					"meta=" + metadataNodes,
-					"metastr=" + Long.toHexString(metadataHash));
+					"metastr=" + Long.toHexString(metadataHash),
+					"pmi=" + pmiNodes,
+					"pmiseg=" + pmiSegments,
+					"pmistr=" + Long.toHexString(pmiHash));
 		}
 
 		static Snapshot fromLine(String line) {
@@ -215,7 +221,10 @@ class GoldenSnapshotTest {
 					Integer.parseInt(f.getOrDefault("hidden", "0")),
 					Long.parseUnsignedLong(f.getOrDefault("vis", "0"), 16),
 					Integer.parseInt(f.getOrDefault("meta", "0")),
-					Long.parseUnsignedLong(f.getOrDefault("metastr", "0"), 16));
+					Long.parseUnsignedLong(f.getOrDefault("metastr", "0"), 16),
+					Integer.parseInt(f.getOrDefault("pmi", "0")),
+					Integer.parseInt(f.getOrDefault("pmiseg", "0")),
+					Long.parseUnsignedLong(f.getOrDefault("pmistr", "0"), 16));
 		}
 	}
 
@@ -270,6 +279,9 @@ class GoldenSnapshotTest {
 		long visibilityHash = 0;
 		int metadataNodes = 0;
 		long metadataHash = 0;
+		int pmiNodes = 0;
+		int pmiSegments = 0;
+		long pmiHash = 0;
 		try (JtSnapshot snapshot = JtFile.open(fixture)) {
 			for (NodeHandle node : snapshot.nodes()) {
 				BoundingBox box = node.bounds();
@@ -308,13 +320,27 @@ class GoldenSnapshotTest {
 					}
 					metadataHash += h;
 				}
+				// PMI is recorded as the segments each node owns, keyed by GUID so a segment that
+				// moves to a different node changes the checksum. The annotation bodies themselves
+				// stay as bytes, so there is nothing per-node to compare beyond the links.
+				List<SegmentInfo> pmiLinks = node.pmiSegments();
+				if (!pmiLinks.isEmpty()) {
+					pmiNodes++;
+					long h = 0xcbf29ce484222325L;
+					for (SegmentInfo info : pmiLinks) {
+						h = mixText(h, info.guid());
+					}
+					pmiHash += h;
+				}
 			}
+			pmiSegments = snapshot.pmi().pmiSegments().size();
 		}
 
 		return new Snapshot(allNodes.size(), types, withGeometry.size(),
 				vertices, triangles, corners, normalVertices, posHash, normHash,
 				boundsNodes, boundsHash, localXformNodes, worldXformNodes, worldXformHash,
-				hiddenNodes, visibilityHash, metadataNodes, metadataHash);
+				hiddenNodes, visibilityHash, metadataNodes, metadataHash,
+				pmiNodes, pmiSegments, pmiHash);
 	}
 
 	/** FNV-1a over the characters of a string, mixed into a running checksum. */
