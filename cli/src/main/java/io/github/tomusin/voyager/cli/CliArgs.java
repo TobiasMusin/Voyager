@@ -171,8 +171,8 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 			System.exit(1);
 		}
 
-		if (format != null && !format.equals("glb") && !format.equals("gltf")) {
-			System.err.println("Invalid --format value: " + format + " (use glb or gltf)");
+		if (format != null && !format.equals("glb") && !format.equals("gltf") && !format.equals("jt")) {
+			System.err.println("Invalid --format value: " + format + " (use glb, gltf or jt)");
 			System.exit(1);
 		}
 
@@ -202,7 +202,8 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 			Modes (default: --parse):
 			  -p, --parse           Parse and print geometry summary only
 			  -r, --render          Parse and open 3D viewer
-			  -e, --export          Parse and export the geometry to a .glb or .gltf file
+			  -e, --export          Parse and export the geometry to a .glb or .gltf file, or to a
+			                        .jt file with --format jt (see --format)
 			  --import              Read .glb or .gltf files into Voyager's own scene graph and
 			                        print a summary of it. JT options (--lod, --normals, --render,
 			                        --export, --output) do not apply in this mode.
@@ -225,10 +226,13 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 			  --threads N           Worker threads used for decoding when combined with --parallel
 			                        (0 or omitted = half the available processors). Also bounds how
 			                        many files are decoded at once.
-			  --format FMT          glTF container for --export: "glb" (default, binary container
-			                        with raw vertex bytes) or "gltf" (JSON container with the vertex
-			                        data base64-embedded). Omitted, the output file's extension
-			                        decides (.glb or .gltf), falling back to glb.
+			  --format FMT          Export container for --export: "glb" (default, binary container
+			                        with raw vertex bytes), "gltf" (JSON container with the vertex
+			                        data base64-embedded) or "jt" (write a JT file: the header, table
+			                        of contents and every segment byte of the source, so the result
+			                        reads back as the same scene). For glb and gltf, if --format is
+			                        omitted the output file's extension decides (.glb or .gltf),
+			                        falling back to glb. A .jt output extension selects "jt".
 			""");
 	}
 }

@@ -17,6 +17,8 @@ import org.tinylog.configuration.Configuration;
 import io.github.tomusin.voyager.cli.CliArgs.Mode;
 import io.github.tomusin.voyager.core.Diagnostic;
 import io.github.tomusin.voyager.core.JtFile;
+import io.github.tomusin.voyager.core.JtParseException;
+import io.github.tomusin.voyager.core.JtWriter;
 import io.github.tomusin.voyager.core.JtReadOptions;
 import io.github.tomusin.voyager.core.JtSnapshot;
 import io.github.tomusin.voyager.core.NodeHandle;
@@ -180,6 +182,7 @@ public class Main {
 					renderer.get().showScene(allRoots);
 				}
 				case EXPORT -> {
+					if (writesJt(cli)) return exportJt(cli, snapshots);
 					Path outDir = cli.outputFile() != null ? Path.of(cli.outputFile()) : null;
 					boolean outIsDir = outDir != null && Files.isDirectory(outDir);
 					GltfExporter.NormalMode normalMode = GltfExporter.NormalMode.parse(cli.normals());
@@ -226,6 +229,56 @@ public class Main {
 			// The reader never closes the pool it was handed; the run that created it does.
 			if (pool != null) pool.close();
 		}
+	}
+
+	/**
+	 * Whether this run should write JT files instead of glTF. Only {@code --export} writes anything, and
+	 * either {@code --format jt} or a {@code .jt} output file asks for it.
+	 */
+	private static boolean writesJt(CliArgs cli) {
+		if (cli.format() != null) return cli.format().equals("jt");
+		return cli.outputFile() != null && cli.outputFile().toLowerCase().endsWith(".jt");
+	}
+
+	/**
+	 * Writes each snapshot back out as a JT file. The output name follows the glTF path: {@code -o} names
+	 * the file when exactly one input was read and is a directory otherwise, and with no {@code -o} the
+	 * file lands next to its input with a {@code .jt} extension.
+	 */
+	private static int exportJt(CliArgs cli, List<JtSnapshot> snapshots) {
+		Path outPath = cli.outputFile() != null ? Path.of(cli.outputFile()) : null;
+		boolean outIsDir = outPath != null && Files.isDirectory(outPath);
+		if (outPath != null && !outIsDir && snapshots.size() > 1) {
+			Logger.error("--output naming a single .jt file needs exactly one input file, got {}", snapshots.size());
+			return 1;
+		}
+		int failed = 0;
+		for (JtSnapshot snapshot : snapshots) {
+			Path input = snapshot.path();
+			Path target;
+			if (outPath != null && !outIsDir) {
+				target = outPath;
+			} else {
+				// Without -o the file lands next to its input. The name has to differ from the input,
+				// which already ends in .jt, so the copy is marked as Voyager's.
+				String baseName = input.getFileName().toString().replaceFirst("\\.[^.]+$", "");
+				Path parent = outPath != null ? outPath : input.getParent();
+				target = parent.resolve(outPath != null ? baseName + ".jt" : baseName + "-voyager.jt");
+			}
+			if (target.toAbsolutePath().normalize().equals(input.toAbsolutePath().normalize())) {
+				Logger.error("Refusing to write {} over the file it was read from", target);
+				failed++;
+				continue;
+			}
+			try {
+				JtWriter.write(snapshot, target);
+				Logger.info("Wrote: {}", target);
+			} catch (JtParseException e) {
+				Logger.error(e, "Failed to write {}: {}", target, e.getMessage());
+				failed++;
+			}
+		}
+		return failed == 0 ? 0 : 1;
 	}
 
 	/**

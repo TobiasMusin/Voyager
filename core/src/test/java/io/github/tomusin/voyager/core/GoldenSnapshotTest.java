@@ -103,7 +103,8 @@ class GoldenSnapshotTest {
 
 	// ---- fixture discovery ----------------------------------------------------------------
 
-	private static List<Path> resolveFixtures() {
+	/** Package visible so the round-trip test can walk the same fixture set. */
+	static List<Path> resolveFixtures() {
 		List<Path> fixtures = new ArrayList<>();
 		for (String relative : COMMITTED_FIXTURES) {
 			Path p = Path.of(relative);
@@ -139,7 +140,8 @@ class GoldenSnapshotTest {
 	 * inside the corpus does not orphan its golden entry; committed fixtures keep their path
 	 * because their names are generic.
 	 */
-	private static String fixtureKey(Path fixture) {
+	/** Package visible so the round-trip test reports the same identity. */
+	static String fixtureKey(Path fixture) {
 		boolean committed = COMMITTED_FIXTURES.stream()
 				.anyMatch(c -> Path.of(c).normalize().toString()
 						.equalsIgnoreCase(fixture.normalize().toString()));
@@ -150,7 +152,8 @@ class GoldenSnapshotTest {
 
 	// ---- snapshot --------------------------------------------------------------------------
 
-	private record Snapshot(int nodes,
+	/** Package visible so the round-trip test can score a written file with the same yardstick. */
+	record Snapshot(int nodes,
 	                        String nodeTypes,
 	                        int geometryNodes,
 	                        int vertices,
@@ -228,7 +231,8 @@ class GoldenSnapshotTest {
 		}
 	}
 
-	private static Snapshot takeSnapshot(Path fixture) throws IOException {
+	/** Package visible so the round-trip test can compare before and after. */
+	static Snapshot takeSnapshot(Path fixture) throws IOException {
 		JtReader reader = new JtReader();
 		reader.startReading(fixture);
 
