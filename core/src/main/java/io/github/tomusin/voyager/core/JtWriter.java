@@ -8,22 +8,31 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.tinylog.Logger;
 
+import io.github.tomusin.voyager.core.hub.SceneSession;
 import io.github.tomusin.voyager.fileRecords.FileHeaderRecord;
+import io.github.tomusin.voyager.segments.DataSegmentType;
 
 /**
  * Writes a JT file from a {@link JtSnapshot}.
  *
  * <p>This is the inverse of {@link JtReader} at the container level: the file header, the table of
  * contents and every segment are reproduced, so {@code JT -> snapshot -> JT -> snapshot} yields the
- * same snapshot. Segments are copied byte for byte rather than re-encoded, which is what keeps the
- * round trip exact. Producers compress most segments, so re-encoding a payload with different
- * settings would change its length and its bytes even when the decoded content is identical.
- * Rebuilding a segment's content from the hub's own tables is a later milestone; anything Voyager
- * did not decode would be lost that way, which is why the copy comes first.
+ * same snapshot. By default segments are copied byte for byte rather than re-encoded, which is what
+ * keeps the round trip exact. Producers compress most segments, so re-encoding a payload with
+ * different settings would change its length and its bytes even when the decoded content is
+ * identical.
+ *
+ * <p>{@link #writeHub(SceneSession, Path)} is the export path: it rebuilds the logical scene graph
+ * segment from the hub's own tables, so graph edits made in a {@link SceneSession} (hide a node,
+ * move a node) reach the file. Every other segment stays a byte copy, because Voyager has no encoder
+ * for the representations those segments hold. See {@link LsgSegmentSynthesizer} for what that means
+ * for authoring materials and typed properties.
  *
  * <p>Usage:
  * <pre>{@code
@@ -82,6 +91,53 @@ public final class JtWriter {
      * @throws JtParseException if the snapshot cannot be reproduced
      */
     public static void write(JtSnapshot snapshot, Path target, boolean recomputeOffsets) {
+        write(snapshot, target, recomputeOffsets, Map.of());
+    }
+
+    /**
+     * Writes the hub to {@code target}: the logical scene graph segment is rebuilt from the
+     * snapshot's node tables with {@code session}'s edits baked in, every other segment is copied.
+     *
+     * <p>Unlike {@link #write(JtSnapshot, Path)} this is not a byte reproduction. The rebuilt graph
+     * almost never has the length the source segment had, so the segments are laid out back to back
+     * and the table of contents follows. Reading the result back yields the edited scene.
+     *
+     * @param session the scene to export, whose snapshot must still be open and must come from a JT
+     *                file
+     * @param target the file to write
+     * @throws JtParseException if the scene cannot be exported
+     */
+    public static void writeHub(SceneSession session, Path target) {
+        JtSnapshot snapshot = session.snapshot();
+        if (!snapshot.isJtBacked()) {
+            throw new JtParseException(snapshot.path()
+                    + " was imported, not read as a JT file, so it has no JT segments to write",
+                    -1, null);
+        }
+        Map<Integer, NodeEditPatch> edits = session.nodeEditPatches();
+        Map<String, byte[]> overrides = new HashMap<>();
+        for (SegmentInfo segment : snapshot.segments()) {
+            if (segment.type() != DataSegmentType.LOGICAL_SCENE_GRAPH) {
+                continue;
+            }
+            LsgSegmentSynthesizer.Result result =
+                    LsgSegmentSynthesizer.synthesize(snapshot, segment, edits);
+            overrides.put(segment.guid(), result.segment());
+            for (String warning : result.warnings()) {
+                Logger.warn("{}", warning);
+            }
+        }
+        write(snapshot, target, true, overrides);
+    }
+
+    /**
+     * Writes {@code snapshot} to {@code target}, substituting the bytes of the segments keyed by GUID
+     * in {@code overrides}. A replacement must carry its own segment header and compression envelope;
+     * its length replaces the source length, which moves every segment laid after it, so overriding
+     * a segment forces the layout to be recomputed.
+     */
+    private static void write(JtSnapshot snapshot, Path target, boolean recomputeOffsets,
+            Map<String, byte[]> overrides) {
         if (!snapshot.isJtBacked()) {
             throw new JtParseException(snapshot.path()
                     + " was imported, not read as a JT file, so it has no JT segments to reproduce",
@@ -94,13 +150,15 @@ public final class JtWriter {
         long tocOffset = version10OrUp ? 109 : 105;
         int rowLength = version10OrUp ? TOC_ROW_10_AND_UP : TOC_ROW_BEFORE_10;
         long dataStart = tocOffset + 4L + (long) segments.size() * rowLength;
+        boolean relayout = recomputeOffsets || !overrides.isEmpty();
 
         long[] offsets = new long[segments.size()];
         long[] lengths = new long[segments.size()];
         for (int i = 0; i < segments.size(); i++) {
             SegmentInfo segment = segments.get(i);
-            lengths[i] = segment.length();
-            offsets[i] = recomputeOffsets
+            byte[] replacement = overrides.get(segment.guid());
+            lengths[i] = replacement == null ? segment.length() : replacement.length;
+            offsets[i] = relayout
                     ? (i == 0 ? dataStart : offsets[i - 1] + lengths[i - 1])
                     : segment.offset();
         }
@@ -116,7 +174,7 @@ public final class JtWriter {
                 writeHeader(channel, header, tocOffset);
                 writeTableOfContents(channel, header, segments, offsets, lengths, tocOffset,
                         rowLength);
-                writeSegments(channel, snapshot, segments, offsets, lengths, dataStart);
+                writeSegments(channel, snapshot, segments, offsets, lengths, dataStart, overrides);
             }
         } catch (IOException e) {
             throw new JtParseException("Failed to write " + target + ": " + e.getMessage(), -1,
@@ -191,7 +249,8 @@ public final class JtWriter {
      * that case is streamed straight from the mapping.
      */
     private static void writeSegments(FileChannel channel, JtSnapshot snapshot,
-            List<SegmentInfo> segments, long[] offsets, long[] lengths, long dataStart)
+            List<SegmentInfo> segments, long[] offsets, long[] lengths, long dataStart,
+            Map<String, byte[]> overrides)
             throws IOException {
         if (segments.isEmpty()) {
             return;
@@ -210,7 +269,10 @@ public final class JtWriter {
                 }
                 channel.position((int) offsets[i]);
             }
-            ByteBuffer bytes = snapshot.rawSegment(segment).asByteBuffer();
+            byte[] replacement = overrides.get(segment.guid());
+            ByteBuffer bytes = replacement != null
+                    ? ByteBuffer.wrap(replacement)
+                    : snapshot.rawSegment(segment).asByteBuffer();
             while (bytes.hasRemaining()) {
                 channel.write(bytes);
             }

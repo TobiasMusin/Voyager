@@ -6,6 +6,7 @@ import io.github.tomusin.voyager.core.JtSnapshot;
 import io.github.tomusin.voyager.core.LodSelector;
 import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.MetadataStore;
+import io.github.tomusin.voyager.core.NodeEditPatch;
 import io.github.tomusin.voyager.core.NodeHandle;
 import io.github.tomusin.voyager.core.NodeId;
 import io.github.tomusin.voyager.core.NodeKind;
@@ -13,7 +14,9 @@ import io.github.tomusin.voyager.core.geometry.GeometryRef;
 import io.github.tomusin.voyager.core.geometry.MeshView;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -98,6 +101,30 @@ public final class SceneSession {
     /** How many nodes carry an edit. */
     public int editCount() {
         return overlay.size();
+    }
+
+    /**
+     * The edits of this session folded into the values a JT file would store.
+     *
+     * <p>A session keeps a reversible delta on top of the file. A file has no
+     * "on top of", so each delta is baked here into the absolute value the node
+     * element should carry, keyed by the node's object id.
+     *
+     * @return one patch per edited node, empty when nothing was edited
+     */
+    public Map<Integer, NodeEditPatch> nodeEditPatches() {
+        if (overlay.isEmpty()) {
+            return Map.of();
+        }
+        Map<Integer, NodeEditPatch> patches = new HashMap<>();
+        overlay.forEach((edit, index) -> {
+            NodeHandle node = snapshot.node(new NodeId(index));
+            Matrix4x4f local = edit.transform() == null
+                    ? null
+                    : node.localTransform().multiply(edit.transform());
+            patches.put(node.objectId(), new NodeEditPatch(edit.hidden(), local));
+        });
+        return patches;
     }
 
     /** Forget every edit at once, returning the scene to exactly what the file says. */

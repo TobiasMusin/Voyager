@@ -302,6 +302,177 @@ final class JtWriterTest {
         assertFalse(Files.exists(target), "a refused write still produced a file");
     }
 
+    /**
+     * The hub export path: rebuilding the logical scene graph from the hub's own tables must still read
+     * back as the same snapshot, so synthesis loses nothing the reader could see in the source.
+     */
+    @Test
+    void hubRoundTripPreservesEveryModelledFact() throws IOException {
+        for (Path fixture : GoldenSnapshotTest.resolveFixtures()) {
+            String key = GoldenSnapshotTest.fixtureKey(fixture);
+            GoldenSnapshotTest.Snapshot expected = GoldenSnapshotTest.takeSnapshot(fixture);
+            Path written = writeHubCopy(fixture);
+            try {
+                GoldenSnapshotTest.Snapshot actual = GoldenSnapshotTest.takeSnapshot(written);
+                assertEquals(expected, actual, () -> "Hub synthesis drift for " + key);
+            } finally {
+                deleteQuietly(written);
+            }
+        }
+    }
+
+    /** The rebuilt graph must not raise a diagnostic the source did not already raise. */
+    @Test
+    void hubRoundTripIntroducesNoNewDiagnostics() throws IOException {
+        for (Path fixture : GoldenSnapshotTest.resolveFixtures()) {
+            String key = GoldenSnapshotTest.fixtureKey(fixture);
+            Set<String> expected = diagnosticKeys(fixture);
+            Path written = writeHubCopy(fixture);
+            try {
+                Set<String> added = new HashSet<>(diagnosticKeys(written));
+                added.removeAll(expected);
+                assertTrue(added.isEmpty(), () -> "New diagnostics for " + key + ": " + added);
+            } finally {
+                deleteQuietly(written);
+            }
+        }
+    }
+
+    /**
+     * Synthesis must not be cosmetic: the rebuilt graph has to differ from the source segment, otherwise
+     * the writer could get away with copying the file. A node moved onto a transform it never had gains
+     * a logical element, so the rebuilt file carries one more node than the source.
+     */
+    @Test
+    void hubSynthesisRebuildsTheGraphRatherThanCopyingIt() throws IOException {
+        Path fixture = Path.of("src/main/resources/9.5/CoffeeMaker.jt").toAbsolutePath().normalize();
+        Path target = Files.createTempFile(scratchDir, "hub-move", ".jt");
+        int movedObjectId = -1;
+        Matrix4x4f movedWorld = null;
+        try (JtSnapshot snapshot = JtFile.open(fixture)) {
+            SceneSession session = SceneSession.of(snapshot);
+            for (SceneSession.SceneNode node : session.nodes()) {
+                if (node.isInstance() || node.parent() == null || !node.localTransform().isIdentity()) {
+                    continue;
+                }
+                movedObjectId = node.objectId();
+                // Read the world transform off the file before the edit lands, otherwise the delta
+                // is already folded in and would be counted twice.
+                Matrix4x4f shift = new Matrix4x4f(1, 0, 0, 4f,
+                        0, 1, 0, 0,
+                        0, 0, 1, 0,
+                        0, 0, 0, 1);
+                movedWorld = node.worldTransform().multiply(shift);
+                session.setTransform(node.id(), shift);
+                break;
+            }
+            assertTrue(movedObjectId >= 0, "no node without a transform to move");
+            JtWriter.writeHub(session, target);
+        }
+        try (JtSnapshot source = JtFile.open(fixture); JtSnapshot reread = JtFile.open(target)) {
+            assertTrue(reread.nodeCount() > source.nodeCount(),
+                    "the rebuilt graph has " + reread.nodeCount() + " nodes, the source has "
+                            + source.nodeCount() + ", so no element was synthesized");
+            NodeHandle moved = reread.byObjectId(movedObjectId);
+            assertNotNull(moved, "the moved node is missing from the written file");
+            assertMatrixClose(movedWorld, moved.worldTransform(),
+                    "the moved node reads back at " + moved.worldTransform());
+        } finally {
+            deleteQuietly(target);
+        }
+    }
+
+    /**
+     * The point of rebuilding the graph: edits made in a {@link SceneSession} reach the file. A hidden
+     * node and a moved node must come back hidden and moved, and everything else must be untouched.
+     */
+    @Test
+    void hubEditsReachTheWrittenFile() throws IOException {
+        Path fixture = Path.of("src/main/resources/9.5/CoffeeMaker.jt").toAbsolutePath().normalize();
+        Path target = Files.createTempFile(scratchDir, "hub-edits", ".jt");
+        NodeId hiddenId = null;
+        int hiddenObjectId = -1;
+        int movedObjectId = -1;
+        Matrix4x4f movedWorld = null;
+        try (JtSnapshot snapshot = JtFile.open(fixture)) {
+            SceneSession session = SceneSession.of(snapshot);
+            for (SceneSession.SceneNode node : session.nodes()) {
+                if (node.isInstance() || node.parent() == null) {
+                    continue;
+                }
+                if (hiddenId == null) {
+                    hiddenId = node.id();
+                    hiddenObjectId = node.objectId();
+                    session.setHidden(node.id(), true);
+                } else if (movedObjectId < 0 && !descendsFrom(node, hiddenId)) {
+                    movedObjectId = node.objectId();
+                    Matrix4x4f shift = new Matrix4x4f(1, 0, 0, 7.5f,
+                            0, 1, 0, -2.25f,
+                            0, 0, 1, 0,
+                            0, 0, 0, 1);
+                    // Read the world transform off the file before the edit lands, otherwise the delta
+                    // is already folded in and would be counted twice.
+                    movedWorld = node.worldTransform().multiply(shift);
+                    session.setTransform(node.id(), shift);
+                    break;
+                }
+            }
+            assertNotNull(hiddenId, "no non-root node to hide");
+            assertTrue(movedObjectId >= 0, "no unrelated node to move");
+            assertEquals(2, session.editCount());
+            JtWriter.writeHub(session, target);
+        }
+        // A node moved onto a transform it never had gains a logical element, so the rebuilt file has
+        // one more node than the source and the hub's indices shift. Object IDs are the stable handle.
+        try (JtSnapshot reread = JtFile.open(target)) {
+            NodeHandle hidden = reread.byObjectId(hiddenObjectId);
+            NodeHandle moved = reread.byObjectId(movedObjectId);
+            assertNotNull(hidden, "the hidden node is missing from the written file");
+            assertNotNull(moved, "the moved node is missing from the written file");
+            assertFalse(hidden.visible(), "the hidden node came back visible");
+            assertTrue(moved.visible(), "the moved node came back hidden");
+            assertMatrixClose(movedWorld, moved.worldTransform(),
+                    "the moved node reads back at " + moved.worldTransform());
+        } finally {
+            deleteQuietly(target);
+        }
+    }
+
+    /** Whether {@code node} is {@code ancestor} itself or below it. */
+    private static boolean descendsFrom(SceneSession.SceneNode node, NodeId ancestor) {
+        for (SceneSession.SceneNode current = node; current != null; current = current.parent()) {
+            if (current.id().equals(ancestor)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Compares two matrices elementwise. The hub composes a world transform as {@code parent * local},
+     * while baking an edit reassociates the product, so the two results may differ in the last bit.
+     */
+    private static void assertMatrixClose(Matrix4x4f expected, Matrix4x4f actual, String message) {
+        float[] a = expected.storage();
+        float[] b = actual.storage();
+        for (int i = 0; i < a.length; i++) {
+            float delta = Math.abs(a[i] - b[i]);
+            float scale = Math.max(1f, Math.abs(a[i]));
+            if (delta / scale > 1e-6f) {
+                fail(message + ", differs at slot " + i + ": " + a[i] + " vs " + b[i]);
+            }
+        }
+    }
+
+    /** Writes {@code fixture} through the hub path to a fresh scratch file and returns the target. */
+    private static Path writeHubCopy(Path fixture) throws IOException {
+        Path target = Files.createTempFile(scratchDir, tempPrefix(fixture) + "-hub", ".jt");
+        try (JtSnapshot snapshot = JtFile.open(fixture)) {
+            JtWriter.writeHub(SceneSession.of(snapshot), target);
+        }
+        return target;
+    }
+
     /** Writes {@code fixture} to a fresh scratch file and returns the target. */
     private static Path writeCopy(Path fixture, boolean recomputeOffsets) throws IOException {
         Path target = Files.createTempFile(scratchDir, tempPrefix(fixture), ".jt");

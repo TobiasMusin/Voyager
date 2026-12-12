@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.zip.DataFormatException;
+import java.util.zip.Deflater;
 import java.util.zip.Inflater;
 
 import org.tinylog.Logger;
@@ -252,6 +253,36 @@ public final class SegmentCompression {
 			end--;
 		}
 		return end == data.length ? data : Arrays.copyOfRange(data, 0, end);
+	}
+
+	/**
+	 * DEFLATE {@code data} behind a zlib header, the codec pair
+	 * {@link #readSegmentPayload} reads as flag 2 / algorithm 2. Producers store the
+	 * bulk segments this way, and a payload a writer builds itself has to be
+	 * compressed too: an uncompressed logical scene graph runs five to nine times
+	 * the stored size of the segment it replaces.
+	 *
+	 * <p>The zlib wrapper is deliberate. {@link #isZlibSignature} recognises it, so
+	 * {@link #inflate} takes the same path it takes for a file read off disk.</p>
+	 */
+	public static byte[] deflate(byte[] data) {
+		Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION);
+		try {
+			deflater.setInput(data);
+			deflater.finish();
+			ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(1024, data.length / 2));
+			byte[] block = new byte[8192];
+			while (!deflater.finished()) {
+				int written = deflater.deflate(block);
+				if (written == 0) {
+					break;
+				}
+				out.write(block, 0, written);
+			}
+			return out.toByteArray();
+		} finally {
+			deflater.end();
+		}
 	}
 
 	/** Absolute copy of {@code length} bytes at {@code startIndex}, order independent. */

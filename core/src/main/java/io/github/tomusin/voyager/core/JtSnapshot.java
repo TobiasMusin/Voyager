@@ -7,6 +7,7 @@ import java.lang.foreign.MemorySegment;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -367,6 +368,18 @@ public final class JtSnapshot implements AutoCloseable {
 
     int objectId(NodeId id) {
         return objectIdByIndex[id.index()];
+    }
+
+    /** Hub index owning {@code objectId}, or -1 when no node carries it. */
+    int indexOfObjectId(int objectId) {
+        NodeId id = byObjectId.get(objectId);
+        return id == null ? -1 : id.index();
+    }
+
+    /** Child object ids of node {@code index}, in the order the hub stores them. */
+    int[] childObjectIdsOf(int index) {
+        int first = firstChild[index];
+        return Arrays.copyOfRange(childSlots, first, first + childCount[index]);
     }
 
     private synchronized MemorySegment fileMapping() {

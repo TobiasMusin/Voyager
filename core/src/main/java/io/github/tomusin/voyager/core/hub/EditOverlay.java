@@ -3,6 +3,7 @@ package io.github.tomusin.voyager.core.hub;
 import io.github.tomusin.voyager.core.Matrix4x4f;
 
 import java.util.Arrays;
+import java.util.function.ObjIntConsumer;
 
 /**
  * The edits of one {@link SceneSession}, keyed by node index.
@@ -106,6 +107,19 @@ final class EditOverlay {
 
     int size() {
         return size;
+    }
+
+    /**
+     * Calls {@code action} once per edited node, in no particular order. Exporters need to walk the
+     * whole overlay rather than probe it node by node; probing every node of a 100 000-node file to
+     * find the three edits a user made would cost more than the edits are worth.
+     */
+    void forEach(ObjIntConsumer<NodeEdit> action) {
+        for (int i = 0; i < keys.length; i++) {
+            if (keys[i] != EMPTY) {
+                action.accept(values[i], keys[i]);
+            }
+        }
     }
 
     boolean isEmpty() {
