@@ -4,6 +4,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
+import io.github.tomusin.voyager.core.Matrix4x4f;
+import io.github.tomusin.voyager.core.NodeId;
 import io.github.tomusin.voyager.core.hub.SceneSession;
 import io.github.tomusin.voyager.core.hub.SceneSession.SceneNode;
 import io.github.tomusin.voyager.core.geometry.MeshView;
@@ -39,7 +41,7 @@ public final class RenderScene {
         List<RenderSceneNode> sceneRoots = new ArrayList<>();
         for (SceneSession source : sources) {
             for (SceneNode sourceRoot : source.roots()) {
-                sceneRoots.add(buildNode(sourceRoot));
+                sceneRoots.add(buildNode(source, sourceRoot));
             }
         }
         return new RenderScene(sources, sceneRoots);
@@ -87,14 +89,57 @@ public final class RenderScene {
         select(nodes.get(nextIndex));
     }
 
-    public void toggleSelectedVisibility() {
+    /**
+     * Hides or shows the selected node. The edit lands on the session, so the draw list, the scene
+     * tree and a later export all see it.
+     */
+    public synchronized void toggleSelectedVisibility() {
         if (selectedNode != null) {
             selectedNode.setVisible(!selectedNode.visible());
         }
     }
 
+    /**
+     * Slides the selected node (and its subtree) by {@code (dx, dy, dz)} in its own axes. The step
+     * composes with the move already recorded for the node, so repeated nudges accumulate, and it
+     * never rewrites the matrix the file stores.
+     */
+    public synchronized void nudgeSelected(float dx, float dy, float dz) {
+        if (selectedNode == null) {
+            return;
+        }
+        SceneSession session = selectedNode.session();
+        NodeId id = selectedNode.sourceNode().id();
+        Matrix4x4f step = Matrix4x4f.translation(dx, dy, dz);
+        Matrix4x4f recorded = session.editTransform(id);
+        session.setTransform(id, recorded == null ? step : recorded.multiply(step));
+    }
+
+    /** Drops every edit on the selected node, restoring what the file says. */
+    public synchronized void resetSelected() {
+        if (selectedNode != null) {
+            selectedNode.session().clearEdit(selectedNode.sourceNode().id());
+        }
+    }
+
+    /** Drops the edits on every node of every session in the scene. */
+    public synchronized void discardAllEdits() {
+        for (SceneSession session : sessions) {
+            session.discardEdits();
+        }
+    }
+
+    /** How many nodes carry a viewer edit across the whole scene. */
+    public synchronized int editCount() {
+        int total = 0;
+        for (SceneSession session : sessions) {
+            total += session.editCount();
+        }
+        return total;
+    }
+
     /** Nodes to draw this frame, in tree order; a hidden node prunes its whole subtree. */
-    public List<RenderSceneNode> visibleGeometryNodes() {
+    public synchronized List<RenderSceneNode> visibleGeometryNodes() {
         List<RenderSceneNode> geometryNodes = new ArrayList<>();
         for (RenderSceneNode root : roots) {
             collectVisibleGeometry(root, geometryNodes);
@@ -102,10 +147,18 @@ public final class RenderScene {
         return geometryNodes;
     }
 
-    private static RenderSceneNode buildNode(SceneNode sourceNode) {
-        RenderSceneNode renderNode = new RenderSceneNode(sourceNode, decodeMesh(sourceNode));
+    /**
+     * The matrix one node draws with. Read through the scene's monitor because the control window
+     * writes edits from the Swing thread while the render loop reads them here.
+     */
+    public synchronized Matrix4x4f modelTransform(RenderSceneNode node) {
+        return node.modelTransform();
+    }
+
+    private static RenderSceneNode buildNode(SceneSession session, SceneNode sourceNode) {
+        RenderSceneNode renderNode = new RenderSceneNode(session, sourceNode, decodeMesh(sourceNode));
         for (SceneNode sourceChild : sourceNode.children()) {
-            renderNode.addChild(buildNode(sourceChild));
+            renderNode.addChild(buildNode(session, sourceChild));
         }
         return renderNode;
     }

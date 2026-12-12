@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -18,6 +19,8 @@ import org.junit.jupiter.api.Test;
 
 import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.JtSnapshot;
+import io.github.tomusin.voyager.core.JtWriter;
+import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.hub.SceneSession;
 
 /**
@@ -153,6 +156,158 @@ class RenderSceneTest {
 
             scene.selectNext(-1);
             assertSame(nodes.getLast(), scene.selectedNode(), "selection wraps around the tree");
+        }
+    }
+
+    @Test
+    void everyEditLivesOnTheSessionRatherThanTheViewerNode() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            SceneSession session = SceneSession.of(snapshot);
+            RenderScene scene = RenderScene.fromSession(session);
+            assertEquals(0, scene.editCount());
+
+            RenderSceneNode node = scene.nodes().get(0);
+            node.setVisible(false);
+
+            assertTrue(node.hiddenByEdit(), "the hide was not recorded as an edit");
+            assertEquals(1, scene.editCount(), "the session did not record the hide");
+            assertTrue(session.isEditedHidden(node.sourceNode().id()), "the session lost the hide");
+            assertSame(session, node.session());
+        }
+    }
+
+    @Test
+    void movingTheSelectedNodeStacksOnTopOfTheFilesTransform() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = sceneOf(snapshot);
+            RenderSceneNode node = scene.nodes().get(0);
+            Matrix4x4f fileTransform = node.sourceNode().fileWorldTransform();
+            assertTrue(scene.modelTransform(node).equals(fileTransform),
+                    "an unedited node should draw with the transform from the file");
+
+            scene.select(node);
+            scene.nudgeSelected(2.0f, 3.0f, -4.0f);
+
+            assertEquals(1, scene.editCount());
+            assertEquals(fileTransform, node.sourceNode().fileWorldTransform(),
+                    "moving a node must not touch what the file said");
+            Matrix4x4f moved = node.sourceNode().worldTransform();
+            assertFalse(moved.equals(fileTransform), "the world transform did not move");
+            assertEquals(moved, scene.modelTransform(node), "the draw transform is not the hub transform");
+
+            // A second nudge composes onto the first rather than replacing it.
+            scene.nudgeSelected(1.0f, 0.0f, 0.0f);
+            assertEquals(1, scene.editCount(), "two nudges of one node are one edit");
+            assertEquals(fileTransform.multiply(Matrix4x4f.translation(3.0f, 3.0f, -4.0f)),
+                    node.sourceNode().worldTransform(), "the nudges did not stack");
+        }
+    }
+
+    @Test
+    void resettingANodeAndDiscardingEditsRestoresTheFile() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = sceneOf(snapshot);
+            List<RenderSceneNode> nodes = scene.nodes();
+            RenderSceneNode first = nodes.get(0);
+            RenderSceneNode second = nodes.size() > 1 ? nodes.get(1) : first;
+
+            scene.select(first);
+            scene.nudgeSelected(5.0f, 0.0f, 0.0f);
+            first.setVisible(false);
+            if (second != first) {
+                scene.select(second);
+                scene.nudgeSelected(0.0f, 5.0f, 0.0f);
+            }
+            assertTrue(scene.editCount() >= 2, "expected an edit on each of two nodes");
+
+            scene.select(first);
+            scene.resetSelected();
+            assertEquals(first.sourceNode().fileWorldTransform(), first.sourceNode().worldTransform(),
+                    "resetting the node left a transform behind");
+            assertTrue(first.visible(), "resetting a node should show it again");
+
+            scene.discardAllEdits();
+            assertEquals(0, scene.editCount(), "discarding left edits behind");
+            for (RenderSceneNode node : nodes) {
+                assertEquals(node.sourceNode().fileWorldTransform(), node.sourceNode().worldTransform(),
+                        node.label() + " kept a transform edit");
+            }
+        }
+    }
+
+    @Test
+    void aViewerEditSurvivesIntoTheWrittenJt() throws IOException {
+        Path directory = Files.createTempDirectory("voyager-viewer-save");
+        Path target = directory.resolve("edited.jt");
+        try {
+            int movedId;
+            int hiddenId;
+            Matrix4x4f expectedWorld;
+            try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+                RenderScene scene = sceneOf(snapshot);
+                RenderSceneNode moved = scene.nodes().stream().filter(RenderSceneNode::hasGeometry).findFirst()
+                        .orElseThrow(() -> new AssertionError("the fixture has no geometry"));
+                RenderSceneNode hidden = scene.roots().stream()
+                        .filter(root -> !root.children().isEmpty())
+                        .filter(root -> !drawnIn(subtreeOf(root), scene.visibleGeometryNodes()).isEmpty())
+                        .filter(root -> !subtreeOf(root).contains(moved))
+                        .findFirst()
+                        .orElseThrow(() -> new AssertionError("no root whose subtree holds a mesh"));
+
+                expectedWorld = moved.sourceNode().worldTransform().multiply(Matrix4x4f.translation(10.0f, 0.0f,
+                        0.0f));
+                movedId = moved.objectId();
+                hiddenId = hidden.objectId();
+
+                scene.select(moved);
+                scene.nudgeSelected(10.0f, 0.0f, 0.0f);
+                hidden.setVisible(false);
+                assertEquals(2, scene.editCount());
+
+                JtWriter.writeHub(scene.sessions().get(0), target);
+                assertTrue(Files.isRegularFile(target), "no file was written");
+            }
+
+            // A moved node gains a transform element, so the rebuilt file has one more node than the
+            // source and the hub indices shift. Object ids are the stable handle across the round trip.
+            try (JtSnapshot roundTrip = JtFile.open(target)) {
+                SceneSession reloaded = SceneSession.of(roundTrip);
+                SceneSession.SceneNode movedAgain = reloaded.byObjectId(movedId);
+                SceneSession.SceneNode hiddenAgain = reloaded.byObjectId(hiddenId);
+                assertNotNull(movedAgain, "the moved node is missing from the written file");
+                assertNotNull(hiddenAgain, "the hidden node is missing from the written file");
+                assertMatrixClose(expectedWorld, movedAgain.worldTransform(),
+                        "the move did not reach the written file");
+                assertFalse(hiddenAgain.visible(), "the hide did not reach the written file");
+            }
+        } finally {
+            deleteQuietly(directory);
+        }
+    }
+
+    private static void assertMatrixClose(Matrix4x4f expected, Matrix4x4f actual, String message) {
+        float[] want = expected.storage();
+        float[] got = actual.storage();
+        for (int i = 0; i < want.length; i++) {
+            if (Math.abs(want[i] - got[i]) > 1e-5f) {
+                fail(message + System.lineSeparator() + "expected " + expected + System.lineSeparator() + "actual  "
+                        + actual);
+            }
+        }
+    }
+
+    private static void deleteQuietly(Path path) {
+        try {
+            if (Files.isDirectory(path)) {
+                try (var children = Files.list(path)) {
+                    for (Path child : children.toList()) {
+                        Files.deleteIfExists(child);
+                    }
+                }
+            }
+            Files.deleteIfExists(path);
+        } catch (IOException stillMapped) {
+            // Released when the mapping is garbage collected.
         }
     }
 

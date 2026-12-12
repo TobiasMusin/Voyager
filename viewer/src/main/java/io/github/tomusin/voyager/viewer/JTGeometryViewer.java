@@ -1,5 +1,6 @@
 package io.github.tomusin.voyager.viewer;
 
+import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.hub.SceneSession;
 
 import org.joml.Matrix4f;
@@ -49,6 +50,13 @@ public class JTGeometryViewer {
     // Geometry centre / extent for framing
     private float cx, cy, cz, extent;
 
+    // Uniform locations, resolved once per program so the draw loop never queries the driver
+    private int uMVPLocation, uModelLocation, uCameraPositionLocation, uCoordinateColorLocation,
+            uSelectedLocation;
+    // Must be a direct buffer: LWJGL hands the address straight to the driver, and a heap
+    // buffer would be passed as a bogus pointer.
+    private final FloatBuffer modelMatrixBuffer = memAllocFloat(16);
+
     private record GpuMesh(int vao, int vbo, int ibo, int vertexCount, int triangleIndexCount) { }
 
     // ───────── shaders ─────────
@@ -56,10 +64,12 @@ public class JTGeometryViewer {
             #version 330 core
             layout(location=0) in vec3 aPos;
             uniform mat4 uMVP;
+            uniform mat4 uModel;
             out vec3 vWorldPos;
             void main() {
-                gl_Position = uMVP * vec4(aPos, 1.0);
-                vWorldPos = aPos;
+                vec4 world = uModel * vec4(aPos, 1.0);
+                gl_Position = uMVP * world;
+                vWorldPos = world.xyz;
                 gl_PointSize = 6.0;
             }
             """;
@@ -280,6 +290,7 @@ public class JTGeometryViewer {
         String vs = substituteShaderConstants(VERT_SRC);
         String fs = substituteShaderConstants(FRAG_SRC);
         shaderProgram = createProgram(vs, fs);
+        resolveUniforms();
     }
 
     private void uploadScene() {
@@ -289,13 +300,20 @@ public class JTGeometryViewer {
         for (RenderSceneNode node : renderScene.visibleGeometryNodes()) {
             RenderMesh mesh = node.mesh();
             float[] positions = mesh.positions();
+            float[] model = node.modelTransform().storage();
             for (int index = 0; index < positions.length; index += 3) {
-                minX = Math.min(minX, positions[index]);
-                maxX = Math.max(maxX, positions[index]);
-                minY = Math.min(minY, positions[index + 1]);
-                maxY = Math.max(maxY, positions[index + 1]);
-                minZ = Math.min(minZ, positions[index + 2]);
-                maxZ = Math.max(maxZ, positions[index + 2]);
+                // Frame on where the mesh actually lands in the scene, so a moved or transformed
+                // node stays in view.
+                float x = positions[index], y = positions[index + 1], z = positions[index + 2];
+                float wx = model[0] * x + model[4] * y + model[8] * z + model[12];
+                float wy = model[1] * x + model[5] * y + model[9] * z + model[13];
+                float wz = model[2] * x + model[6] * y + model[10] * z + model[14];
+                minX = Math.min(minX, wx);
+                maxX = Math.max(maxX, wx);
+                minY = Math.min(minY, wy);
+                maxY = Math.max(maxY, wy);
+                minZ = Math.min(minZ, wz);
+                maxZ = Math.max(maxZ, wz);
             }
             sceneMeshes.put(node, uploadMesh(mesh));
         }
@@ -305,6 +323,16 @@ public class JTGeometryViewer {
         extent = Math.max(Math.max(maxX - minX, maxY - minY), maxZ - minZ);
         if (!Float.isFinite(extent) || extent < 1e-6f) extent = 1f;
         shaderProgram = createProgram(substituteShaderConstants(VERT_SRC), substituteShaderConstants(FRAG_SRC));
+        resolveUniforms();
+    }
+
+    /** Resolves the uniform locations once, so the frame loop only has to set them. */
+    private void resolveUniforms() {
+        uMVPLocation = glGetUniformLocation(shaderProgram, "uMVP");
+        uModelLocation = glGetUniformLocation(shaderProgram, "uModel");
+        uCameraPositionLocation = glGetUniformLocation(shaderProgram, "uCameraPosition");
+        uCoordinateColorLocation = glGetUniformLocation(shaderProgram, "uCoordinateColorMode");
+        uSelectedLocation = glGetUniformLocation(shaderProgram, "uSelected");
     }
 
     private GpuMesh uploadMesh(RenderMesh mesh) {
@@ -356,20 +384,23 @@ public class JTGeometryViewer {
             try (MemoryStack stack = stackPush()) {
                 FloatBuffer fb = stack.mallocFloat(16);
                 mvp.get(fb);
-                glUniformMatrix4fv(glGetUniformLocation(shaderProgram, "uMVP"), false, fb);
+                glUniformMatrix4fv(uMVPLocation, false, fb);
             }
             Matrix4f inverseView = new Matrix4f(view).invert();
             Vector3f cameraPosition = inverseView.getTranslation(new Vector3f());
-            glUniform3f(glGetUniformLocation(shaderProgram, "uCameraPosition"),
-                    cameraPosition.x, cameraPosition.y, cameraPosition.z);
-            glUniform1i(glGetUniformLocation(shaderProgram, "uCoordinateColorMode"), coordinateColorMode ? 1 : 0);
+            glUniform3f(uCameraPositionLocation, cameraPosition.x, cameraPosition.y, cameraPosition.z);
+            glUniform1i(uCoordinateColorLocation, coordinateColorMode ? 1 : 0);
 
             if (renderScene == null) {
+                setModelMatrix(Matrix4x4f.IDENTITY);
                 drawMesh(new GpuMesh(vao, vbo, ibo, vertexCount, triangleIndexCount), false);
             } else {
                 for (RenderSceneNode node : renderScene.visibleGeometryNodes()) {
                     GpuMesh mesh = sceneMeshes.get(node);
-                    if (mesh != null) drawMesh(mesh, node.selected());
+                    if (mesh != null) {
+                        setModelMatrix(renderScene.modelTransform(node));
+                        drawMesh(mesh, node.selected());
+                    }
                 }
             }
             glUseProgram(0);
@@ -379,9 +410,17 @@ public class JTGeometryViewer {
         }
     }
 
+    /** Uploads the matrix that places one node's mesh in the scene. */
+    private void setModelMatrix(Matrix4x4f transform) {
+        modelMatrixBuffer.clear();
+        modelMatrixBuffer.put(transform.storage());
+        modelMatrixBuffer.flip();
+        glUniformMatrix4fv(uModelLocation, false, modelMatrixBuffer);
+    }
+
     private void drawMesh(GpuMesh mesh, boolean selected) {
         glBindVertexArray(mesh.vao());
-        glUniform1i(glGetUniformLocation(shaderProgram, "uSelected"), selected ? 1 : 0);
+        glUniform1i(uSelectedLocation, selected ? 1 : 0);
         if (mesh.triangleIndexCount() > 0 && drawFaces) {
             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
             glDrawElements(GL_TRIANGLES, mesh.triangleIndexCount(), GL_UNSIGNED_INT, 0);
@@ -432,6 +471,7 @@ public class JTGeometryViewer {
         }
         sceneMeshes.clear();
         glDeleteProgram(shaderProgram);
+        memFree(modelMatrixBuffer);
 
         glfwFreeCallbacks(window);
         glfwDestroyWindow(window);

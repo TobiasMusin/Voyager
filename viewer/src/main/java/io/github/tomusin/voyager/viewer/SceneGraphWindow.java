@@ -3,17 +3,26 @@ package io.github.tomusin.voyager.viewer;
 import java.awt.BorderLayout;
 import java.awt.Dimension;
 import java.awt.event.MouseEvent;
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.function.Consumer;
 
 import javax.swing.BorderFactory;
+import javax.swing.Box;
+import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
+import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
+import javax.swing.JSpinner;
 import javax.swing.JTree;
+import javax.swing.SpinnerModel;
+import javax.swing.SpinnerNumberModel;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.ToolTipManager;
@@ -21,6 +30,9 @@ import javax.swing.tree.DefaultMutableTreeNode;
 import javax.swing.tree.DefaultTreeCellRenderer;
 
 import io.github.tomusin.voyager.core.Attributes;
+import io.github.tomusin.voyager.core.JtWriter;
+import io.github.tomusin.voyager.core.export.GltfExporter;
+import io.github.tomusin.voyager.core.hub.SceneSession;
 
 /** Swing control surface for inspecting and controlling the retained render scene. */
 final class SceneGraphWindow {
@@ -66,6 +78,7 @@ final class SceneGraphWindow {
         tree.setCellRenderer(new SceneNodeRenderer());
         for (int row = 0; row < tree.getRowCount(); row++) tree.expandRow(row);
         JLabel selection = new JLabel("No node selected", SwingConstants.LEFT);
+        JLabel status = new JLabel("No edits", SwingConstants.LEFT);
         tree.addTreeSelectionListener(event -> {
             Object value = ((DefaultMutableTreeNode) event.getPath().getLastPathComponent()).getUserObject();
             RenderSceneNode node = value instanceof RenderSceneNode sceneNode ? sceneNode : null;
@@ -74,13 +87,48 @@ final class SceneGraphWindow {
             tree.repaint();
         });
 
+        // Everything that changes the hub has to refresh the tree, the labels and the status line,
+        // because the drawing is now driven by the same edits an export writes.
+        Runnable refresh = () -> {
+            RenderSceneNode selected = scene.selectedNode();
+            selection.setText(selected == null ? "No node selected" : selected.label());
+            int edits = scene.editCount();
+            status.setText(edits == 0 ? "No edits" : edits + (edits == 1 ? " edited node" : " edited nodes"));
+            tree.repaint();
+        };
+
         JButton visibility = new JButton("Toggle Visibility");
         visibility.addActionListener(event -> {
             scene.toggleSelectedVisibility();
-            RenderSceneNode selected = scene.selectedNode();
-            selection.setText(selected == null ? "No node selected" : selected.label());
-            tree.repaint();
+            refresh.run();
         });
+        JButton resetNode = new JButton("Reset Node");
+        resetNode.addActionListener(event -> {
+            scene.resetSelected();
+            refresh.run();
+        });
+        JButton resetAll = new JButton("Reset All");
+        resetAll.addActionListener(event -> {
+            scene.discardAllEdits();
+            refresh.run();
+        });
+        JButton save = new JButton("Save");
+        save.addActionListener(event -> save(scene, status));
+
+        SpinnerModel stepModel = new SpinnerNumberModel(1.0, 0.001, 10000.0, 0.5);
+        JSpinner step = new JSpinner(stepModel);
+        step.setToolTipText("How far a move button slides the selected node");
+        step.setMaximumSize(new Dimension(70, 26));
+        step.setMinimumSize(new Dimension(70, 26));
+        JPanel move = new JPanel();
+        move.add(new JLabel("Move"));
+        move.add(step);
+        addAxisButton(move, scene, stepModel, refresh, "-X", -1, 0, 0);
+        addAxisButton(move, scene, stepModel, refresh, "+X", 1, 0, 0);
+        addAxisButton(move, scene, stepModel, refresh, "-Y", 0, -1, 0);
+        addAxisButton(move, scene, stepModel, refresh, "+Y", 0, 1, 0);
+        addAxisButton(move, scene, stepModel, refresh, "-Z", 0, 0, -1);
+        addAxisButton(move, scene, stepModel, refresh, "+Z", 0, 0, 1);
 
         JPanel controls = new JPanel();
         JButton reset = new JButton("Reset Camera");
@@ -100,16 +148,88 @@ final class SceneGraphWindow {
         controls.add(vertices);
         controls.add(visibility);
 
+        JPanel editRow = new JPanel();
+        editRow.add(move);
+        editRow.add(resetNode);
+        editRow.add(resetAll);
+        editRow.add(save);
+
+        JPanel south = new JPanel();
+        south.setLayout(new BoxLayout(south, BoxLayout.Y_AXIS));
+        JPanel statusRow = new JPanel(new BorderLayout());
+        statusRow.add(status, BorderLayout.WEST);
+        statusRow.add(Box.createHorizontalGlue(), BorderLayout.CENTER);
+        south.add(controls);
+        south.add(editRow);
+        south.add(statusRow);
+
         JPanel content = new JPanel(new BorderLayout(6, 6));
         content.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
         content.add(new JScrollPane(tree), BorderLayout.CENTER);
         content.add(selection, BorderLayout.NORTH);
-        content.add(controls, BorderLayout.SOUTH);
+        content.add(south, BorderLayout.SOUTH);
         frame.setContentPane(content);
         frame.setMinimumSize(new Dimension(420, 360));
-        frame.setSize(520, 600);
+        frame.setSize(560, 640);
         frame.setLocationByPlatform(true);
         frame.setVisible(true);
+    }
+
+    private static void addAxisButton(JPanel move, RenderScene scene, SpinnerModel stepModel, Runnable refresh,
+            String text, int dx, int dy, int dz) {
+        JButton button = new JButton(text);
+        button.addActionListener(event -> {
+            double amount = ((Number) stepModel.getValue()).doubleValue();
+            scene.nudgeSelected((float) (dx * amount), (float) (dy * amount), (float) (dz * amount));
+            refresh.run();
+        });
+        move.add(button);
+    }
+
+    /**
+     * Writes the scene back out. A file that was read as a JT goes back as a JT, edits included;
+     * anything else (a glTF import, which has no JT segments to reuse) goes out as glTF.
+     */
+    private void save(RenderScene scene, JLabel status) {
+        JFileChooser chooser = new JFileChooser();
+        chooser.setDialogTitle("Save scene");
+        SceneSession session = scene.sessions().get(0);
+        Path suggested = suggestedTarget(session);
+        if (suggested != null) {
+            chooser.setSelectedFile(new File(suggested.toString()));
+        }
+        if (chooser.showSaveDialog(frame) != JFileChooser.APPROVE_OPTION) {
+            return;
+        }
+        Path target = chooser.getSelectedFile().toPath();
+        try {
+            if (session.snapshot().isJtBacked()) {
+                JtWriter.writeHub(session, target);
+            } else {
+                GltfExporter.export(session, target);
+            }
+            status.setText("Saved " + target.getFileName());
+        } catch (IOException | RuntimeException exception) {
+            status.setText("Save failed: " + exception.getMessage());
+        }
+    }
+
+    /**
+     * Where a save would go by default: next to the source file with an {@code -edited} suffix, so a
+     * save never overwrites the file that is open. A glTF import goes out as glTF, since it has no
+     * JT segments to reuse.
+     */
+    private static Path suggestedTarget(SceneSession session) {
+        Path source = session.snapshot().path();
+        if (source == null) {
+            return null;
+        }
+        String name = source.getFileName().toString();
+        int dot = name.lastIndexOf('.');
+        String base = dot < 0 ? name : name.substring(0, dot);
+        String extension = session.snapshot().isJtBacked() ? (dot < 0 ? ".jt" : name.substring(dot)) : ".glb";
+        Path parent = source.toAbsolutePath().getParent();
+        return parent == null ? Path.of(base + "-edited" + extension) : parent.resolve(base + "-edited" + extension);
     }
 
     private static DefaultMutableTreeNode createTreeNode(RenderSceneNode sceneNode) {

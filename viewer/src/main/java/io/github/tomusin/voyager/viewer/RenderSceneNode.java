@@ -4,23 +4,27 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
+import io.github.tomusin.voyager.core.Matrix4x4f;
+import io.github.tomusin.voyager.core.hub.SceneSession;
 import io.github.tomusin.voyager.core.hub.SceneSession.SceneNode;
 
 /**
  * A viewer-owned node: the hub's node, plus the render state the viewer decides at runtime.
  *
- * <p>Structure and geometry come from the hub {@link SceneNode}; this class only tracks whether the
- * user hid the node and whether it is selected.</p>
+ * <p>Structure and geometry come from the hub {@link SceneNode}, and the two edits a viewer makes —
+ * hiding a node and moving it — are stored on the {@link SceneSession} rather than here, so what is
+ * drawn is exactly what an export writes. This class only tracks selection.</p>
  */
 public final class RenderSceneNode {
+    private final SceneSession session;
     private final SceneNode sourceNode;
     private final String label;
     private final List<RenderSceneNode> children = new ArrayList<>();
     private final RenderMesh mesh;
-    private volatile boolean userVisible = true;
     private volatile boolean selected;
 
-    RenderSceneNode(SceneNode sourceNode, RenderMesh mesh) {
+    RenderSceneNode(SceneSession session, SceneNode sourceNode, RenderMesh mesh) {
+        this.session = Objects.requireNonNull(session, "session");
         this.sourceNode = Objects.requireNonNull(sourceNode, "sourceNode");
         this.label = createLabel(sourceNode);
         this.mesh = mesh;
@@ -54,13 +58,33 @@ public final class RenderSceneNode {
         return mesh;
     }
 
-    /** True unless the user hid this node or the file hid it (or either of them hid an ancestor). */
-    public boolean visible() {
-        return userVisible && sourceNode.visible();
+    /** The session this node belongs to; the viewer's edits are recorded on it. */
+    public SceneSession session() {
+        return session;
     }
 
+    /** True unless the user hid this node or the file hid it (or either of them hid an ancestor). */
+    public boolean visible() {
+        return sourceNode.visible();
+    }
+
+    /** Hides or shows the node by editing the session, so the change also reaches an export. */
     public void setVisible(boolean visible) {
-        this.userVisible = visible;
+        session.setHidden(sourceNode.id(), !visible);
+    }
+
+    /** True when the node is hidden by a viewer edit rather than by a flag in the file. */
+    public boolean hiddenByEdit() {
+        return session.isEditedHidden(sourceNode.id());
+    }
+
+    /**
+     * The matrix the mesh is drawn with. Mesh vertices are stored in the node's own space, so this
+     * is what places them in the scene; it folds the viewer's move on top of the transform the file
+     * stores.
+     */
+    public Matrix4x4f modelTransform() {
+        return sourceNode.worldTransform();
     }
 
     public boolean selected() {
