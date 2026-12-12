@@ -113,7 +113,11 @@ public final class SceneSession {
      */
     boolean visibleByEdits(NodeHandle handle) {
         NodeId id = handle.id();
-        while (true) {
+        // A well-formed snapshot is a tree, so the chain is at most nodeCount() links long. Counting
+        // the steps keeps a file that links a node into its own ancestor from spinning here forever:
+        // a hide anywhere on the chain is still seen on the first lap, and a chain that never ends
+        // is treated as unhidden.
+        for (int steps = Math.max(snapshot.nodeCount(), 1); steps > 0; steps--) {
             if (overlay.isHidden(id.index())) {
                 return false;
             }
@@ -123,6 +127,7 @@ public final class SceneSession {
             }
             id = parent.id();
         }
+        return true;
     }
 
     // --- handles -----------------------------------------------------------------------------

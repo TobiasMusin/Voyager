@@ -199,6 +199,34 @@ class SceneSessionTest {
     }
 
     /**
+     * A snapshot can hold a loop: the builder links a node to whichever node asks for it first, so
+     * two nodes that each name the other as a child end up as a two-node cycle that is still
+     * reachable from a root. {@code visibleByEdits} walks the parent chain, so it has to stop on its
+     * own rather than spin forever.
+     */
+    @Test
+    void aNodeLinkedIntoItsOwnAncestorStillAnswersForVisibility() {
+        SnapshotBuilder builder = new SnapshotBuilder();
+        builder.addNode(1, NodeKind.ASSEMBLY, "top", "GROUP_NODE_ELEMENT", "g1", null, null);
+        builder.addNode(2, NodeKind.ASSEMBLY, "below", "GROUP_NODE_ELEMENT", "g2", null, null);
+        builder.addNode(3, NodeKind.SHAPE, "leaf", "TRI_STRIP_SET_SHAPE_NODE_ELEMENT", "g3", null, null);
+        builder.linkChildren(1, new int[] { 2, 3 });
+        builder.linkChildren(2, new int[] { 1 });
+        builder.setRoots(new int[] { 1 });
+        try (JtSnapshot snapshot = builder.build(java.nio.file.Path.of("synthetic-loop.jt"), null,
+                JtReadOptions.defaults())) {
+            SceneSession session = SceneSession.of(snapshot);
+
+            assertTrue(session.byObjectId(3).visible());
+            assertTrue(session.byObjectId(2).visible(), "both nodes of the loop");
+
+            session.setHidden(session.byObjectId(2).id(), true);
+            assertFalse(session.byObjectId(3).visible(), "hidden through the loop");
+            assertFalse(session.byObjectId(1).visible(), "hidden through its own child");
+        }
+    }
+
+    /**
      * Root (1) with a partition (2) holding a shape (3), a part (6) that stays visible, and a part
      * (4) the file hid which holds a part (5). Node 3 carries a non-identity local transform, so it
      * also exercises the world-transform table the session composes its deltas onto.
