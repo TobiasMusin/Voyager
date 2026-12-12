@@ -6,9 +6,16 @@ import java.lang.foreign.MemorySegment;
  * One of a document's byte stores: the GLB BIN chunk, the base64 payload of a data URI, or the
  * contents of a sidecar file named by a relative URI.
  *
- * <p>The bytes are held where they were read into, in the {@link SceneGraph}'s arena, so a 250 MB
- * buffer costs one off-heap allocation and nothing on the Java heap. {@code uri} is kept verbatim
- * so re-exporting a document names the same source it came from.
+ * <p>A small buffer is copied into the {@link SceneGraph}'s arena, so it costs one off-heap
+ * allocation and nothing on the Java heap, and {@link SceneGraph#close()} releases it. A buffer from
+ * a file at or above {@code GltfImporter}'s mapping threshold is a read-only memory mapping of the
+ * file instead: it is demand paged, so only the pages an accessor actually reads become resident,
+ * and the cost of a 250 MB payload is the pages touched rather than the whole payload. A mapping is
+ * not in the arena, so closing the graph does not unmap it; it is released when the buffer's cleaner
+ * runs. That is why the threshold exists: below it the page faults cost more than the copy is worth,
+ * and the arena stays the single place the bytes live.
+ *
+ * <p>{@code uri} is kept verbatim so re-exporting a document names the same source it came from.
  *
  * @param index     position in the document's {@code buffers} array
  * @param name      optional document name, may be null
