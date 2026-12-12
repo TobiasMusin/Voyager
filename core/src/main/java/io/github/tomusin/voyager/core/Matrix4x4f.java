@@ -26,6 +26,14 @@ public record Matrix4x4f(float m00, float m10, float m20, float m30,
     }
 
     /**
+     * A pure shift by {@code (dx, dy, dz)}. Multiplying a node's transform delta by this nudges the
+     * node without touching the matrix the file stores, which is how a viewer drags a node.
+     */
+    public static Matrix4x4f translation(float dx, float dy, float dz) {
+        return new Matrix4x4f(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, dx, dy, dz, 1);
+    }
+
+    /**
      * Returns {@code this * other}: applying the result to a point applies {@code other} first,
      * then this matrix. Composing a node's transform with its parent's is therefore
      * {@code parent.localTransform().multiply(child.localTransform())}.

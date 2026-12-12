@@ -2,6 +2,7 @@ package io.github.tomusin.voyager.core;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
@@ -60,6 +61,16 @@ class Matrix4x4fTest {
         // Applying world to a point must equal applying child first, then parent.
         float[] p = { 1, 1, 1 };
         assertArrayEquals(apply(parent, apply(child, p)), apply(world, p), 1e-6f);
+    }
+
+    /** The factory is the viewer's nudge: it must match the hand-written matrix and shift a point. */
+    @Test
+    void translationFactoryShiftsAPoint() {
+        Matrix4x4f move = Matrix4x4f.translation(2, -3, 4);
+        assertEquals(translation(2, -3, 4), move);
+        assertFalse(move.isIdentity());
+        assertArrayEquals(new float[] { 3, -2, 5 }, apply(move, new float[] { 1, 1, 1 }), 1e-6f);
+        assertEquals(Matrix4x4f.IDENTITY, Matrix4x4f.translation(0, 0, 0));
     }
 
     @Test
