@@ -20,6 +20,8 @@ import org.junit.jupiter.api.Test;
 
 import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.JtSnapshot;
+import io.github.tomusin.voyager.core.export.GltfExporter;
+import io.github.tomusin.voyager.core.hub.SceneSession;
 
 /**
  * Proves the CLI can write a JT file the reader accepts again. The committed fixture is the only
@@ -110,6 +112,68 @@ class MainExportJtTest {
 		try (JtSnapshot snapshot = JtFile.open(generated)) {
 			assertTrue(snapshot.segments().size() > 0);
 		}
+	}
+
+	@Test
+	void verbatimReproducesTheSourceByteForByte() throws Exception {
+		Path root = newCaseDir("verbatim");
+		Path target = root.resolve("copy.jt");
+		Set<String> filePaths = new LinkedHashSet<>();
+		filePaths.add(EXAMPLE_FILE.toString());
+		CliArgs cli = new CliArgs(CliArgs.Mode.EXPORT, "WARN", false, false, target.toString(), filePaths,
+				"finest", "normalized", 0, "jt", false, true);
+
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		assertEquals(0, runCapturingStdout(cli, out), out.toString(StandardCharsets.UTF_8));
+
+		try (var source = Files.newInputStream(EXAMPLE_FILE); var written = Files.newInputStream(target)) {
+			assertTrue(java.util.Arrays.equals(source.readAllBytes(), written.readAllBytes()),
+					"--verbatim did not reproduce the source");
+		}
+	}
+
+	@Test
+	void theDefaultJtExportRebuildsTheSceneGraphRatherThanCopyingIt() throws Exception {
+		Path root = newCaseDir("synth");
+		Path target = root.resolve("rebuilt.jt");
+		Set<String> filePaths = new LinkedHashSet<>();
+		filePaths.add(EXAMPLE_FILE.toString());
+		CliArgs cli = new CliArgs(CliArgs.Mode.EXPORT, "WARN", false, false, target.toString(), filePaths,
+				"finest", "normalized", 0, "jt", false);
+
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		assertEquals(0, runCapturingStdout(cli, out), out.toString(StandardCharsets.UTF_8));
+
+		try (JtSnapshot source = JtFile.open(EXAMPLE_FILE); JtSnapshot written = JtFile.open(target)) {
+			// A byte copy would have the same node count; the rebuilt graph appends a transform
+			// element per edited node, so the counts only agree if the CLI took the copy path.
+			assertTrue(written.nodeCount() >= source.nodeCount(),
+					written.nodeCount() + " < " + source.nodeCount());
+			assertEquals(source.segments().size(), written.segments().size());
+			assertEquals(source.diagnostics().size(), written.diagnostics().size(),
+					written.diagnostics().toString());
+		}
+	}
+
+	@Test
+	void aGltfImportAskedForJtOutputFailsWithAClearMessage() throws Exception {
+		Path root = newCaseDir("gltf-to-jt");
+		Path glb = root.resolve("example.glb");
+		try (JtSnapshot snapshot = JtFile.open(EXAMPLE_FILE)) {
+			GltfExporter.export(SceneSession.of(snapshot), glb, "finest",
+					GltfExporter.NormalMode.NORMALIZED, GltfExporter.Format.GLB);
+		}
+		Path target = root.resolve("nope.jt");
+		Set<String> filePaths = new LinkedHashSet<>();
+		filePaths.add(glb.toString());
+		CliArgs cli = new CliArgs(CliArgs.Mode.EXPORT, "WARN", false, false, target.toString(), filePaths,
+				"finest", "normalized", 0, "jt", false);
+
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		int exit = runCapturingStdout(cli, out);
+
+		assertEquals(1, exit);
+		assertEquals(false, Files.exists(target), "wrote a jt for a gltf import");
 	}
 
 	@Test

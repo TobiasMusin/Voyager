@@ -7,14 +7,21 @@ import java.nio.file.Path;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
-public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verbose, String outputFile, Set<String> filePaths, String lod, String normals, int threads, String format, boolean recursive) {
+public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verbose, String outputFile, Set<String> filePaths, String lod, String normals, int threads, String format, boolean recursive, boolean verbatim) {
 
 	public enum Mode { PARSE, RENDER, EXPORT, IMPORT }
 
 	/** Convenience constructor for callers that don't care about normal handling or thread counts. */
 	public CliArgs(Mode mode, String logLevel, boolean parallel, boolean verbose, String outputFile,
 			Set<String> filePaths, String lod) {
-		this(mode, logLevel, parallel, verbose, outputFile, filePaths, lod, "normalized", 0, null, false);
+		this(mode, logLevel, parallel, verbose, outputFile, filePaths, lod, "normalized", 0, null, false, false);
+	}
+
+	/** Convenience constructor for callers that don't care about how a JT export is written. */
+	public CliArgs(Mode mode, String logLevel, boolean parallel, boolean verbose, String outputFile,
+			Set<String> filePaths, String lod, String normals, int threads, String format, boolean recursive) {
+		this(mode, logLevel, parallel, verbose, outputFile, filePaths, lod, normals, threads, format, recursive,
+				false);
 	}
 	
 	static CliArgs parse(String[] args) {
@@ -52,9 +59,14 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 		// the directory they are meant to affect: --recursive decides how deep to look, and the mode
 		// decides whether a directory holds .jt files or .glb/.gltf files.
 		boolean recursive = false;
+		// How a .jt export is written. By default the writer rebuilds the logical scene graph from the
+		// scene Voyager holds, so anything changed in this run reaches the file. --verbatim keeps the
+		// older behaviour of reproducing every source byte, which is faster but ignores any edits.
+		boolean verbatim = false;
 		Mode requestedMode = null;
 		for (String arg : args) {
 			if (arg.equalsIgnoreCase("--recursive")) recursive = true;
+			if (arg.equalsIgnoreCase("--verbatim")) verbatim = true;
 			switch (arg.toLowerCase()) {
 				case "--parse", "-p" -> requestedMode = Mode.PARSE;
 				case "--render", "-r" -> requestedMode = Mode.RENDER;
@@ -84,6 +96,7 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 				case "--import" -> mode = Mode.IMPORT;
 				case "--parallel" -> parallel = true;
 				case "--recursive" -> { /* picked up by the pre-scan above */ }
+				case "--verbatim" -> { /* picked up by the pre-scan above */ }
 				case "--threads" -> {
 					if (i + 1 < args.length) {
 						try {
@@ -181,7 +194,8 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 			System.exit(1);
 		}
 
-		return new CliArgs(mode, logLevel, parallel, verbose, outputFile, filePaths, lod, normals, threads, format, recursive);
+		return new CliArgs(mode, logLevel, parallel, verbose, outputFile, filePaths, lod, normals, threads, format,
+				recursive, verbatim);
 	}
 
 	private static boolean hasExtension(String path, String[] extensions) {
@@ -235,13 +249,17 @@ public record CliArgs(Mode mode, String logLevel, boolean parallel, boolean verb
 			                        many files are decoded at once.
 			  --format FMT          Export container for --export: "glb" (default, binary container
 			                        with raw vertex bytes), "gltf" (JSON container with the vertex
-			                        data base64-embedded) or "jt" (write a JT file: the header, table
-			                        of contents and every segment byte of the source, so the result
-			                        reads back as the same scene). For glb and gltf, if --format is
-			                        omitted the output file's extension decides (.glb or .gltf),
-			                        falling back to glb. A .jt output extension selects "jt".
-			                        "jt" needs a JT source: a scene imported from glTF has no JT
-			                        segments to reproduce.
+			                        data base64-embedded) or "jt" (write a JT file, see --verbatim).
+			                        For glb and gltf, if --format is omitted the output file's
+			                        extension decides (.glb or .gltf), falling back to glb. A .jt
+			                        output extension selects "jt".
+			  --verbatim            Write a .jt file by reproducing every header, table of contents
+			                        and segment byte of the source, so the result reads back as the
+			                        identical file. Without this flag the logical scene graph is
+			                        rebuilt from the scene Voyager holds, which is what carries any
+			                        edits made in this run. Only affects .jt output. A .jt export
+			                        needs a JT source: a scene imported from glTF has no JT segments
+			                        to write, so export it as glb or gltf.
 			""");
 	}
 }

@@ -181,7 +181,7 @@ public class Main {
 					renderer.get().showScene(sessions);
 				}
 				case EXPORT -> {
-					if (writesJt(cli)) return exportJt(cli, snapshots);
+					if (writesJt(cli)) return exportJt(cli, sessions);
 					Path outDir = cli.outputFile() != null ? Path.of(cli.outputFile()) : null;
 					boolean outIsDir = outDir != null && Files.isDirectory(outDir);
 					GltfExporter.NormalMode normalMode = GltfExporter.NormalMode.parse(cli.normals());
@@ -241,19 +241,24 @@ public class Main {
 	}
 
 	/**
-	 * Writes each snapshot back out as a JT file. The output name follows the glTF path: {@code -o} names
+	 * Writes each scene back out as a JT file. The output name follows the glTF path: {@code -o} names
 	 * the file when exactly one input was read and is a directory otherwise, and with no {@code -o} the
 	 * file lands next to its input with a {@code .jt} extension.
+	 *
+	 * <p>By default the logical scene graph is rebuilt from the scene Voyager holds, so edits made in
+	 * this run reach the file. {@code --verbatim} reproduces the source segments byte for byte instead,
+	 * which is faster but ignores any edits.
 	 */
-	private static int exportJt(CliArgs cli, List<JtSnapshot> snapshots) {
+	private static int exportJt(CliArgs cli, List<SceneSession> sessions) {
 		Path outPath = cli.outputFile() != null ? Path.of(cli.outputFile()) : null;
 		boolean outIsDir = outPath != null && Files.isDirectory(outPath);
-		if (outPath != null && !outIsDir && snapshots.size() > 1) {
-			Logger.error("--output naming a single .jt file needs exactly one input file, got {}", snapshots.size());
+		if (outPath != null && !outIsDir && sessions.size() > 1) {
+			Logger.error("--output naming a single .jt file needs exactly one input file, got {}", sessions.size());
 			return 1;
 		}
 		int failed = 0;
-		for (JtSnapshot snapshot : snapshots) {
+		for (SceneSession session : sessions) {
+			JtSnapshot snapshot = session.snapshot();
 			Path input = snapshot.path();
 			Path target;
 			if (outPath != null && !outIsDir) {
@@ -270,8 +275,20 @@ public class Main {
 				failed++;
 				continue;
 			}
+			if (!snapshot.isJtBacked()) {
+				// Writing a JT file means reproducing JT segments. A scene built from glTF has none,
+				// and building them from scratch needs a shape segment encoder Voyager does not have.
+				Logger.error("Cannot write {} as JT: {} was imported, not read as a JT file. Export it as glb or gltf instead.",
+						target, input);
+				failed++;
+				continue;
+			}
 			try {
-				JtWriter.write(snapshot, target);
+				if (cli.verbatim()) {
+					JtWriter.write(snapshot, target);
+				} else {
+					JtWriter.writeHub(session, target);
+				}
 				Logger.info("Wrote: {}", target);
 			} catch (JtParseException e) {
 				Logger.error(e, "Failed to write {}: {}", target, e.getMessage());
