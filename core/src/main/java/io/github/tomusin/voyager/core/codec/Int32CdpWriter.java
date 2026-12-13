@@ -62,10 +62,10 @@ final class Int32CdpWriter {
      * Writes the mark-2 code text in its fixed-range form: a range flag, the minimum and maximum
      * as nibble chains, then every value as an unsigned field as wide as the range needs.
      *
-     * <p>The variable-range branch exists only for values whose span does not fit in a signed
-     * {@code I32}. Topology symbols are small counts, and the raw coordinate words are stored as
-     * lag-1 differences, which keeps their span inside that bound; a stream that would exceed it is
-     * rejected rather than silently mis-encoded.
+     * <p>The range is measured in two's complement, exactly as the reader counts it, so a stream
+     * whose values span the whole {@code I32} range (raw IEEE-754 words, for instance) widens to 32
+     * bits and is read back with the same wraparound. The variable-range branch is therefore never
+     * needed for the JT 10.x files this writer produces.
      */
     private static void writeFixedRange(BitWriter bits, int[] values) {
         int min = values[0];
@@ -77,16 +77,12 @@ final class Int32CdpWriter {
             if (value > max) {
                 max = value;
             }
-            if (Integer.toUnsignedLong(max - min) > Integer.MAX_VALUE) {
-                throw new IllegalArgumentException(
-                        "Code text range " + min + " to " + max + " does not fit the fixed-range form");
-            }
         }
         int span = max - min;
         bits.bit(false);
         bits.nibbler(min);
         bits.nibbler(max);
-        int width = span == 0 ? 0 : 32 - Integer.numberOfLeadingZeros(span);
+        int width = 32 - Integer.numberOfLeadingZeros(span);
         for (int value : values) {
             bits.u(value - min, width);
         }
