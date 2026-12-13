@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -15,6 +16,10 @@ import java.util.Objects;
 
 import io.github.tomusin.voyager.core.geometry.GeometryRef;
 import io.github.tomusin.voyager.fileRecords.FileHeaderRecord;
+import io.github.tomusin.voyager.pmi.PmiManagerContent;
+import io.github.tomusin.voyager.segments.DataSegmentType;
+import io.github.tomusin.voyager.utils.BitByteBuffer;
+import io.github.tomusin.voyager.utils.SegmentCompression;
 
 /**
  * An immutable, fully decoded snapshot of one JT file.
@@ -114,6 +119,7 @@ public final class JtSnapshot implements AutoCloseable {
 
     private MemorySegment fileMapping;
     private boolean closed;
+    private List<PmiManagerContent> pmiContent;
 
     JtSnapshot(Path path, FileHeaderRecord fileHeader, JtReadOptions options, SnapshotBuilder builder,
                boolean jtBacked,
@@ -323,6 +329,37 @@ public final class JtSnapshot implements AutoCloseable {
     /** PMI segments in the file and the nodes that own them; annotation bytes stay lazy. */
     public PmiStore pmi() {
         return pmi;
+    }
+
+    /**
+     * Decoded PMI Manager content of every PMI Data segment, in file order. Decoding happens on the
+     * first call and is cached, so opening a PMI-heavy file stays as cheap as it was before this
+     * accessor existed. A segment that cannot be decompressed contributes nothing; an element whose
+     * body cannot be framed contributes an {@link PmiManagerContent#isComplete() incomplete} result
+     * with the reason in {@link PmiManagerContent#failure()}, so damaged annotations never fail a
+     * file. Returns an empty list for a file without PMI or for an imported snapshot.
+     */
+    public synchronized List<PmiManagerContent> pmiContent() {
+        if (pmiContent != null) {
+            return pmiContent;
+        }
+        List<PmiManagerContent> decoded = new ArrayList<>();
+        if (jtBacked) {
+            FileHeaderRecord header = fileHeader;
+            for (SegmentInfo segment : pmi.pmiSegments()) {
+                ByteBuffer raw = rawSegment(segment).asByteBuffer().order(header.fileByteOrder());
+                byte[] payload = SegmentCompression.readSegmentPayload(raw, 0, segment.length(),
+                        DataSegmentType.PMI_DATA.getTypeId());
+                if (payload == null) {
+                    continue;
+                }
+                BitByteBuffer buffer = new BitByteBuffer(ByteBuffer.wrap(payload).order(header.fileByteOrder()));
+                buffer.setMajorVersion(header.majorVersion());
+                decoded.addAll(PmiManagerContent.decodeSegment(buffer));
+            }
+        }
+        pmiContent = List.copyOf(decoded);
+        return pmiContent;
     }
 
     /** Non-fatal problems found while reading: unsupported elements, damaged geometry, etc. */
