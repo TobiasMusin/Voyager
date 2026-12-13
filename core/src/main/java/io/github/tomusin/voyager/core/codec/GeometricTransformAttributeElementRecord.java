@@ -14,15 +14,21 @@ import io.github.tomusin.voyager.utils.ReadNodesFromBufferUtils;
  * column-major, which is the layout {@link Matrix4x4f} already uses.
  *
  * <p>Version numbers are two bytes up to JT 9.x and one byte from JT 10.0 on; the {@code f64}
- * matrix slots are used from JT 9.5 on. JT 10.x additionally pads the element with a four-byte
- * trailer, which is why {@link #jtEndIndex()} reports the end of the element rather than the end of
- * the last matrix slot.
+ * matrix slots are used from JT 9.5 on.
+ *
+ * <p>The element ends with the shared {@link BaseAttributeDataFieldsV2Record}, which is written only
+ * when the base attribute version number is two or higher. That gate is the version byte, not the
+ * file version: JT 10.x files whose transform elements declare base version 1 stop after the last
+ * matrix slot, and the four-byte palette index only appears when the element declares version 2.
+ * {@link #jtEndIndex()} therefore reports the end of the element rather than the end of the last
+ * matrix slot.
  */
 public record GeometricTransformAttributeElementRecord(
         BaseAttributeDataRecord baseAttributeDataRecord,
         int versionNumber,
         int storedFlags,
         Matrix4x4f transform,
+        BaseAttributeDataFieldsV2Record baseAttributeDataFieldsV2Record,
         int jtEndIndex) implements BufferDeserializable {
 
     /** Number of matrix slots in the presence mask. */
@@ -56,9 +62,15 @@ public record GeometricTransformAttributeElementRecord(
             mask >>>= 1;
         }
 
-        // JT 10.x pads the element with a four-byte trailer after the matrix slots, so report the
-        // end of the element rather than the end of the last slot. The logical element header sits
-        // directly before the body and carries the element length.
+        // The shared V2 base fields close the element when the base attribute version says so.
+        BaseAttributeDataFieldsV2Record baseFieldsV2 = null;
+        if (baseAttribute.versionNumber() >= 2) {
+            baseFieldsV2 = BaseAttributeDataFieldsV2Record.fromByteBuffer(buffer, cursor);
+            cursor = baseFieldsV2.jtEndIndex();
+        }
+
+        // Writers may pad the element beyond the modelled fields, so prefer the end declared by the
+        // logical element header that sits directly before the body.
         int elementHeaderStart = startIndex - ELEMENT_HEADER_BYTES;
         int elementEnd = cursor;
         if (elementHeaderStart >= 0) {
@@ -73,6 +85,7 @@ public record GeometricTransformAttributeElementRecord(
                 versionNumber,
                 storedFlags,
                 toMatrix(matrix),
+                baseFieldsV2,
                 elementEnd);
     }
 

@@ -1,6 +1,7 @@
 package io.github.tomusin.voyager.core.codec;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.ByteBuffer;
@@ -15,8 +16,9 @@ import io.github.tomusin.voyager.utils.BitByteBuffer;
  * Attribute elements store their version numbers as I16 (2 bytes) in JT 9.x and below and as U8
  * (1 byte) from JT 10.0 on, and their tails are version dependent: the shared base only carries
  * the final-flags word from JT 10.0 on, materials switch their scalar tail between the JT 9.x and
- * JT 10.x shapes, and JT 10.x transform elements are padded with a four-byte trailer. Reading any
- * of these with a fixed layout silently misaligns every following field.
+ * JT 10.x shapes, and the shared palette-index fields are written by both materials and transforms
+ * only once the element declares base attribute version 2. Reading any of these with a fixed layout
+ * silently misaligns every following field.
  *
  * <p>The layouts asserted here are the ones observed byte-for-byte in real JT 9.5 and JT 10.x
  * logical segments.</p>
@@ -107,7 +109,7 @@ class AttributeElementLayoutTest {
 
 	@Test
 	void transformAttributeDecodesInJt10() {
-		// ver(u8) | state(u8) | inhibit(u32) | final(u32) | ver2(u8) | mask(u16) | f64 slots | trailer
+		// ver(u8) | state(u8) | inhibit(u32) | final(u32) | ver2(u8) | mask(u16) | f64 slots | palette(u32)
 		ByteBuffer buf = body(41);
 		buf.put((byte) 2);
 		buf.put((byte) 0);
@@ -118,7 +120,7 @@ class AttributeElementLayoutTest {
 		buf.putDouble(1.0);
 		buf.putDouble(2.0);
 		buf.putDouble(3.0);
-		buf.putInt(0xFFFF_FFFF);                 // JT 10.x pads the element with a trailer
+		buf.putInt(0xFFFF_FFFF);                 // palette index -1: the fallback palette entry
 		BitByteBuffer b = elementBuffer(buf.array(), TRANSFORM_GUID, 10);
 
 		GeometricTransformAttributeElementRecord record =
@@ -128,8 +130,33 @@ class AttributeElementLayoutTest {
 		assertEquals(1f, record.transform().m03());
 		assertEquals(2f, record.transform().m13());
 		assertEquals(3f, record.transform().m23());
-		// The end of the element, not the end of the last slot: the trailer is skipped.
-		assertEquals(ELEMENT_HEADER_BYTES + buf.capacity(), record.jtEndIndex());
+		assertEquals(0xFFFF_FFFFL, record.baseAttributeDataFieldsV2Record().paletteIndex());
+		// 1 + 1 + 4 + 4 + 1 + 2 (prefix) + 3 * 8 (slots) + 4 (palette) = 41
+		assertEquals(ELEMENT_HEADER_BYTES + 41, record.jtEndIndex());
+	}
+
+	@Test
+	void transformAttributeWithoutPaletteStopsAfterTheLastMatrixSlot() {
+		// A JT 10.x element that declares base attribute version 1 has no final flags and no palette
+		// index, so the matrix slots really are the end of the element.
+		ByteBuffer buf = body(35);
+		buf.put((byte) 1);
+		buf.put((byte) 0);
+		buf.putInt(0);
+		buf.put((byte) 1);
+		buf.putShort((short) 0x000E);
+		buf.putDouble(1.0);
+		buf.putDouble(2.0);
+		buf.putDouble(3.0);
+		BitByteBuffer b = elementBuffer(buf.array(), TRANSFORM_GUID, 10);
+
+		GeometricTransformAttributeElementRecord record =
+				GeometricTransformAttributeElementRecord.fromByteBuffer(b, ELEMENT_HEADER_BYTES);
+
+		assertEquals(1, record.baseAttributeDataRecord().versionNumber());
+		assertNull(record.baseAttributeDataFieldsV2Record());
+		// 1 + 1 + 4 + 1 + 2 (prefix) + 3 * 8 (slots) = 35
+		assertEquals(ELEMENT_HEADER_BYTES + 35, record.jtEndIndex());
 	}
 
 	@Test
