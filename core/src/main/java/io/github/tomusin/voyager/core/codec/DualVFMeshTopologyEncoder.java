@@ -1,0 +1,836 @@
+package io.github.tomusin.voyager.core.codec;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Encodes a closed triangle mesh into the symbol streams of the JT TopoMesh
+ * Topologically Compressed representation.
+ *
+ * <p>The coder stores a mesh as a bipartite graph: one coder vertex per triangle
+ * (always valence three, one slot per corner) and one coder face per unique vertex
+ * (its degree is that vertex's valence). Writing therefore means walking that graph
+ * the same way {@link DualVFMeshTopologyDecoder} reads it: a face degree is counted in
+ * the context of the vertex being read, an attribute mask in the context of the face's
+ * degree, and a face that already exists is encoded as a split against the active-face
+ * window rather than as a new degree. Keeping the two walks identical is what makes the
+ * streams decodable — the decoder re-derives every slot from the graph, so the encoder
+ * may not choose its own layout.
+ *
+ * <p>Only closed, consistently oriented two-manifolds can be encoded: every edge must be
+ * shared by exactly two triangles in opposite directions, and the triangles around every
+ * vertex must form a single cycle. The coder has no way to represent an open boundary or
+ * a non-manifold vertex, so anything else throws with the reason.
+ */
+public final class DualVFMeshTopologyEncoder {
+    private static final int INLINE_MASK_BITS = 64;
+    private static final int ACTIVE_SCAN_WIDTH = 16;
+
+    /**
+     * The symbol streams, in the order the rep data record reads them. {@code faceAttributeMasks}
+     * holds the eight mask contexts; for context 7 the value is the low half of the 64-bit mask and
+     * {@code faceAttributeMaskHigh} carries the high half, which the decoder recombines. Faces too
+     * wide for a 64-bit mask carry their bits in {@code highDegreeFaceAttributeMasks}.
+     */
+    public record Streams(
+            int[][] faceDegrees,
+            int[] vertexValences,
+            int[] vertexGroups,
+            int[] vertexFlags,
+            int[][] faceAttributeMasks,
+            int[] faceAttributeMaskHigh,
+            int[] highDegreeFaceAttributeMasks,
+            int[] splitFaceSyms,
+            int[] splitFacePositions) {
+    }
+
+    /**
+     * The encoded streams plus the vertex records the coder implies. {@code positions} has one
+     * entry per coder face in creation order and {@code normals} one per face attribute, which is
+     * exactly how the rep data record's coordinate and normal arrays are ordered. Because the coder
+     * names a primal vertex by its face, the coordinate index space is the coder's face order, not
+     * the order of the caller's array; {@code faceToVertex} maps each coordinate index back to the
+     * entry of {@code coords} it came from, and {@code cornerOfAttribute} maps each normal index
+     * back to the corner of {@code triangles} its normal was taken from.
+     */
+    public record Result(Streams streams, float[] positions, float[] normals, int[] faceToVertex,
+            int[] cornerOfAttribute) {
+    }
+
+    private DualVFMeshTopologyEncoder() {
+    }
+
+    /**
+     * @param vertexCount   the number of entries in {@code coords}
+     * @param coords        planar vertex positions, {@code [x…, y…, z…]}
+     * @param triangles     flat triangle vertex indices, three per triangle
+     * @param cornerNormals planar per-corner normals, {@code [x…, y…, z…]}, or null to encode a
+     *                      mesh whose faces carry no attributes
+     * @throws IllegalArgumentException when the mesh is not a closed two-manifold
+     */
+    public static Result encode(int vertexCount, float[] coords, int[] triangles, float[] cornerNormals) {
+        return new Encoder(vertexCount, coords, triangles, cornerNormals).run();
+    }
+
+    private static final class Encoder {
+        private final int vertexCount;
+        private final float[] coords;
+        private final int[] triangles;
+        private final float[] cornerNormals;
+        private final int triangleCount;
+        private final boolean hasNormals;
+
+        private int[] weldOfCorner;
+        private int weldCount;
+        private int[] weldBits;
+        /** For each weld, the index in {@code coords} whose bits produced it. */
+        private int[] weldToSource;
+        private int[] incidentOfWeld;
+        private int[] firstTriangleOfWeld;
+        private int[][] rings;
+        private Map<EdgeKey, Integer> edgeCorners;
+
+        private final List<int[]> vertexFaces = new ArrayList<>();
+        private final List<Integer> vertexValences = new ArrayList<>();
+        private final List<Integer> vertexGroups = new ArrayList<>();
+        private final List<Integer> vertexFlags = new ArrayList<>();
+
+        private final List<int[]> faceVertices = new ArrayList<>();
+        private final List<int[]> faceAttrSlots = new ArrayList<>();
+        private final List<Integer> faceAttrCounts = new ArrayList<>();
+        private final List<Long> faceAttrMasks = new ArrayList<>();
+        private final List<int[]> faceMaskBits = new ArrayList<>();
+        private final List<Integer> weldOfFace = new ArrayList<>();
+
+        private final List<Integer> active = new ArrayList<>();
+        private boolean[] removed;
+
+        private int[] faceOfWeld;
+        private int[] faceOffset;
+        private int[] vertexOffset;
+        private int[] coderVertexOfTriangle;
+        private int[] triangleOfVertex;
+
+        private final List<Integer>[] degreeStreams = newListArray(8);
+        private final List<Integer>[] maskStreams = newListArray(8);
+        private final List<Integer> maskHighStream = new ArrayList<>();
+        private final List<Integer> attrMaskLarge = new ArrayList<>();
+        private final List<Integer> splitSyms = new ArrayList<>();
+        private final List<Integer> splitPositions = new ArrayList<>();
+
+        private int attributeCounter;
+        private int lastSplitFace;
+        private int lastSplitPosition;
+
+        Encoder(int vertexCount, float[] coords, int[] triangles, float[] cornerNormals) {
+            if (vertexCount < 0) {
+                throw new IllegalArgumentException("Negative vertex count: " + vertexCount);
+            }
+            if (coords.length < vertexCount * 3) {
+                throw new IllegalArgumentException(
+                        "Coordinate array holds " + coords.length + " values for " + vertexCount + " vertices");
+            }
+            if (triangles.length % 3 != 0) {
+                throw new IllegalArgumentException(
+                        "Triangle index count " + triangles.length + " is not a multiple of three");
+            }
+            this.vertexCount = vertexCount;
+            this.coords = coords;
+            this.triangles = triangles;
+            this.cornerNormals = cornerNormals;
+            this.triangleCount = triangles.length / 3;
+            this.hasNormals = cornerNormals != null;
+        }
+
+        Result run() {
+            if (triangleCount == 0) {
+                throw new IllegalArgumentException("Cannot encode a mesh without triangles");
+            }
+            weld();
+            buildRings();
+
+            faceOfWeld = new int[weldCount];
+            Arrays.fill(faceOfWeld, -1);
+            faceOffset = new int[weldCount];
+            vertexOffset = new int[triangleCount];
+            coderVertexOfTriangle = new int[triangleCount];
+            Arrays.fill(coderVertexOfTriangle, -1);
+            triangleOfVertex = new int[triangleCount];
+            Arrays.fill(triangleOfVertex, -1);
+            removed = new boolean[Math.max(1, triangleCount * 8)];
+
+            for (int triangle = 0; triangle < triangleCount; triangle++) {
+                if (coderVertexOfTriangle[triangle] >= 0) {
+                    continue;
+                }
+                int vertex = newCoderVertex(triangle, 0);
+                for (int slot = 0; slot < 3; slot++) {
+                    activateFace(vertex, slot);
+                }
+                int face;
+                while ((face = nextActiveFace()) >= 0) {
+                    completeFace(face);
+                    removed[face] = true;
+                }
+            }
+            if (!active.isEmpty()) {
+                throw new IllegalStateException("Active faces remained after the last component");
+            }
+            return finish();
+        }
+
+        // ---- welding and adjacency ------------------------------------------------------
+
+        private void weld() {
+            weldOfCorner = new int[triangles.length];
+            int[] incident = new int[Math.max(1, triangles.length)];
+            int[] firstTriangle = new int[Math.max(1, triangles.length)];
+            Arrays.fill(firstTriangle, -1);
+            weldToSource = new int[Math.max(1, triangles.length)];
+            Map<WeldKey, Integer> welds = new HashMap<>();
+            edgeCorners = new HashMap<>();
+            int nextWeld = 0;
+            for (int triangle = 0; triangle < triangleCount; triangle++) {
+                int seenA = -1;
+                int seenB = -1;
+                for (int corner = 0; corner < 3; corner++) {
+                    int source = triangles[triangle * 3 + corner];
+                    if (source < 0 || source >= vertexCount) {
+                        throw new IllegalArgumentException(
+                                "Triangle index " + source + " outside the vertex range at triangle " + triangle);
+                    }
+                    WeldKey key = new WeldKey(
+                            Float.floatToRawIntBits(coords[source * 3]),
+                            Float.floatToRawIntBits(coords[source * 3 + 1]),
+                            Float.floatToRawIntBits(coords[source * 3 + 2]));
+                    Integer weld = welds.get(key);
+                    if (weld == null) {
+                        weld = nextWeld++;
+                        welds.put(key, weld);
+                        firstTriangle[weld] = triangle;
+                        weldToSource[weld] = source;
+                    }
+                    if (weld == seenA || weld == seenB) {
+                        throw new IllegalArgumentException("Degenerate triangle " + triangle);
+                    }
+                    if (seenB == -1) {
+                        seenB = seenA;
+                    }
+                    seenA = weld;
+                    weldOfCorner[triangle * 3 + corner] = weld;
+                    incident[weld]++;
+                }
+            }
+            weldCount = nextWeld;
+            incidentOfWeld = Arrays.copyOf(incident, weldCount);
+            firstTriangleOfWeld = Arrays.copyOf(firstTriangle, weldCount);
+            weldToSource = Arrays.copyOf(weldToSource, weldCount);
+            weldBits = new int[weldCount * 3];
+            for (Map.Entry<WeldKey, Integer> entry : welds.entrySet()) {
+                WeldKey key = entry.getKey();
+                int weld = entry.getValue();
+                weldBits[weld * 3] = key.x();
+                weldBits[weld * 3 + 1] = key.y();
+                weldBits[weld * 3 + 2] = key.z();
+            }
+            for (int weld = 0; weld < weldCount; weld++) {
+                if (incident[weld] < 3) {
+                    throw new IllegalArgumentException(
+                            "Vertex " + weld + " is used by " + incident[weld] + " triangles; the coder needs at least three");
+                }
+            }
+        }
+
+        private void buildRings() {
+            for (int triangle = 0; triangle < triangleCount; triangle++) {
+                for (int corner = 0; corner < 3; corner++) {
+                    int from = weldOfCorner[triangle * 3 + corner];
+                    int to = weldOfCorner[triangle * 3 + (corner + 1) % 3];
+                    EdgeKey edge = new EdgeKey(from, to);
+                    if (edgeCorners.put(edge, triangle * 3 + corner) != null) {
+                        throw new IllegalArgumentException(
+                                "Edge " + from + "-" + to + " is used twice in the same direction, so the mesh is not consistently oriented");
+                    }
+                }
+            }
+            for (int triangle = 0; triangle < triangleCount; triangle++) {
+                for (int corner = 0; corner < 3; corner++) {
+                    int from = weldOfCorner[triangle * 3 + corner];
+                    int to = weldOfCorner[triangle * 3 + (corner + 1) % 3];
+                    if (!edgeCorners.containsKey(new EdgeKey(to, from))) {
+                        throw new IllegalArgumentException(
+                                "Edge " + from + "-" + to + " of triangle " + triangle + " has no partner, so the mesh is open");
+                    }
+                }
+            }
+
+            rings = new int[weldCount][];
+            int[] ringScratch = new int[triangles.length];
+            int[] visited = new int[triangleCount];
+            for (int weld = 0; weld < weldCount; weld++) {
+                int start = firstTriangleOf(weld);
+                int length = 0;
+                int triangle = start;
+                int corner = cornerIndexOf(triangle, weld);
+                while (true) {
+                    if (visited[triangle] == weld + 1) {
+                        throw new IllegalArgumentException(
+                                "Triangles around vertex " + weld + " do not form a single cycle, so the vertex is not manifold");
+                    }
+                    visited[triangle] = weld + 1;
+                    ringScratch[length++] = triangle;
+                    // The decoder's face ring steps to the triangle across the edge *arriving* at
+                    // the vertex, so the next fan member shares the edge the current one enters on.
+                    int previous = weldOfCorner[triangle * 3 + (corner + 2) % 3];
+                    Integer partner = edgeCorners.get(new EdgeKey(weld, previous));
+                    if (partner == null) {
+                        throw new IllegalArgumentException(
+                                "Edge " + weld + "-" + previous + " around vertex " + weld + " has no partner, so the mesh is open");
+                    }
+                    int partnerTriangle = partner / 3;
+                    if (partnerTriangle == start) {
+                        break;
+                    }
+                    triangle = partnerTriangle;
+                    corner = partner % 3;
+                }
+                rings[weld] = Arrays.copyOf(ringScratch, length);
+            }
+            for (int triangle = 0; triangle < triangleCount; triangle++) {
+                for (int corner = 0; corner < 3; corner++) {
+                    int weld = weldOfCorner[triangle * 3 + corner];
+                    if (rings[weld].length != incidentCount(weld)) {
+                        throw new IllegalArgumentException(
+                                "Only " + rings[weld].length + " of the " + incidentCount(weld)
+                                        + " triangles around vertex " + weld + " form its cycle");
+                    }
+                }
+            }
+        }
+
+        private int incidentCount(int weld) {
+            return incidentOfWeld[weld];
+        }
+
+        private int firstTriangleOf(int weld) {
+            int triangle = firstTriangleOfWeld[weld];
+            if (triangle < 0) {
+                throw new IllegalStateException("Vertex " + weld + " is used by no triangle");
+            }
+            return triangle;
+        }
+
+        private int cornerIndexOf(int triangle, int weld) {
+            for (int corner = 0; corner < 3; corner++) {
+                if (weldOfCorner[triangle * 3 + corner] == weld) {
+                    return corner;
+                }
+            }
+            throw new IllegalStateException("Vertex " + weld + " is not a corner of triangle " + triangle);
+        }
+
+        private int ringIndexOf(int weld, int triangle) {
+            int[] ring = rings[weld];
+            for (int index = 0; index < ring.length; index++) {
+                if (ring[index] == triangle) {
+                    return index;
+                }
+            }
+            throw new IllegalStateException("Triangle " + triangle + " is not in the cycle of vertex " + weld);
+        }
+
+        // ---- the walk ---------------------------------------------------------------------
+
+        private int newCoderVertex(int triangle, int offset) {
+            int vertex = vertexValences.size();
+            vertexValences.add(3);
+            vertexGroups.add(0);
+            vertexFlags.add(0);
+            vertexFaces.add(new int[]{-1, -1, -1});
+            vertexOffset[vertex] = offset;
+            coderVertexOfTriangle[triangle] = vertex;
+            triangleOfVertex[vertex] = triangle;
+            return vertex;
+        }
+
+        private void activateFace(int vertexIndex, int vertexFaceSlot) {
+            int face = readFace(vertexIndex, vertexFaceSlot);
+            if (face >= 0) {
+                setVertexFace(vertexIndex, vertexFaceSlot, face);
+                setFaceVertex(face, 0, vertexIndex);
+                active.add(face);
+            } else if (face == -1) {
+                setVertexFace(vertexIndex, vertexFaceSlot, lastSplitFace);
+                addVertexToFace(vertexIndex, vertexFaceSlot, lastSplitFace, lastSplitPosition);
+            } else {
+                throw new IllegalStateException("Could not resolve a face while activating a vertex");
+            }
+        }
+
+        /**
+         * Mirrors the decoder's {@code readFace}: a face that already exists costs a zero degree
+         * plus a split symbol, a new face costs its degree and its attribute mask.
+         */
+        private int readFace(int vertexIndex, int vertexFaceSlot) {
+            int triangle = triangleOf(vertexIndex);
+            int weld = weldOfCorner[triangle * 3 + mod(vertexOffset[vertexIndex] + vertexFaceSlot, 3)];
+            int context = faceContext(vertexIndex);
+            int existing = faceOfWeld[weld];
+            if (existing >= 0) {
+                degreeStreams[context].add(0);
+                int index = lastIndexOf(active, existing);
+                if (index < 0) {
+                    throw new IllegalStateException(
+                            "Face " + existing + " is not in the active window the decoder scans");
+                }
+                lastSplitFace = existing;
+                lastSplitPosition = slotOfFace(existing, vertexIndex);
+                splitSyms.add(active.size() - index);
+                splitPositions.add(lastSplitPosition);
+                return -1;
+            }
+            int degree = rings[weld].length;
+            degreeStreams[context].add(degree);
+            int face = faceVertices.size();
+            faceOfWeld[weld] = face;
+            weldOfFace.add(weld);
+            faceOffset[face] = ringIndexOf(weld, triangle);
+            int[] vertices = new int[degree];
+            Arrays.fill(vertices, -1);
+            faceVertices.add(vertices);
+            int[] attrSlots = new int[degree];
+            Arrays.fill(attrSlots, -1);
+            faceAttrSlots.add(attrSlots);
+            int attrCount = emitAttributeMask(Math.min(7, Math.max(0, degree - 2)), degree);
+            for (int slot = 0; slot < attrCount; slot++) {
+                attrSlots[slot] = attributeCounter++;
+            }
+            return face;
+        }
+
+        /**
+         * Mirrors the decoder's attribute-mask read: the mask is stored per face and the number of
+         * set bits names how many face attributes the face owns, in slot order.
+         */
+        private int emitAttributeMask(int context, int degree) {
+            int attrCount;
+            if (degree > INLINE_MASK_BITS) {
+                int words = (degree + 31) / 32;
+                int[] maskWords = new int[words];
+                for (int word = 0; word < words; word++) {
+                    int bits = degree - word * 32;
+                    int value = hasNormals ? (bits >= 32 ? -1 : (1 << bits) - 1) : 0;
+                    maskWords[word] = value;
+                    attrMaskLarge.add(value);
+                }
+                faceMaskBits.add(maskWords);
+                faceAttrMasks.add(0L);
+                attrCount = 0;
+                for (int slot = 0; slot < degree; slot++) {
+                    if ((maskWords[slot >> 5] & (1 << (slot & 31))) != 0) {
+                        attrCount++;
+                    }
+                }
+            } else {
+                long mask = hasNormals ? inlineMask(degree) : 0L;
+                faceAttrMasks.add(mask);
+                faceMaskBits.add(new int[0]);
+                if (context == 7) {
+                    maskStreams[7].add((int) (mask & 0xFFFFFFFFL));
+                    maskHighStream.add((int) (mask >>> 32));
+                } else {
+                    maskStreams[context].add((int) mask);
+                }
+                attrCount = Long.bitCount(mask);
+            }
+            faceAttrCounts.add(attrCount);
+            return attrCount;
+        }
+
+        private static long inlineMask(int degree) {
+            return degree >= 64 ? -1L : (1L << degree) - 1L;
+        }
+
+        private int faceContext(int vertexIndex) {
+            int[] faces = vertexFaces.get(vertexIndex);
+            int knownFaces = 0;
+            int knownDegree = 0;
+            for (int face : faces) {
+                if (face >= 0) {
+                    knownFaces++;
+                    knownDegree += faceVertices.get(face).length;
+                }
+            }
+            return switch (faces.length) {
+                case 3 -> knownDegree < knownFaces * 6 ? 0 : knownDegree == knownFaces * 6 ? 1 : 2;
+                case 4 -> knownDegree < knownFaces * 4 ? 3 : knownDegree == knownFaces * 4 ? 4 : 5;
+                case 5 -> 6;
+                default -> 7;
+            };
+        }
+
+        private int slotOfFace(int faceIndex, int vertexIndex) {
+            int weld = weldOfFace.get(faceIndex);
+            int degree = faceVertices.get(faceIndex).length;
+            return mod(faceOffset[faceIndex] + ringIndexOf(weld, triangleOf(vertexIndex)), degree);
+        }
+
+        private void completeFace(int faceIndex) {
+            int faceSlot;
+            while ((faceSlot = findVertexSlot(faceIndex, -1)) != -1) {
+                int weld = weldOfFace.get(faceIndex);
+                int degree = faceVertices.get(faceIndex).length;
+                int triangle = rings[weld][mod(faceOffset[faceIndex] + faceSlot, degree)];
+                if (coderVertexOfTriangle[triangle] >= 0) {
+                    throw new IllegalStateException(
+                            "Triangle " + triangle + " was reached twice while completing face " + faceIndex);
+                }
+                int vertex = newCoderVertex(triangle, cornerIndexOf(triangle, weld));
+                setVertexFace(vertex, 0, faceIndex);
+                addVertexToFace(vertex, 0, faceIndex, faceSlot);
+                completeVertex(vertex, faceSlot);
+            }
+        }
+
+        private void completeVertex(int vertexIndex, int faceSlot) {
+            int[] faces = vertexFaces.get(vertexIndex);
+            int previousFace = faces[0];
+            int previousSlot = faceSlot;
+            int slot = 1;
+            while (slot < faces.length && faces[slot] != -1) {
+                previousSlot = decrement(previousSlot, faceVertices.get(previousFace).length);
+                int neighbouringVertex = faceVertices.get(previousFace)[previousSlot];
+                if (neighbouringVertex == -1) {
+                    break;
+                }
+                int nextFace = faces[slot];
+                int nextSlot = findVertexSlot(nextFace, neighbouringVertex);
+                if (nextSlot < 0) {
+                    throw new IllegalStateException("Broken dual VFMesh face ring");
+                }
+                previousFace = nextFace;
+                previousSlot = decrement(nextSlot, faceVertices.get(nextFace).length);
+                addVertexToFace(vertexIndex, slot, nextFace, previousSlot);
+                slot++;
+            }
+
+            int firstUnresolvedSlot = slot;
+            previousFace = faces[0];
+            previousSlot = faceSlot;
+            slot = faces.length - 1;
+            while (slot >= firstUnresolvedSlot && faces[slot] != -1) {
+                previousSlot = increment(previousSlot, faceVertices.get(previousFace).length);
+                int neighbouringVertex = faceVertices.get(previousFace)[previousSlot];
+                if (neighbouringVertex == -1) {
+                    break;
+                }
+                int nextFace = faces[slot];
+                int nextSlot = findVertexSlot(nextFace, neighbouringVertex);
+                if (nextSlot < 0) {
+                    throw new IllegalStateException("Broken dual VFMesh face ring");
+                }
+                previousFace = nextFace;
+                previousSlot = increment(nextSlot, faceVertices.get(nextFace).length);
+                addVertexToFace(vertexIndex, slot, nextFace, previousSlot);
+                slot--;
+            }
+
+            for (; firstUnresolvedSlot <= slot; firstUnresolvedSlot++) {
+                activateFace(vertexIndex, firstUnresolvedSlot);
+            }
+        }
+
+        private void addVertexToFace(int vertexIndex, int vertexFaceSlot, int faceIndex, int faceVertexSlot) {
+            setFaceVertex(faceIndex, faceVertexSlot, vertexIndex);
+            int[] face = faceVertices.get(faceIndex);
+
+            int clockwiseFaceSlot = decrement(faceVertexSlot, face.length);
+            int clockwiseVertex = face[clockwiseFaceSlot];
+            if (clockwiseVertex != -1) {
+                int clockwiseVertexFaceSlot = findFaceSlot(clockwiseVertex, faceIndex);
+                int targetVertexFaceSlot = increment(vertexFaceSlot, vertexFaces.get(vertexIndex).length);
+                if (vertexFaces.get(vertexIndex)[targetVertexFaceSlot] == -1) {
+                    int targetFaceSlot = decrement(clockwiseVertexFaceSlot, vertexFaces.get(clockwiseVertex).length);
+                    setVertexFace(vertexIndex, targetVertexFaceSlot, vertexFaces.get(clockwiseVertex)[targetFaceSlot]);
+                }
+            }
+
+            int counterClockwiseFaceSlot = increment(faceVertexSlot, face.length);
+            int counterClockwiseVertex = face[counterClockwiseFaceSlot];
+            if (counterClockwiseVertex != -1) {
+                int counterClockwiseVertexFaceSlot = findFaceSlot(counterClockwiseVertex, faceIndex);
+                int targetVertexFaceSlot = decrement(vertexFaceSlot, vertexFaces.get(vertexIndex).length);
+                if (vertexFaces.get(vertexIndex)[targetVertexFaceSlot] == -1) {
+                    int targetFaceSlot = increment(counterClockwiseVertexFaceSlot, vertexFaces.get(counterClockwiseVertex).length);
+                    setVertexFace(vertexIndex, targetVertexFaceSlot, vertexFaces.get(counterClockwiseVertex)[targetFaceSlot]);
+                }
+            }
+        }
+
+        private int nextActiveFace() {
+            while (!active.isEmpty() && removed[active.get(active.size() - 1)]) {
+                active.remove(active.size() - 1);
+            }
+            if (active.isEmpty()) {
+                return -1;
+            }
+            int lowest = Integer.MAX_VALUE;
+            int chosen = -1;
+            int first = Math.max(0, active.size() - ACTIVE_SCAN_WIDTH);
+            for (int index = active.size() - 1; index >= first; index--) {
+                int face = active.get(index);
+                if (removed[face]) {
+                    active.remove(index);
+                    continue;
+                }
+                int emptyCount = emptyVertexSlots(face);
+                if (emptyCount < lowest) {
+                    lowest = emptyCount;
+                    chosen = face;
+                }
+            }
+            return chosen;
+        }
+
+        // ---- finishing ----------------------------------------------------------------------
+
+        private Result finish() {
+            int faceCount = faceVertices.size();
+            if (faceCount != weldCount) {
+                throw new IllegalStateException("Encoded " + faceCount + " faces for " + weldCount + " vertices");
+            }
+            if (vertexValences.size() != triangleCount) {
+                throw new IllegalStateException(
+                        "Encoded " + vertexValences.size() + " coder vertices for " + triangleCount + " triangles");
+            }
+            assertRingsMatchCorners();
+
+            float[] positions = new float[3 * faceCount];
+            int[] faceToVertex = new int[faceCount];
+            for (int face = 0; face < faceCount; face++) {
+                int weld = weldOfFace.get(face);
+                faceToVertex[face] = weldToSource[weld];
+                positions[face] = Float.intBitsToFloat(weldBits[weld * 3]);
+                positions[faceCount + face] = Float.intBitsToFloat(weldBits[weld * 3 + 1]);
+                positions[2 * faceCount + face] = Float.intBitsToFloat(weldBits[weld * 3 + 2]);
+            }
+
+            float[] normals = null;
+            int[] cornerOfAttribute = new int[0];
+            if (hasNormals) {
+                int cornerCount = triangles.length;
+                if (cornerNormals.length < cornerCount * 3) {
+                    throw new IllegalArgumentException(
+                            "Normal array holds " + cornerNormals.length + " values for " + cornerCount + " corners");
+                }
+                normals = new float[3 * attributeCounter];
+                cornerOfAttribute = new int[attributeCounter];
+                Arrays.fill(cornerOfAttribute, -1);
+                int[] written = new int[attributeCounter];
+                for (int vertex = 0; vertex < vertexValences.size(); vertex++) {
+                    int triangle = triangleOf(vertex);
+                    int[] faces = vertexFaces.get(vertex);
+                    for (int slot = 0; slot < faces.length; slot++) {
+                        if (faces[slot] < 0) {
+                            continue;
+                        }
+                        int attribute = vertexFaceAttribute(vertex, faces[slot]);
+                        if (attribute < 0) {
+                            continue;
+                        }
+                        int corner = cornerIndexOf(triangle, weldOfFace.get(faces[slot]));
+                        int source = (triangle * 3 + corner) * 3;
+                        cornerOfAttribute[attribute] = triangle * 3 + corner;
+                        normals[attribute] = cornerNormals[source];
+                        normals[attributeCounter + attribute] = cornerNormals[source + 1];
+                        normals[2 * attributeCounter + attribute] = cornerNormals[source + 2];
+                        written[attribute]++;
+                    }
+                }
+                for (int attribute = 0; attribute < written.length; attribute++) {
+                    if (written[attribute] != 1) {
+                        throw new IllegalStateException(
+                                "Face attribute " + attribute + " was written " + written[attribute] + " times");
+                    }
+                }
+            }
+
+            Streams streams = new Streams(
+                    toStreamArray(degreeStreams),
+                    toArray(vertexValences),
+                    toArray(vertexGroups),
+                    toArray(vertexFlags),
+                    toStreamArray(maskStreams),
+                    toArray(maskHighStream),
+                    toArray(attrMaskLarge),
+                    toArray(splitSyms),
+                    toArray(splitPositions));
+            return new Result(streams, positions, normals, faceToVertex, cornerOfAttribute);
+        }
+
+        /**
+         * The decoder reads a coder vertex's face ring as the corners of one primal triangle: slot
+         * {@code k} must hold the face of the weld at corner {@code (off_v + k) % 3} of that
+         * triangle. Checking that here turns a wrong fan into a precise message instead of a
+         * silently different triangle set.
+         */
+        private void assertRingsMatchCorners() {
+            for (int vertex = 0; vertex < vertexValences.size(); vertex++) {
+                int triangle = triangleOf(vertex);
+                int[] faces = vertexFaces.get(vertex);
+                for (int slot = 0; slot < faces.length; slot++) {
+                    int face = faces[slot];
+                    if (face < 0) {
+                        throw new IllegalStateException(
+                                "Coder vertex " + vertex + " left face slot " + slot + " unresolved");
+                    }
+                    int corner = mod(vertexOffset[vertex] + slot, 3);
+                    int weld = weldOfCorner[triangle * 3 + corner];
+                    if (weldOfFace.get(face) != weld) {
+                        throw new IllegalStateException(
+                                "Coder vertex " + vertex + " (triangle " + triangle + ", offset "
+                                        + vertexOffset[vertex] + ") holds face " + face + " of vertex "
+                                        + weldOfFace.get(face) + " in slot " + slot + ", but corner "
+                                        + corner + " of that triangle is vertex " + weld);
+                    }
+                }
+            }
+        }
+
+        /** Mirrors the decoder's {@code vertexFaceAttr}, which is how it names the face attributes. */
+        private int vertexFaceAttribute(int vertexIndex, int faceIndex) {
+            int attrCount = faceAttrCounts.get(faceIndex);
+            if (faceIndex < 0 || attrCount <= 0) {
+                return -1;
+            }
+            int[] attrSlots = faceAttrSlots.get(faceIndex);
+            int[] face = faceVertices.get(faceIndex);
+            int attrSlot = attrCount - 1;
+            for (int slot = 0; slot < face.length; slot++) {
+                if (hasAttributeBit(faceIndex, slot)) {
+                    attrSlot++;
+                }
+                if (attrSlot >= attrCount) {
+                    attrSlot -= attrCount;
+                }
+                if (face[slot] == vertexIndex) {
+                    return attrSlots[attrSlot];
+                }
+            }
+            return -1;
+        }
+
+        private boolean hasAttributeBit(int faceIndex, int bit) {
+            int[] words = faceMaskBits.get(faceIndex);
+            if (words.length > 0) {
+                return (bit >> 5) < words.length && (words[bit >> 5] & (1 << (bit & 31))) != 0;
+            }
+            return (faceAttrMasks.get(faceIndex) & (1L << bit)) != 0;
+        }
+
+        // ---- graph helpers --------------------------------------------------------------------
+
+        private int triangleOf(int vertexIndex) {
+            int triangle = triangleOfVertex[vertexIndex];
+            if (triangle < 0) {
+                throw new IllegalStateException("Coder vertex " + vertexIndex + " has no triangle");
+            }
+            return triangle;
+        }
+
+        /** Finds the slot of {@code vertexIndex} in the face's ring of primal vertices. */
+        private int findVertexSlot(int faceIndex, int vertexIndex) {
+            int[] face = faceVertices.get(faceIndex);
+            for (int slot = 0; slot < face.length; slot++) {
+                if (face[slot] == vertexIndex) {
+                    return slot;
+                }
+            }
+            return -1;
+        }
+
+        /** Finds the slot of {@code faceIndex} in the coder vertex's ring of faces. */
+        private int findFaceSlot(int vertexIndex, int faceIndex) {
+            int[] faces = vertexFaces.get(vertexIndex);
+            for (int slot = 0; slot < faces.length; slot++) {
+                if (faces[slot] == faceIndex) {
+                    return slot;
+                }
+            }
+            return -1;
+        }
+
+        private int emptyVertexSlots(int faceIndex) {
+            int count = 0;
+            for (int vertex : faceVertices.get(faceIndex)) {
+                if (vertex == -1) {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        private void setVertexFace(int vertexIndex, int slot, int faceIndex) {
+            vertexFaces.get(vertexIndex)[slot] = faceIndex;
+        }
+
+        private void setFaceVertex(int faceIndex, int slot, int vertexIndex) {
+            faceVertices.get(faceIndex)[slot] = vertexIndex;
+        }
+
+        private static int lastIndexOf(List<Integer> values, int value) {
+            for (int index = values.size() - 1; index >= 0; index--) {
+                if (values.get(index) == value) {
+                    return index;
+                }
+            }
+            return -1;
+        }
+
+        private static int increment(int value, int modulus) {
+            return (value + 1) % modulus;
+        }
+
+        private static int decrement(int value, int modulus) {
+            return (value + modulus - 1) % modulus;
+        }
+
+        private static int mod(int value, int modulus) {
+            return ((value % modulus) + modulus) % modulus;
+        }
+    }
+
+    private record WeldKey(int x, int y, int z) {
+    }
+
+    private record EdgeKey(int from, int to) {
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Integer>[] newListArray(int size) {
+        List<Integer>[] lists = new List[size];
+        for (int index = 0; index < size; index++) {
+            lists[index] = new ArrayList<>();
+        }
+        return lists;
+    }
+
+    private static int[] toArray(List<Integer> values) {
+        int[] array = new int[values.size()];
+        for (int index = 0; index < array.length; index++) {
+            array[index] = values.get(index);
+        }
+        return array;
+    }
+
+    private static int[][] toStreamArray(List<Integer>[] streams) {
+        int[][] arrays = new int[streams.length][];
+        for (int index = 0; index < streams.length; index++) {
+            arrays[index] = toArray(streams[index]);
+        }
+        return arrays;
+    }
+}
