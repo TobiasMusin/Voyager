@@ -383,6 +383,43 @@ final class JtWriterTest {
     }
 
     /**
+     * A range LOD lists its alternatives finest first, and that order <em>is</em> the level of detail: the
+     * first child is the one used up close. Synthesis must therefore keep the child list exactly as the file
+     * had it, not merely keep the same set of children. The count of range limits is deliberately not
+     * compared with the number of children; the format does not require them to match.
+     */
+    @Test
+    void hubSynthesisKeepsRangeLodChildrenInOrder() throws IOException {
+        Path fixture = Path.of("src/main/resources/example_block_jt10.3.jt").toAbsolutePath().normalize();
+        Path target = Files.createTempFile(scratchDir, "hub-lod", ".jt");
+        List<Integer> lodNodeIds = List.of();
+        try (JtSnapshot snapshot = JtFile.open(fixture)) {
+            for (NodeHandle node : snapshot.nodes()) {
+                if (LodSelector.RANGE_LOD_NODE.equals(node.nodeType())) {
+                    lodNodeIds = snapshot.children(node.id()).stream().map(NodeHandle::objectId).toList();
+                    break;
+                }
+            }
+            assertFalse(lodNodeIds.isEmpty(), "the fixture has no range LOD node to test");
+            assertTrue(lodNodeIds.size() > 1, "a single child cannot show an ordering");
+            JtWriter.writeHub(SceneSession.of(snapshot), target);
+        }
+        try (JtSnapshot reread = JtFile.open(target)) {
+            for (NodeHandle node : reread.nodes()) {
+                if (!LodSelector.RANGE_LOD_NODE.equals(node.nodeType())) {
+                    continue;
+                }
+                List<Integer> actual = reread.children(node.id()).stream().map(NodeHandle::objectId).toList();
+                assertEquals(lodNodeIds, actual, "the range LOD children came back in a different order");
+                return;
+            }
+            fail("the written file has no range LOD node");
+        } finally {
+            deleteQuietly(target);
+        }
+    }
+
+    /**
      * The point of rebuilding the graph: edits made in a {@link SceneSession} reach the file. A hidden
      * node and a moved node must come back hidden and moved, and everything else must be untouched.
      */
