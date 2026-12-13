@@ -141,7 +141,8 @@ class DualVFMeshTopologyCodecTest {
 			cornerNormals[2 * cornerCount + corner] = (corner % 7) - 3;
 		}
 		DualVFMeshTopologyEncoder.Result encoded =
-				DualVFMeshTopologyEncoder.encode(coords.length / 3, coords, triangles, cornerNormals);
+				DualVFMeshTopologyEncoder.encode(coords.length / 3, planar(coords, coords.length / 3),
+						triangles, cornerNormals);
 		assertTrue(encoded.normals() != null, "expected an authored normal per face attribute");
 
 		TopologicallyCompressedRepDataRecord rep = parse(encoded.streams());
@@ -168,7 +169,7 @@ class DualVFMeshTopologyCodecTest {
 			assertEquals(triangles[source], vertex, "face attribute " + attribute + " names the wrong corner");
 
 			for (int component = 0; component < 3; component++) {
-				float expected = cornerNormals[source * 3 + component];
+				float expected = cornerNormals[component * cornerCount + source];
 				float actual = encoded.normals()[attribute + component * attributeCount];
 				assertEquals(expected, actual, "normal component " + component + " of corner " + source);
 			}
@@ -206,9 +207,27 @@ class DualVFMeshTopologyCodecTest {
 
 	// ---- helpers --------------------------------------------------------------------------
 
+	/**
+	 * The literals in this test are written vertex interleaved because that is how a mesh reads on
+	 * the page, while the encoder takes planar axis blocks like the rest of the hub. A cube cannot
+	 * simply be re-read as planar — that would collide two of its corners — so this transposes.
+	 */
+	private static float[] planar(float[] coords, int vertexCount) {
+		float[] out = new float[coords.length];
+		for (int vertex = 0; vertex < vertexCount; vertex++) {
+			for (int component = 0; component < 3; component++) {
+				out[component * vertexCount + vertex] = coords[3 * vertex + component];
+			}
+		}
+		return out;
+	}
+
 	private static void assertRoundTrip(float[] coords, int[] triangles, int vertexCount) throws IOException {
+		// The literals below are written vertex interleaved for readability, while the encoder takes
+		// planar axis blocks like the rest of the hub. Convert once here and keep comparing against
+		// the readable layout.
 		DualVFMeshTopologyEncoder.Result encoded =
-				DualVFMeshTopologyEncoder.encode(vertexCount, coords, triangles, null);
+				DualVFMeshTopologyEncoder.encode(vertexCount, planar(coords, vertexCount), triangles, null);
 		assertEquals(vertexCount, encoded.positions().length / 3, "one position per primal vertex");
 
 		TopologicallyCompressedRepDataRecord rep = parse(encoded.streams());

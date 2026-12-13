@@ -203,9 +203,9 @@ public final class DualVFMeshTopologyEncoder {
                                 "Triangle index " + source + " outside the vertex range at triangle " + triangle);
                     }
                     WeldKey key = new WeldKey(
-                            Float.floatToRawIntBits(coords[source * 3]),
-                            Float.floatToRawIntBits(coords[source * 3 + 1]),
-                            Float.floatToRawIntBits(coords[source * 3 + 2]));
+                            Float.floatToRawIntBits(coords[source]),
+                            Float.floatToRawIntBits(coords[vertexCount + source]),
+                            Float.floatToRawIntBits(coords[2 * vertexCount + source]));
                     Integer weld = welds.get(key);
                     if (weld == null) {
                         weld = nextWeld++;
@@ -642,11 +642,11 @@ public final class DualVFMeshTopologyEncoder {
                             continue;
                         }
                         int corner = cornerIndexOf(triangle, weldOfFace.get(faces[slot]));
-                        int source = (triangle * 3 + corner) * 3;
-                        cornerOfAttribute[attribute] = triangle * 3 + corner;
-                        normals[attribute] = cornerNormals[source];
-                        normals[attributeCounter + attribute] = cornerNormals[source + 1];
-                        normals[2 * attributeCounter + attribute] = cornerNormals[source + 2];
+                        int cornerIndex = triangle * 3 + corner;
+                        cornerOfAttribute[attribute] = cornerIndex;
+                        normals[attribute] = cornerNormals[cornerIndex];
+                        normals[attributeCounter + attribute] = cornerNormals[cornerCount + cornerIndex];
+                        normals[2 * attributeCounter + attribute] = cornerNormals[2 * cornerCount + cornerIndex];
                         written[attribute]++;
                     }
                 }
