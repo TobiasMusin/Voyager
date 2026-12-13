@@ -12,14 +12,14 @@ import java.io.ByteArrayOutputStream;
  * codec is written, because it is the codec every producer in the corpus uses and the only one
  * whose framing is unambiguous in the format description.
  */
-final class Int32CdpWriter {
+public final class Int32CdpWriter {
 
     /** Codec identifier of the mark-2 bitlength CODEC. */
     private static final int CODEC_BITLENGTH2 = 1;
     /** Predictor that stores the values themselves. */
-    static final int PREDICTOR_NULL = 0;
+    public static final int PREDICTOR_NULL = 0;
     /** Predictor that stores each value minus its predecessor from the fifth value on. */
-    static final int PREDICTOR_LAG1 = 1;
+    public static final int PREDICTOR_LAG1 = 1;
 
     private Int32CdpWriter() {
     }
@@ -31,7 +31,7 @@ final class Int32CdpWriter {
      *                  store each value minus its predecessor; the reader undoes the predictor
      *                  only from the fifth value on, so the first four are stored verbatim.
      */
-    static void write(ByteArrayOutputStream out, int[] values, int predictor) {
+    public static void write(ByteArrayOutputStream out, int[] values, int predictor) {
         writeI32(out, values.length);
         if (values.length == 0) {
             // An empty package is nothing but its count word: the reader stops there and never
@@ -51,7 +51,7 @@ final class Int32CdpWriter {
      * Appends a stream the format keeps outside any codec: an {@code I32} count then the raw words.
      * This is how the attribute masks of faces with more than 64 corners are stored.
      */
-    static void writeRawWords(ByteArrayOutputStream out, int[] words) {
+    public static void writeRawWords(ByteArrayOutputStream out, int[] words) {
         writeI32(out, words.length);
         for (int word : words) {
             writeI32(out, word);

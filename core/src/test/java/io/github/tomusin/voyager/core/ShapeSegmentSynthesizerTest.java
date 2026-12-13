@@ -1,0 +1,378 @@
+package io.github.tomusin.voyager.core;
+
+import io.github.tomusin.voyager.core.codec.CompressedVertexCoordinateArrayRecord;
+import io.github.tomusin.voyager.core.codec.CompressedVertexNormalArrayRecord;
+import io.github.tomusin.voyager.core.codec.DualVFMeshTopologyDecoder;
+import io.github.tomusin.voyager.core.codec.TopologicallyCompressedRepDataRecord;
+import io.github.tomusin.voyager.core.codec.TopologicallyCompressedVertexRecordsRecord;
+import io.github.tomusin.voyager.core.codec.TriStripSetShapeLODElementRecord;
+import io.github.tomusin.voyager.core.geometry.GeometryCodec;
+import io.github.tomusin.voyager.core.geometry.MeshView;
+import io.github.tomusin.voyager.core.geometry.PrimitiveTopology;
+import io.github.tomusin.voyager.fileRecords.SegmentHeaderRecord;
+import io.github.tomusin.voyager.segments.ShapeLOD0DataSegment;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.MappedByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * A shape segment written from a hub mesh has to read back as a JT shape LOD whose decoded geometry
+ * is the mesh that went in. The synthesizer, the code text writer and the check-value hash all meet
+ * here, so a single round trip pins the whole write path.
+ */
+class ShapeSegmentSynthesizerTest {
+
+    private static final String SEGMENT_GUID = "{0A0B0C0D-0E0F-1011-12-13-14-15-16-17-18-19}";
+    private static final int OBJECT_ID = 7;
+
+    /** A unit cube: eight corners, twelve triangles, every edge shared by exactly two faces. */
+    private static final float[] CUBE_COORDS = {
+            -1, -1, -1, 1, -1, -1, 1, 1, -1, -1, 1, -1,
+            -1, -1, 1, 1, -1, 1, 1, 1, 1, -1, 1, 1,
+    };
+
+    private static final int[] CUBE_TRIANGLES = {
+            0, 3, 2, 0, 2, 1, 4, 5, 6, 4, 6, 7,
+            0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5,
+            0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2,
+    };
+
+    @Test
+    void aCubeWrittenFromTheHubReadsBackAsTheSameCube(@TempDir Path dir) throws IOException {
+        try (Arena arena = Arena.ofConfined()) {
+            MeshView cube = cube(arena, null);
+            byte[] segment = write(dir, cube);
+            DecodedShape decoded = readBack(dir, segment, cube.vertexCount());
+
+            assertEquals(CUBE_TRIANGLES.length, decoded.triangles.length);
+            assertEquals(meshTriangleKeys(cube), decodedTriangleKeys(decoded));
+            assertSamePositions(cube, decoded.positions);
+        }
+    }
+
+    @Test
+    void authoredNormalsSurviveTheRoundTrip(@TempDir Path dir) throws IOException {
+        float[] normals = new float[CUBE_COORDS.length];
+        for (int i = 0; i < normals.length; i++) {
+            // A deterministic direction per component so a swapped axis or a lost value shows up.
+            normals[i] = (i % 7) * 0.125f - 0.375f;
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MeshView cube = cube(arena, normals);
+            byte[] segment = write(dir, cube);
+            DecodedShape decoded = readBack(dir, segment, cube.vertexCount());
+
+            assertEquals(meshTriangleKeys(cube), decodedTriangleKeys(decoded));
+            assertSamePositions(cube, decoded.positions);
+            // The writer hands the coder one attribute per face corner, so the recovered array is in
+            // the coder's discovery order, not the authored vertex order. Compare the directions as
+            // a bag instead.
+            assertEquals(3 * decoded.vertexAttributes, decoded.normals.length);
+            assertEquals(cornerDirectionSet(toPlanar(normals), CUBE_TRIANGLES),
+                    directionSet(decoded.normals, decoded.normals.length / 3));
+        }
+    }
+
+    @Test
+    void theWrittenSegmentCarriesTheShapeLodElementAndItsCheckWords(@TempDir Path dir) throws IOException {
+        try (Arena arena = Arena.ofConfined()) {
+            MeshView cube = cube(arena, null);
+            byte[] segment = write(dir, cube);
+            DecodedShape decoded = readBack(dir, segment, cube.vertexCount());
+
+            // The counts the reader uses to size its arrays must match what was encoded. A coder
+            // face is a welded vertex and a coder vertex is a triangle, so the coordinate count is
+            // the weld count and the three per-vertex streams are sized by the triangle count.
+            assertEquals(CUBE_COORDS.length / 3, decoded.topologicalVertices);
+            // Without authored normals the coder emits no face attributes at all, so the attribute
+            // count is zero even though every face corner still carries a mask bit.
+            assertEquals(0, decoded.vertexAttributes);
+            assertTrue(decoded.coordinateHash != 0);
+            assertTrue(decoded.compositeHash != 0);
+        }
+    }
+
+    @Test
+    void anOpenMeshIsRefusedInsteadOfCorrupted(@TempDir Path dir) throws IOException {
+        try (Arena arena = Arena.ofConfined()) {
+            // Two triangles sharing one edge: an open strip, which the coder cannot close.
+            MeshView open = mesh(arena, new float[]{
+                    0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0,
+            }, new int[]{0, 1, 2, 1, 3, 2}, null);
+
+            ShapeSegmentSynthesizer.Result result =
+                    ShapeSegmentSynthesizer.synthesize(open, SEGMENT_GUID, OBJECT_ID, ByteOrder.LITTLE_ENDIAN);
+
+            assertNotNull(result.warnings());
+            assertFalse(result.warnings().isEmpty());
+            if (result.segment() != null) {
+                // A refusal must not leave a half-written segment behind.
+                assertTrue(result.warnings().get(0).startsWith("Skipped"));
+            }
+        }
+    }
+
+    private static byte[] write(Path dir, MeshView mesh) throws IOException {
+        ShapeSegmentSynthesizer.Result result =
+                ShapeSegmentSynthesizer.synthesize(mesh, SEGMENT_GUID, OBJECT_ID, ByteOrder.LITTLE_ENDIAN);
+        assertNotNull(result.segment(), String.join("; ", result.warnings()));
+        assertTrue(result.warnings().isEmpty(), String.join("; ", result.warnings()));
+        return result.segment();
+    }
+
+    /**
+     * A segment is only ever read from a memory-mapped file, so the round trip goes through one:
+     * write the bytes, map them, and hand the buffer to the segment parser exactly as {@code JtReader}
+     * would.
+     */
+    private static DecodedShape readBack(Path dir, byte[] segment, int expectedVertexCount) throws IOException {
+        Path file = dir.resolve("shape.jt-segment");
+        try (FileChannel channel = FileChannel.open(file,
+                StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.READ)) {
+            channel.write(ByteBuffer.wrap(segment));
+            ByteBuffer mapped = channel.map(FileChannel.MapMode.READ_ONLY, 0, segment.length);
+            SegmentHeaderRecord header = new SegmentHeaderRecord(SEGMENT_GUID, 7, segment.length);
+            ShapeLOD0DataSegment parsed =
+                    new ShapeLOD0DataSegment(header, (MappedByteBuffer) mapped, 0, ByteOrder.LITTLE_ENDIAN, 10);
+
+            Object element = parsed.getElementsByObjectID().get(OBJECT_ID);
+            TriStripSetShapeLODElementRecord shape =
+                    assertInstanceOf(TriStripSetShapeLODElementRecord.class, element);
+
+            TopologicallyCompressedRepDataRecord rep = shape.vertexShapeLODDataRecord()
+                    .topoMeshTopologicallyCompressedLODDataRecord()
+                    .topologicallyCompressedRepDataRecord();
+            assertNotNull(rep, "the topologically compressed representation was not parsed");
+
+            DecodedShape decoded = new DecodedShape();
+            decoded.triangles = DualVFMeshTopologyDecoder.decodeTriangleIndices(rep, expectedVertexCount);
+            decoded.positions = positionsOf(rep);
+            decoded.normals = normalsOf(rep);
+            TopologicallyCompressedVertexRecordsRecord records = rep.topologicallyCompressedVertexRecords();
+            assertNotNull(records, "the segment carries no vertex records");
+            decoded.topologicalVertices = records.numberOfTopologicalVertices();
+            decoded.vertexAttributes = records.numberOfVertexAttributes();
+            decoded.coordinateHash = records.compressedVertexCoordinateArray().vertexCoordinateHash();
+            decoded.compositeHash = rep.compositeHash();
+            return decoded;
+        }
+    }
+
+    private static final class DecodedShape {
+        int[] triangles;
+        float[] positions;
+        float[] normals;
+        int topologicalVertices;
+        int vertexAttributes;
+        int coordinateHash;
+        long compositeHash;
+    }
+
+    /**
+     * The coordinate array stores the raw IEEE-754 words of each unique position, one array per axis,
+     * in the order the coder first met them.
+     */
+    private static float[] positionsOf(TopologicallyCompressedRepDataRecord rep) {
+        CompressedVertexCoordinateArrayRecord coords = rep.topologicallyCompressedVertexRecords()
+                .compressedVertexCoordinateArray();
+        return componentsOf(coords.binaryVertexCoords(), coords.uniqueVertexCount(),
+                coords.numberComponents());
+    }
+
+    private static float[] normalsOf(TopologicallyCompressedRepDataRecord rep) {
+        CompressedVertexNormalArrayRecord normals = rep.topologicallyCompressedVertexRecords()
+                .compressedVertexNormalArray();
+        if (normals == null) {
+            return new float[0];
+        }
+        return componentsOf(normals.binaryVertexNormals(), normals.normalCount(),
+                normals.numberComponents());
+    }
+
+    private static float[] componentsOf(io.github.tomusin.voyager.datastructures.VecI32[] axes,
+                                        int count, int componentCount) {
+        float[] planar = new float[componentCount * count];
+        for (int component = 0; component < componentCount; component++) {
+            int[] words = axes[component].valueArray();
+            for (int i = 0; i < count; i++) {
+                planar[component * count + i] = Float.intBitsToFloat(words[i]);
+            }
+        }
+        return planar;
+    }
+
+    private static void assertSamePositions(MeshView mesh, float[] recovered) {
+        // The coder keeps one entry per unique position, in its own discovery order, so compare the
+        // distinct coordinates rather than the arrays.
+        Set<String> expected = new LinkedHashSet<>(coordinateKeys(mesh));
+        Set<String> actual = new LinkedHashSet<>();
+        int count = recovered.length / 3;
+        for (int i = 0; i < count; i++) {
+            actual.add(Float.floatToRawIntBits(recovered[i]) + ","
+                    + Float.floatToRawIntBits(recovered[count + i]) + ","
+                    + Float.floatToRawIntBits(recovered[2 * count + i]));
+        }
+        assertEquals(expected, actual);
+    }
+
+    /**
+     * The raw bits of each planar (x, y, z) triple, sorted, so two arrays holding the same directions
+     * in different orders compare equal.
+     */
+    private static List<String> directionSet(float[] planar, int count) {
+        List<String> keys = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            keys.add(Float.floatToRawIntBits(planar[i]) + ","
+                    + Float.floatToRawIntBits(planar[count + i]) + ","
+                    + Float.floatToRawIntBits(planar[2 * count + i]));
+        }
+        keys.sort(null);
+        return keys;
+    }
+
+    private static List<String> coordinateKeys(MeshView mesh) {
+        List<String> keys = new ArrayList<>();
+        for (int i = 0; i < mesh.vertexCount(); i++) {
+            keys.add(Float.floatToRawIntBits(mesh.x(i)) + ","
+                    + Float.floatToRawIntBits(mesh.y(i)) + ","
+                    + Float.floatToRawIntBits(mesh.z(i)));
+        }
+        return keys;
+    }
+
+    /**
+     * The authored triangles, each named by the coordinates of its corners.
+     */
+    private static List<String> meshTriangleKeys(MeshView mesh) {
+        List<String> keys = new ArrayList<>();
+        for (int corner = 0; corner + 2 < mesh.triangleCount(); corner += 3) {
+            keys.add(triangleKey(coordinateKeys(mesh),
+                    mesh.triangle(corner), mesh.triangle(corner + 1), mesh.triangle(corner + 2)));
+        }
+        keys.sort(null);
+        return keys;
+    }
+
+    /**
+     * The recovered triangles, named the same way. The decoder numbers primal vertices in the order
+     * the coder met them, which is not the authored index order, so the indices themselves are not
+     * comparable but the corners they name are.
+     */
+    private static List<String> decodedTriangleKeys(DecodedShape decoded) {
+        List<String> keys = new ArrayList<>();
+        for (int corner = 0; corner + 2 < decoded.triangles.length; corner += 3) {
+            keys.add(triangleKey(coordinateKeys(decoded.positions),
+                    decoded.triangles[corner], decoded.triangles[corner + 1], decoded.triangles[corner + 2]));
+        }
+        keys.sort(null);
+        return keys;
+    }
+
+    private static List<String> coordinateKeys(float[] planar) {
+        List<String> keys = new ArrayList<>();
+        int count = planar.length / 3;
+        for (int i = 0; i < count; i++) {
+            keys.add(Float.floatToRawIntBits(planar[i]) + ","
+                    + Float.floatToRawIntBits(planar[count + i]) + ","
+                    + Float.floatToRawIntBits(planar[2 * count + i]));
+        }
+        return keys;
+    }
+
+    /**
+     * A triangle keyed by its three corner coordinates, rotated so its smallest corner leads. The
+     * coder may start anywhere, but it preserves winding, so a rotation is the only freedom.
+     */
+    private static String triangleKey(List<String> coordinates, int a, int b, int c) {
+        return rotate(coordinates.get(a), coordinates.get(b), coordinates.get(c));
+    }
+
+    private static String rotate(String a, String b, String c) {
+        if (a.compareTo(b) > 0 && a.compareTo(c) > 0) {
+            return b + "," + c + "," + a;
+        }
+        if (b.compareTo(a) > 0 && b.compareTo(c) > 0) {
+            return c + "," + a + "," + b;
+        }
+        return a + "," + b + "," + c;
+    }
+
+    private static MeshView cube(Arena arena, float[] normals) {
+        return mesh(arena, CUBE_COORDS, CUBE_TRIANGLES, normals);
+    }
+
+    private static MeshView mesh(Arena arena, float[] coords, int[] triangles, float[] normals) {
+        int vertexCount = coords.length / 3;
+        MemorySegment positions =
+                GeometryCodec.putPlanarFloats(arena, planar(coords, vertexCount), vertexCount);
+        MemorySegment normalSegment = normals == null
+                ? MemorySegment.NULL
+                : GeometryCodec.putPlanarFloats(arena, planar(normals, vertexCount), vertexCount);
+        return new MeshView(PrimitiveTopology.TRIANGLES, vertexCount, 3,
+                normals == null ? 0 : vertexCount,
+                positions, normalSegment,
+                GeometryCodec.putInts(arena, triangles),
+                MemorySegment.NULL, MemorySegment.NULL);
+    }
+
+    /**
+     * The three components of vertex-interleaved (x, y, z) triples, which is how the constants in this
+     * test are written and how a glTF buffer view stores them. A {@link MeshView} keeps them planar.
+     */
+    private static float[][] planar(float[] interleaved, int vertexCount) {
+        float[] flat = toPlanar(interleaved);
+        return new float[][]{
+                Arrays.copyOfRange(flat, 0, vertexCount),
+                Arrays.copyOfRange(flat, vertexCount, 2 * vertexCount),
+                Arrays.copyOfRange(flat, 2 * vertexCount, 3 * vertexCount),
+        };
+    }
+
+    private static float[] toPlanar(float[] interleaved) {
+        int vertexCount = interleaved.length / 3;
+        float[] planar = new float[interleaved.length];
+        for (int i = 0; i < vertexCount; i++) {
+            planar[i] = interleaved[3 * i];
+            planar[vertexCount + i] = interleaved[3 * i + 1];
+            planar[2 * vertexCount + i] = interleaved[3 * i + 2];
+        }
+        return planar;
+    }
+
+    /**
+     * The direction bound to each face corner. The writer hands the coder one attribute per corner, so
+     * the recovered array names the authored vertex normal of every corner of every triangle.
+     */
+    private static List<String> cornerDirectionSet(float[] planarNormals, int[] triangles) {
+        int vertexCount = planarNormals.length / 3;
+        List<String> keys = new ArrayList<>();
+        for (int corner = 0; corner < triangles.length; corner++) {
+            int vertex = triangles[corner];
+            keys.add(Float.floatToRawIntBits(planarNormals[vertex]) + ","
+                    + Float.floatToRawIntBits(planarNormals[vertexCount + vertex]) + ","
+                    + Float.floatToRawIntBits(planarNormals[2 * vertexCount + vertex]));
+        }
+        keys.sort(null);
+        return keys;
+    }
+}

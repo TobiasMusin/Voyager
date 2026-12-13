@@ -33,8 +33,8 @@ import java.util.Set;
  * material, colour or typed property created in a renderer cannot be saved back out; only graph
  * edits (visibility, placement) round-trip. Full hub synthesis &mdash; a typed model for every
  * attribute and atom element, written from the hub like the graph is &mdash; is the follow-up step
- * that would lift the limitation. Shape segments stay byte passthrough for the same reason: Voyager
- * has no encoder for the topologically compressed LOD representations.
+ * that would lift the limitation. Shape segments are the exception: {@link ShapeSegmentSynthesizer}
+ * rebuilds those from a decoded mesh, so geometry edits survive an export too.
  *
  * <p>Not a public API. {@link JtWriter} calls it when asked to write the hub rather than reproduce
  * the source file.
