@@ -353,12 +353,14 @@ final class LsgSegmentSynthesizer {
      * Writes a transform element holding all sixteen matrix slots. With {@code source} null the
      * element is new, so its header and attribute base fields are built from scratch; otherwise the
      * bytes up to the presence mask are copied from the original element, which keeps the state,
-     * inhibit and final flags exactly as the file had them.
+     * inhibit and final flags exactly as the file had them. A copied element that declares base
+     * attribute version 2 also keeps its palette index, which closes the element after the slots.
      */
-    private static void writeTransformElement(Out out, byte[] source, int start, int length, int objectId,
-                                              Matrix4x4f transform, int versionWidth, boolean wideMatrix,
-                                              int major) {
+    static void writeTransformElement(Out out, byte[] source, int start, int length, int objectId,
+                                      Matrix4x4f transform, int versionWidth, boolean wideMatrix, int major) {
         int elementStart = out.position();
+        int slotBytes = wideMatrix ? 8 : 4;
+        int paletteIndex = Integer.MIN_VALUE;
         out.i32(0);
         if (source == null) {
             out.guid(TRANSFORM_GUID);
@@ -377,11 +379,23 @@ final class LsgSegmentSynthesizer {
             int attributeFields = major >= 10 ? 9 : 5;
             int maskOffset = body + versionWidth + attributeFields + versionWidth;
             if (maskOffset > start + 4 + length) {
-                out.bytes(source, start, length + 4);
+                out.bytes(source, start + 4, length);
                 out.patchI32(elementStart, length);
                 return;
             }
-            out.bytes(source, start, maskOffset - start);
+            // The length word at the element start is the placeholder already written above, so the
+            // copy begins behind it; everything up to the presence mask is kept as the file had it.
+            out.bytes(source, start + 4, maskOffset - start - 4);
+            int baseVersion = versionWidth == 1 ? in.get(body) & 0xFF : in.getShort(body) & 0xFFFF;
+            if (baseVersion >= 2) {
+                // The copied header still declares base version 2, so a palette index has to follow
+                // the slots. Find it behind the slots the original element actually wrote.
+                int originalMask = in.getShort(maskOffset) & 0xFFFF;
+                int paletteOffset = maskOffset + 2 + Integer.bitCount(originalMask) * slotBytes;
+                paletteIndex = paletteOffset + 4 <= start + 4 + length
+                        ? in.getInt(paletteOffset)
+                        : -1;
+            }
         }
         out.u16(FULL_MATRIX_MASK);
         float[] storage = transform.storage();
@@ -391,6 +405,9 @@ final class LsgSegmentSynthesizer {
             } else {
                 out.f32(slot);
             }
+        }
+        if (paletteIndex != Integer.MIN_VALUE) {
+            out.i32(paletteIndex);
         }
         out.patchI32(elementStart, out.position() - elementStart - 4);
     }
@@ -448,7 +465,7 @@ final class LsgSegmentSynthesizer {
     }
 
     /** A growable little- or big-endian byte sink. Element lengths are patched after writing. */
-    private static final class Out {
+    static final class Out {
         private ByteBuffer buf;
 
         Out(int capacity, ByteOrder order) {
