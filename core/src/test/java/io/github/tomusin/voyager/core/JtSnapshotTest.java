@@ -117,6 +117,29 @@ class JtSnapshotTest {
         return visited;
     }
 
+    /**
+     * A renderer and the writer both branch on {@link NodeKind}, so a node whose element the parser
+     * knows has to be classified. The names come from the element enum, and the partition constant
+     * carries no {@code _ELEMENT} suffix, which is easy to get wrong from the file's own spelling.
+     */
+    @Test
+    void everyElementTheParserKnowsIsClassified() throws Exception {
+        try (JtSnapshot snapshot = JtFile.open(EXAMPLE)) {
+            NodeHandle partition = null;
+            for (NodeHandle node : snapshot.nodes()) {
+                assertTrue(node.kind() != NodeKind.UNKNOWN,
+                        "unclassified element " + node.nodeType() + " on " + node.objectId());
+                if ("PARTITION_NODE".equals(node.nodeType())) {
+                    partition = node;
+                }
+            }
+            assertNotNull(partition, "the fixture has no partition node");
+            assertEquals(NodeKind.PARTITION, partition.kind());
+            assertEquals(NodeKind.PARTITION, snapshot.roots().get(0).kind(),
+                    "the partition is the root of the fixture");
+        }
+    }
+
     @Test
     void geometryDecodesThroughTheSnapshot() throws Exception {
         try (JtSnapshot snapshot = JtFile.open(EXAMPLE)) {

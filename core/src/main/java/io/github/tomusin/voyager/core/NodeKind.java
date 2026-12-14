@@ -46,7 +46,9 @@ public enum NodeKind {
             case "GROUP_NODE_ELEMENT", "ASSEMBLY_NODE_ELEMENT", "BASE_NODE_ELEMENT" -> {
                 return ASSEMBLY;
             }
-            case "PARTITION_NODE_ELEMENT" -> {
+            // The LSG parser records the constant name of the matching NodeElementType, and that
+            // constant is PARTITION_NODE with no _ELEMENT suffix.
+            case "PARTITION_NODE", "PARTITION_NODE_ELEMENT" -> {
                 return PARTITION;
             }
             case "PART_NODE_ELEMENT" -> {
