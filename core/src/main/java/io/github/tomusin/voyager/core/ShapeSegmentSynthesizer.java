@@ -1,12 +1,17 @@
 package io.github.tomusin.voyager.core;
 
+import io.github.tomusin.voyager.core.codec.DualVFMeshTopologyDecoder;
 import io.github.tomusin.voyager.core.codec.DualVFMeshTopologyEncoder;
 import io.github.tomusin.voyager.core.codec.Int32CdpWriter;
 import io.github.tomusin.voyager.core.codec.JtHash;
+import io.github.tomusin.voyager.core.codec.TopologicallyCompressedRepDataRecord;
+import io.github.tomusin.voyager.core.codec.TopologicallyCompressedVertexRecordsRecord;
 import io.github.tomusin.voyager.core.geometry.MeshView;
 import io.github.tomusin.voyager.core.geometry.PrimitiveTopology;
+import io.github.tomusin.voyager.utils.BitByteBuffer;
 
 import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
@@ -21,13 +26,14 @@ import java.util.List;
  * writer does, and the reader's own decoder is what proves the result.
  *
  * <p>Only the topologically compressed tri-strip set shape LOD is written, because that is the only
- * encoded shape the reader links to the scene graph. A mesh the coder refuses (an open or
- * non-manifold surface, or a vertex with fewer than three faces around it) is reported as a warning
- * rather than written as a corrupt shape.
+ * encoded shape the reader links to the scene graph. A mesh the coder refuses is reported as a
+ * warning rather than written as a corrupt shape, and so is any symbol stream the reader's own
+ * decoder cannot walk back.
  *
- * <p>Coordinates are stored as raw IEEE-754 words, which is what a JT 10.x writer does when it has
- * no quantization grid to offer: the quantizer's bit count is zero and the reader hands the bits
- * straight back as floats, so a round trip through the hub is exact.
+ * <p>From JT 10.x on, coordinates and normals are stored as raw IEEE-754 words, which is what a
+ * writer does when it has no quantization grid to offer: the quantizer's bit count is zero and the
+ * reader hands the bits straight back as floats, so a round trip through the hub is exact. Before
+ * JT 10.x the same arrays are stored as the exponent and mantissa streams the older reader expects.
  */
 final class ShapeSegmentSynthesizer {
 
@@ -62,12 +68,14 @@ final class ShapeSegmentSynthesizer {
     /**
      * Synthesizes one shape segment, segment header included.
      *
-     * @param mesh        the decoded hub mesh to write
-     * @param segmentGuid identity for the segment; the reader links a shape to its node through it
-     * @param objectId    the object id the owning node must reference as a child
-     * @param order       the file's byte order
+     * @param mesh         the decoded hub mesh to write
+     * @param segmentGuid  identity for the segment; the reader links a shape to its node through it
+     * @param objectId     the object id the owning node must reference as a child
+     * @param order        the file's byte order
+     * @param majorVersion the file's JT major version, which decides how the attribute masks are
+     *                     packed and therefore how the streams must be laid out to read back
      */
-    static Result synthesize(MeshView mesh, String segmentGuid, int objectId, ByteOrder order) {
+    static Result synthesize(MeshView mesh, String segmentGuid, int objectId, ByteOrder order, int majorVersion) {
         List<String> warnings = new ArrayList<>();
         if (mesh.topology() != PrimitiveTopology.TRIANGLES) {
             return refused(warnings, "its topology is " + mesh.topology() + ", not triangles");
@@ -115,11 +123,65 @@ final class ShapeSegmentSynthesizer {
 
         DualVFMeshTopologyEncoder.Result encoded;
         try {
-            encoded = DualVFMeshTopologyEncoder.encode(vertexCount, coords, triangles, cornerNormals);
-        } catch (IllegalArgumentException refusedMesh) {
+            encoded = DualVFMeshTopologyEncoder.encode(vertexCount, coords, triangles, cornerNormals, majorVersion);
+        } catch (IllegalArgumentException | IllegalStateException refusedMesh) {
             return refused(warnings, refusedMesh.getMessage());
         }
-        return new Result(writeSegment(encoded, segmentGuid, objectId, order, warnings), objectId, warnings);
+        String undecodable = undecodable(encoded, triangles.length, vertexCount, order, majorVersion);
+        if (undecodable != null) {
+            return refused(warnings, undecodable);
+        }
+        return new Result(writeSegment(encoded, segmentGuid, objectId, order, warnings, majorVersion),
+                objectId, warnings);
+    }
+
+    /**
+     * Reads back the representation the coder produced and names the defect when the production
+     * decoder cannot walk it. The coder's own invariants are not enough on their own: a stream the
+     * coder believes is well formed can still leave the decoder's ring walk short of a face, and
+     * such a segment would be unreadable in the written file. The attribute arrays are parsed too,
+     * because the reader reaches them by chaining offsets out of the symbol streams, so a miscounted
+     * stream there corrupts the read of everything after it. Returning {@code null} means the
+     * representation decodes.
+     */
+    private static String undecodable(DualVFMeshTopologyEncoder.Result encoded, int triangleCount,
+            int vertexCount, ByteOrder order, int majorVersion) {
+        ByteArrayOutputStream body = new ByteArrayOutputStream(1024 + 4 * encoded.positions().length);
+        byte[] rep = repBytes(encoded.streams(), majorVersion);
+        body.write(rep, 0, rep.length);
+        int vertexRecordsOffset = body.size();
+        byte[] records = vertexRecordBytes(encoded, encoded.positions().length / COMPONENTS,
+                (encoded.normals() == null ? 0 : encoded.normals().length) / COMPONENTS, majorVersion);
+        body.write(records, 0, records.length);
+        rep = body.toByteArray();
+
+        ByteBuffer buffer = ByteBuffer.allocate(rep.length).order(order);
+        buffer.put(rep);
+        buffer.flip();
+        BitByteBuffer bitBuffer = new BitByteBuffer(buffer);
+        bitBuffer.setMajorVersion(majorVersion);
+        try {
+            TopologicallyCompressedRepDataRecord record =
+                    TopologicallyCompressedRepDataRecord.fromByteBuffer(bitBuffer, 0);
+            int[] decoded = DualVFMeshTopologyDecoder.decodeTriangleIndices(record, vertexCount);
+            if (decoded.length != triangleCount) {
+                return "the decoder recovered " + decoded.length + " triangle indices where the coder wrote "
+                        + triangleCount;
+            }
+            TopologicallyCompressedVertexRecordsRecord vertexRecords =
+                    TopologicallyCompressedVertexRecordsRecord.fromByteBuffer(bitBuffer, vertexRecordsOffset);
+            if (vertexRecords.numberOfTopologicalVertices() != vertexCount) {
+                return "the reader found " + vertexRecords.numberOfTopologicalVertices()
+                        + " topological vertices where the coder wrote " + vertexCount;
+            }
+            if (vertexRecords.jtEndIndex() != rep.length) {
+                return "the attribute arrays end at " + vertexRecords.jtEndIndex() + " of " + rep.length
+                        + " bytes, so a stored array is miscounted";
+            }
+            return null;
+        } catch (IllegalArgumentException | IllegalStateException | IndexOutOfBoundsException defect) {
+            return "its symbol streams did not decode: " + defect.getMessage();
+        }
     }
 
     private static boolean everyCornerHasANormal(MeshView mesh, int corners) {
@@ -142,7 +204,7 @@ final class ShapeSegmentSynthesizer {
      * that closes the element list.
      */
     private static byte[] writeSegment(DualVFMeshTopologyEncoder.Result encoded, String segmentGuid,
-                                       int objectId, ByteOrder order, List<String> warnings) {
+                                       int objectId, ByteOrder order, List<String> warnings, int majorVersion) {
         int normalValues = encoded.normals() == null ? 0 : encoded.normals().length;
         LsgSegmentSynthesizer.Out out =
                 new LsgSegmentSynthesizer.Out(1024 + 8 * encoded.positions().length + 4 * normalValues, order);
@@ -158,28 +220,44 @@ final class ShapeSegmentSynthesizer {
         out.u8(SHAPE_BASE_TYPE);
         out.i32(objectId);
 
-        out.u8(1);
-        out.u8(1);
+        // Below JT 10.x every element version inside the shape is a signed 16-bit word, and the
+        // topological representation is not wrapped in an embedded logical element.
+        int versionWidth = majorVersion >= 10 ? 1 : 2;
+        out.version(versionWidth, 1);
+        out.version(versionWidth, 1);
         writeBindings(out);
 
-        int embeddedLengthField = out.position();
-        out.i32(0);
-        out.guid(TOPOLOGY_ELEMENT_GUID);
-        out.u8(TOPOLOGY_BASE_TYPE);
-        out.i32(TOPOLOGY_OBJECT_ID);
+        int embeddedLengthField = -1;
+        if (majorVersion >= 10) {
+            embeddedLengthField = out.position();
+            out.i32(0);
+            out.guid(TOPOLOGY_ELEMENT_GUID);
+            out.u8(TOPOLOGY_BASE_TYPE);
+            out.i32(TOPOLOGY_OBJECT_ID);
 
-        out.u8(1);
-        out.i32(1);
-        out.u8(1);
+            out.u8(1);
+            out.i32(1);
+            out.u8(1);
+        } else {
+            // The 9.x layout has no embedded element: the reader just steps over a topological
+            // mesh version pair and an object id it never validates.
+            out.version(2, 2);
+            out.i32(0);
+            out.version(2, 2);
+        }
 
         int coordinateCount = encoded.positions().length / COMPONENTS;
         int attributeCount = normalValues / COMPONENTS;
-        writeRepData(out, encoded.streams());
-        writeVertexRecords(out, encoded, coordinateCount, attributeCount);
+        byte[] rep = repBytes(encoded.streams(), majorVersion);
+        out.bytes(rep, 0, rep.length);
+        byte[] records = vertexRecordBytes(encoded, coordinateCount, attributeCount, majorVersion);
+        out.bytes(records, 0, records.length);
 
         // The embedded element stops exactly one byte before the element holding it: the byte after
         // it is the outer element's trailing version number, not part of the topology.
-        out.patchI32(embeddedLengthField, out.position() - embeddedLengthField - 4);
+        if (embeddedLengthField >= 0) {
+            out.patchI32(embeddedLengthField, out.position() - embeddedLengthField - 4);
+        }
         out.u8(1);
         out.patchI32(outerLengthField, out.position() - outerLengthField - 4);
 
@@ -201,33 +279,40 @@ final class ShapeSegmentSynthesizer {
      * assumes for it. Every stream is written even when empty, because the reader reads a package
      * for each slot unconditionally.
      */
-    private static void writeRepData(LsgSegmentSynthesizer.Out out, DualVFMeshTopologyEncoder.Streams streams) {
+    private static byte[] repBytes(DualVFMeshTopologyEncoder.Streams streams, int majorVersion) {
         ByteArrayOutputStream rep = new ByteArrayOutputStream(1024);
         for (int context = 0; context < STREAM_CONTEXTS; context++) {
-            Int32CdpWriter.write(rep, streams.faceDegrees()[context], Int32CdpWriter.PREDICTOR_NULL);
+            Int32CdpWriter.write(rep, streams.faceDegrees()[context], Int32CdpWriter.PREDICTOR_NULL, majorVersion);
         }
-        Int32CdpWriter.write(rep, streams.vertexValences(), Int32CdpWriter.PREDICTOR_NULL);
-        Int32CdpWriter.write(rep, streams.vertexGroups(), Int32CdpWriter.PREDICTOR_NULL);
-        Int32CdpWriter.write(rep, streams.vertexFlags(), Int32CdpWriter.PREDICTOR_LAG1);
+        Int32CdpWriter.write(rep, streams.vertexValences(), Int32CdpWriter.PREDICTOR_NULL, majorVersion);
+        Int32CdpWriter.write(rep, streams.vertexGroups(), Int32CdpWriter.PREDICTOR_NULL, majorVersion);
+        Int32CdpWriter.write(rep, streams.vertexFlags(), Int32CdpWriter.PREDICTOR_LAG1, majorVersion);
         for (int context = 0; context < STREAM_CONTEXTS; context++) {
-            Int32CdpWriter.write(rep, streams.faceAttributeMasks()[context], Int32CdpWriter.PREDICTOR_NULL);
+            Int32CdpWriter.write(rep, streams.faceAttributeMasks()[context], Int32CdpWriter.PREDICTOR_NULL, majorVersion);
         }
-        Int32CdpWriter.write(rep, streams.faceAttributeMaskHigh(), Int32CdpWriter.PREDICTOR_NULL);
+        Int32CdpWriter.write(rep, streams.faceAttributeMaskHigh(), Int32CdpWriter.PREDICTOR_NULL, majorVersion);
+        if (majorVersion < 10) {
+            // A JT 9.x reader looks for a third mask stream carrying the top four bits of every
+            // context-7 mask, because it splits each mask into three 30-bit pieces. JT 10.x uses
+            // two 32-bit streams and has no room for the third.
+            Int32CdpWriter.write(rep, streams.faceAttributeMaskAux(), Int32CdpWriter.PREDICTOR_NULL, majorVersion);
+        }
         Int32CdpWriter.writeRawWords(rep, streams.highDegreeFaceAttributeMasks());
-        Int32CdpWriter.write(rep, streams.splitFaceSyms(), Int32CdpWriter.PREDICTOR_LAG1);
-        Int32CdpWriter.write(rep, streams.splitFacePositions(), Int32CdpWriter.PREDICTOR_NULL);
-        writeUnsignedInt(rep, compositeHash(streams));
-        out.bytes(rep.toByteArray(), 0, rep.size());
+        Int32CdpWriter.write(rep, streams.splitFaceSyms(), Int32CdpWriter.PREDICTOR_LAG1, majorVersion);
+        Int32CdpWriter.write(rep, streams.splitFacePositions(), Int32CdpWriter.PREDICTOR_NULL, majorVersion);
+        writeUnsignedInt(rep, compositeHash(streams, majorVersion));
+        return rep.toByteArray();
     }
 
     /**
      * The check value over the symbol stream. The chain runs once per stored stream, in storage
      * order, seeded from zero; the vertex-flag stream is the only one hashed two values per word.
      * A strict reader refuses to draw a shape whose stored word disagrees with its streams, so the
-     * chain has to match exactly. The auxiliary mask pair is hashed only before JT 10.x, and this
-     * writer is JT 10.x.
+     * chain has to match exactly. The auxiliary mask pair is hashed only before JT 10.x, and
+     * hashing an empty stream is not a no-op, so the term is skipped outright rather than fed
+     * nothing.
      */
-    private static int compositeHash(DualVFMeshTopologyEncoder.Streams streams) {
+    private static int compositeHash(DualVFMeshTopologyEncoder.Streams streams, int majorVersion) {
         int hash = 0;
         for (int context = 0; context < STREAM_CONTEXTS; context++) {
             hash = JtHash.hash32(streams.faceDegrees()[context], hash);
@@ -239,6 +324,9 @@ final class ShapeSegmentSynthesizer {
             hash = JtHash.hash32(streams.faceAttributeMasks()[context], hash);
         }
         hash = JtHash.hash32(streams.faceAttributeMaskHigh(), hash);
+        if (majorVersion < 10) {
+            hash = JtHash.hash32(streams.faceAttributeMaskAux(), hash);
+        }
         hash = JtHash.hash32(streams.highDegreeFaceAttributeMasks(), hash);
         hash = JtHash.hash32(streams.splitFaceSyms(), hash);
         return JtHash.hash32(streams.splitFacePositions(), hash);
@@ -249,40 +337,95 @@ final class ShapeSegmentSynthesizer {
      * flag array is all zeros because the coder carries no flags, but the binding announces one per
      * face attribute, so the reader expects the array to be there.
      */
-    private static void writeVertexRecords(LsgSegmentSynthesizer.Out out, DualVFMeshTopologyEncoder.Result encoded,
-                                           int coordinateCount, int attributeCount) {
+    private static byte[] vertexRecordBytes(DualVFMeshTopologyEncoder.Result encoded,
+                                            int coordinateCount, int attributeCount, int majorVersion) {
         ByteArrayOutputStream records = new ByteArrayOutputStream(512 + 4 * encoded.positions().length);
         writeBindings(records);
         records.write(new byte[4], 0, 4);
         writeUnsignedInt(records, coordinateCount);
         writeUnsignedInt(records, attributeCount);
 
-        int coordinateHash = 0;
         writeUnsignedInt(records, coordinateCount);
         records.write(COMPONENTS);
         records.write(new byte[QUANTIZER_BYTES], 0, QUANTIZER_BYTES);
+        int coordinateHash = 0;
         for (int component = 0; component < COMPONENTS; component++) {
-            int[] words = words(encoded.positions(), component, coordinateCount);
-            coordinateHash = JtHash.hash32(words, coordinateHash);
-            Int32CdpWriter.write(records, words, Int32CdpWriter.PREDICTOR_LAG1);
+            int[] raw = words(encoded.positions(), component, coordinateCount);
+            coordinateHash = appendCoordinateAxis(records, raw, coordinateHash, majorVersion);
         }
         writeUnsignedInt(records, coordinateHash);
 
-        int normalHash = 0;
         writeUnsignedInt(records, attributeCount);
         records.write(COMPONENTS);
         records.write(0);
+        int normalHash = 0;
         for (int component = 0; component < COMPONENTS; component++) {
-            int[] words = words(encoded.normals(), component, attributeCount);
-            normalHash = JtHash.hash32(words, normalHash);
-            Int32CdpWriter.write(records, words, Int32CdpWriter.PREDICTOR_NULL);
+            int[] raw = words(encoded.normals(), component, attributeCount);
+            normalHash = appendNormalAxis(records, raw, normalHash, majorVersion);
         }
         writeUnsignedInt(records, normalHash);
 
         writeUnsignedInt(records, attributeCount);
-        Int32CdpWriter.write(records, new int[attributeCount], Int32CdpWriter.PREDICTOR_LAG1);
+        Int32CdpWriter.write(records, new int[attributeCount], Int32CdpWriter.PREDICTOR_LAG1, majorVersion);
 
-        out.bytes(records.toByteArray(), 0, records.size());
+        return records.toByteArray();
+    }
+
+    /**
+     * One coordinate axis: three raw float words from JT 10.x on, an exponent stream and a mantissa
+     * stream before that. Returns the running check value, which chains a whole axis array at
+     * JT 10.x and one float at a time before it.
+     */
+    private static int appendCoordinateAxis(ByteArrayOutputStream records, int[] raw, int hash, int majorVersion) {
+        if (majorVersion >= 10) {
+            Int32CdpWriter.write(records, raw, Int32CdpWriter.PREDICTOR_LAG1, majorVersion);
+            return JtHash.hash32(raw, hash);
+        }
+        Int32CdpWriter.write(records, exponents(raw), Int32CdpWriter.PREDICTOR_LAG1, majorVersion);
+        Int32CdpWriter.write(records, mantissas(raw), Int32CdpWriter.PREDICTOR_LAG1, majorVersion);
+        return chainFloatWords(raw, hash);
+    }
+
+    /** As {@link #appendCoordinateAxis}, with the NULL predictor the normal arrays use. */
+    private static int appendNormalAxis(ByteArrayOutputStream records, int[] raw, int hash, int majorVersion) {
+        if (majorVersion >= 10) {
+            Int32CdpWriter.write(records, raw, Int32CdpWriter.PREDICTOR_NULL, majorVersion);
+            return JtHash.hash32(raw, hash);
+        }
+        Int32CdpWriter.write(records, exponents(raw), Int32CdpWriter.PREDICTOR_NULL, majorVersion);
+        Int32CdpWriter.write(records, mantissas(raw), Int32CdpWriter.PREDICTOR_NULL, majorVersion);
+        return chainFloatWords(raw, hash);
+    }
+
+    /** The pre-JT 10.x attribute check value: one chained hash call per stored float. */
+    private static int chainFloatWords(int[] raw, int hash) {
+        int[] oneWord = new int[1];
+        for (int value : raw) {
+            oneWord[0] = value;
+            hash = JtHash.hash32(oneWord, hash);
+        }
+        return hash;
+    }
+
+    /** The biased exponent byte of each float, the first of the two ExpMant streams. */
+    private static int[] exponents(int[] raw) {
+        int[] out = new int[raw.length];
+        for (int i = 0; i < raw.length; i++) {
+            out[i] = raw[i] >>> 23;
+        }
+        return out;
+    }
+
+    /**
+     * The mantissa of each float. The coordinate reader masks the mantissa again when it puts the
+     * float back together and the normal reader does not, so masking here keeps both exact.
+     */
+    private static int[] mantissas(int[] raw) {
+        int[] out = new int[raw.length];
+        for (int i = 0; i < raw.length; i++) {
+            out[i] = raw[i] & 0x7FFFFF;
+        }
+        return out;
     }
 
     /** One axis of a planar array, as the raw bits the reader will hand back as floats. */

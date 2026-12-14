@@ -44,6 +44,8 @@ class ShapeSegmentSynthesizerTest {
 
     private static final String SEGMENT_GUID = "{0A0B0C0D-0E0F-1011-12-13-14-15-16-17-18-19}";
     private static final int OBJECT_ID = 7;
+    private static final int JT_10 = 10;
+    private static final int JT_9 = 9;
 
     /** A unit cube: eight corners, twelve triangles, every edge shared by exactly two faces. */
     private static final float[] CUBE_COORDS = {
@@ -112,6 +114,33 @@ class ShapeSegmentSynthesizerTest {
         }
     }
 
+    /**
+     * A JT 9.x file keeps the same shape with two-byte version fields, no embedded logical element, an
+     * extra attribute-mask package, and exponent/mantissa coordinate and normal arrays. The reader picks
+     * each of those from the major version, so the round trip has to be pinned at both versions.
+     */
+    @Test
+    void aNinePointFiveSegmentReadsBackAsTheSameCube(@TempDir Path dir) throws IOException {
+        float[] normals = new float[CUBE_COORDS.length];
+        for (int i = 0; i < normals.length; i++) {
+            normals[i] = (i % 7) * 0.125f - 0.375f;
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MeshView cube = cube(arena, normals);
+            byte[] segment = write(dir, cube, JT_9);
+            DecodedShape decoded = readBack(dir, segment, cube.vertexCount(), JT_9);
+
+            assertEquals(CUBE_TRIANGLES.length, decoded.triangles.length);
+            assertEquals(meshTriangleKeys(cube), decodedTriangleKeys(decoded));
+            assertSamePositions(cube, decoded.positions);
+            assertEquals(3 * decoded.vertexAttributes, decoded.normals.length);
+            assertEquals(cornerDirectionSet(toPlanar(normals), CUBE_TRIANGLES),
+                    directionSet(decoded.normals, decoded.normals.length / 3));
+            assertTrue(decoded.coordinateHash != 0);
+            assertTrue(decoded.compositeHash != 0);
+        }
+    }
+
     @Test
     void anOpenMeshIsRefusedInsteadOfCorrupted(@TempDir Path dir) throws IOException {
         try (Arena arena = Arena.ofConfined()) {
@@ -121,7 +150,7 @@ class ShapeSegmentSynthesizerTest {
             }, new int[]{0, 1, 2, 1, 3, 2}, null);
 
             ShapeSegmentSynthesizer.Result result =
-                    ShapeSegmentSynthesizer.synthesize(open, SEGMENT_GUID, OBJECT_ID, ByteOrder.LITTLE_ENDIAN);
+                    ShapeSegmentSynthesizer.synthesize(open, SEGMENT_GUID, OBJECT_ID, ByteOrder.LITTLE_ENDIAN, JT_10);
 
             assertNotNull(result.warnings());
             assertFalse(result.warnings().isEmpty());
@@ -133,8 +162,13 @@ class ShapeSegmentSynthesizerTest {
     }
 
     private static byte[] write(Path dir, MeshView mesh) throws IOException {
+        return write(dir, mesh, JT_10);
+    }
+
+    private static byte[] write(Path dir, MeshView mesh, int majorVersion) throws IOException {
         ShapeSegmentSynthesizer.Result result =
-                ShapeSegmentSynthesizer.synthesize(mesh, SEGMENT_GUID, OBJECT_ID, ByteOrder.LITTLE_ENDIAN);
+                ShapeSegmentSynthesizer.synthesize(mesh, SEGMENT_GUID, OBJECT_ID, ByteOrder.LITTLE_ENDIAN,
+                        majorVersion);
         assertNotNull(result.segment(), String.join("; ", result.warnings()));
         assertTrue(result.warnings().isEmpty(), String.join("; ", result.warnings()));
         return result.segment();
@@ -146,14 +180,20 @@ class ShapeSegmentSynthesizerTest {
      * would.
      */
     private static DecodedShape readBack(Path dir, byte[] segment, int expectedVertexCount) throws IOException {
-        Path file = dir.resolve("shape.jt-segment");
+        return readBack(dir, segment, expectedVertexCount, JT_10);
+    }
+
+    private static DecodedShape readBack(Path dir, byte[] segment, int expectedVertexCount, int majorVersion)
+            throws IOException {
+        Path file = dir.resolve("shape-" + majorVersion + ".jt-segment");
         try (FileChannel channel = FileChannel.open(file,
                 StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.READ)) {
             channel.write(ByteBuffer.wrap(segment));
             ByteBuffer mapped = channel.map(FileChannel.MapMode.READ_ONLY, 0, segment.length);
             SegmentHeaderRecord header = new SegmentHeaderRecord(SEGMENT_GUID, 7, segment.length);
             ShapeLOD0DataSegment parsed =
-                    new ShapeLOD0DataSegment(header, (MappedByteBuffer) mapped, 0, ByteOrder.LITTLE_ENDIAN, 10);
+                    new ShapeLOD0DataSegment(header, (MappedByteBuffer) mapped, 0, ByteOrder.LITTLE_ENDIAN,
+                            majorVersion);
 
             Object element = parsed.getElementsByObjectID().get(OBJECT_ID);
             TriStripSetShapeLODElementRecord shape =
@@ -195,7 +235,7 @@ class ShapeSegmentSynthesizerTest {
     private static float[] positionsOf(TopologicallyCompressedRepDataRecord rep) {
         CompressedVertexCoordinateArrayRecord coords = rep.topologicallyCompressedVertexRecords()
                 .compressedVertexCoordinateArray();
-        return componentsOf(coords.binaryVertexCoords(), coords.uniqueVertexCount(),
+        return componentsOf(coords.binaryVertexCoords(), coords.expMantCoords(), coords.uniqueVertexCount(),
                 coords.numberComponents());
     }
 
@@ -205,17 +245,31 @@ class ShapeSegmentSynthesizerTest {
         if (normals == null) {
             return new float[0];
         }
-        return componentsOf(normals.binaryVertexNormals(), normals.normalCount(),
+        return componentsOf(normals.binaryVertexNormals(), normals.expMantNormals(), normals.normalCount(),
                 normals.numberComponents());
     }
 
+    /**
+     * Recovers the float words however they were stored: a JT 10.x segment keeps one package per axis,
+     * a JT 9.x segment keeps an exponent and a mantissa package per axis.
+     */
     private static float[] componentsOf(io.github.tomusin.voyager.datastructures.VecI32[] axes,
+                                        io.github.tomusin.voyager.datastructures.VecI32[] expMant,
                                         int count, int componentCount) {
         float[] planar = new float[componentCount * count];
         for (int component = 0; component < componentCount; component++) {
-            int[] words = axes[component].valueArray();
-            for (int i = 0; i < count; i++) {
-                planar[component * count + i] = Float.intBitsToFloat(words[i]);
+            int base = component * count;
+            if (axes != null) {
+                int[] words = axes[component].valueArray();
+                for (int i = 0; i < count; i++) {
+                    planar[base + i] = Float.intBitsToFloat(words[i]);
+                }
+            } else {
+                int[] exponent = expMant[component * 2].valueArray();
+                int[] mantissa = expMant[component * 2 + 1].valueArray();
+                for (int i = 0; i < count; i++) {
+                    planar[base + i] = Float.intBitsToFloat((exponent[i] << 23) | (mantissa[i] & 0x7FFFFF));
+                }
             }
         }
         return planar;
