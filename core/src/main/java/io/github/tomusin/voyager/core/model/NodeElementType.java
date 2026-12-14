@@ -103,5 +103,20 @@ public enum NodeElementType {
             .filter(t -> t.guid.equalsIgnoreCase(guid))
             .findFirst();
     }
+
+    /**
+     * The element type with this constant name, the name a read node carries in its
+     * {@code nodeType}. Empty for anything else, including null.
+     */
+    public static Optional<NodeElementType> fromName(String name) {
+        if (name == null) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(valueOf(name));
+        } catch (IllegalArgumentException exc) {
+            return Optional.empty();
+        }
+    }
 }
 

@@ -34,7 +34,9 @@ import java.util.Set;
  * edits (visibility, placement) round-trip. Full hub synthesis &mdash; a typed model for every
  * attribute and atom element, written from the hub like the graph is &mdash; is the follow-up step
  * that would lift the limitation. Shape segments are the exception: {@link ShapeSegmentSynthesizer}
- * rebuilds those from a decoded mesh, so geometry edits survive an export too.
+ * rebuilds those from a decoded mesh, so geometry edits survive an export too. A scene that never was
+ * a JT file has no original bytes to carry, and is written by {@link JtSceneWriter}, which authors
+ * every element from the hub instead.
  *
  * <p>Not a public API. {@link JtWriter} calls it when asked to write the hub rather than reproduce
  * the source file.

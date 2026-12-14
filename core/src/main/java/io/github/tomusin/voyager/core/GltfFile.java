@@ -42,8 +42,9 @@ import java.util.Map;
  * way back out; the material index is kept as a node attribute instead, so a viewer can still group
  * by it. Anything not modelled is reported as a diagnostic rather than dropped silently.
  *
- * <p>Such a snapshot has no JT segments, so {@link JtSnapshot#rawSegment} refuses it and
- * {@link JtWriter} cannot write it.
+ * <p>Such a snapshot has no JT segments, so {@link JtSnapshot#rawSegment} refuses it. Writing it as a
+ * JT means authoring the file from the scene rather than reusing source bytes, which is what
+ * {@link JtSceneWriter} does.
  */
 public final class GltfFile {
 
