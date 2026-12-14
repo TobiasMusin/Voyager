@@ -298,9 +298,9 @@ public final class DualVFMeshTopologyEncoder {
             }
 
             // The walk steps from a triangle to the one sharing the edge *arriving* at the vertex,
-            // so it stops at the fan end whose arriving edge is unpaired. A chain therefore has to
-            // be seeded at the other end: the corner that no triangle steps into, which is the one
-            // whose departing edge has no reverse. Seeding mid-chain would cover only part of it.
+            // which is the counter-clockwise order around it. It stops at the fan end whose arriving
+            // edge is unpaired, so a chain has to be seeded at the other end: the corner whose
+            // leaving edge has no reverse. Seeding mid-chain would cover only part of it.
             int[] fanEnd = new int[weldCount];
             Arrays.fill(fanEnd, -1);
             for (int triangle = 0; triangle < triangleCount; triangle++) {
@@ -335,8 +335,9 @@ public final class DualVFMeshTopologyEncoder {
                     }
                     visited[triangle] = weld + 1;
                     ringScratch[length++] = triangle;
-                    // The decoder's face ring steps to the triangle across the edge *arriving* at
-                    // the vertex, so the next fan member shares the edge the current one enters on.
+                    // The next fan member shares the edge arriving at the vertex. The neighbour
+                    // traverses that edge in the opposite direction, so it is the corner keyed by the
+                    // reversed edge; its corner at this vertex is the one that edge ends at.
                     int previous = weldOfCorner[triangle * 3 + (corner + 2) % 3];
                     Integer partner = edgeCorners.get(new EdgeKey(weld, previous));
                     if (partner == null) {
@@ -584,10 +585,17 @@ public final class DualVFMeshTopologyEncoder {
             };
         }
 
+        /**
+         * The slot of {@code vertexIndex} within {@code faceIndex}. A face's slot {@code s} names the
+         * ring entry {@code mod(faceOffset + s, degree)} — the layout {@link #readFace} commits to when
+         * it writes the face's attribute mask — so the ring entry at index {@code r} sits at slot
+         * {@code mod(r - faceOffset, degree)}. This is that inverse, and it has to stay the exact
+         * inverse of the mapping {@link #completeFace} fills slots with.
+         */
         private int slotOfFace(int faceIndex, int vertexIndex) {
             int weld = weldOfFace.get(faceIndex);
             int degree = faceVertices.get(faceIndex).length;
-            return mod(faceOffset[faceIndex] + ringIndexOf(weld, triangleOf(vertexIndex)), degree);
+            return mod(ringIndexOf(weld, triangleOf(vertexIndex)) - faceOffset[faceIndex], degree);
         }
 
         private void completeFace(int faceIndex) {

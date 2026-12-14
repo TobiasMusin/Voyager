@@ -89,6 +89,19 @@ class DualVFMeshTopologyCodecTest {
 	}
 
 	/**
+	 * A 3x3 torus grid is the smallest closed mesh whose vertex rings are long enough that a face
+	 * names a neighbour several steps around its own ring. The slot a face stores a vertex in is
+	 * rotated by the ring offset the face was seeded at, so recovering the slot of an already placed
+	 * vertex needs the inverse rotation; without it the dual graph is wired to the wrong slot and the
+	 * decoder walks off the ring.
+	 */
+	@Test
+	void torusGridSurvivesEncodeDecode() throws IOException {
+		int[] mesh = torus(3, 3);
+		assertRoundTrip(distinctCoordinates(mesh[0]), Arrays.copyOfRange(mesh, 1, mesh.length), mesh[0]);
+	}
+
+	/**
 	 * A bipyramid with a 66-gon ring puts the two apex coder faces at degree 66, past the 64 inline
 	 * mask bits, so their attribute masks travel in the byte-aligned high-degree word array.
 	 */
@@ -261,6 +274,53 @@ class DualVFMeshTopologyCodecTest {
 	}
 
 	// ---- helpers --------------------------------------------------------------------------
+
+	/**
+	 * A closed u by v torus grid: {@code u*v} vertices, {@code 2*u*v} triangles. Element 0 is the
+	 * vertex count and the rest is the triangle list.
+	 */
+	private static int[] torus(int around, int across) {
+		List<Integer> triangles = new ArrayList<>();
+		for (int i = 0; i < around; i++) {
+			for (int j = 0; j < across; j++) {
+				int a = i * across + j;
+				int b = i * across + (j + 1) % across;
+				int c = ((i + 1) % around) * across + (j + 1) % across;
+				int d = ((i + 1) % around) * across + j;
+				triangles.add(a);
+				triangles.add(b);
+				triangles.add(c);
+				triangles.add(a);
+				triangles.add(c);
+				triangles.add(d);
+			}
+		}
+		return pack(around * across, triangles);
+	}
+
+	private static int[] pack(int vertexCount, List<Integer> triangles) {
+		int[] packed = new int[1 + triangles.size()];
+		packed[0] = vertexCount;
+		for (int i = 0; i < triangles.size(); i++) {
+			packed[1 + i] = triangles.get(i);
+		}
+		return packed;
+	}
+
+	/**
+	 * Coordinates that are distinct per vertex, for meshes whose geometry does not matter. Welding
+	 * happens by exact position, so a coordinate triple unique to each vertex keeps the mesh's own
+	 * vertex identity as the coder's.
+	 */
+	private static float[] distinctCoordinates(int vertexCount) {
+		float[] coords = new float[3 * vertexCount];
+		for (int vertex = 0; vertex < vertexCount; vertex++) {
+			coords[3 * vertex] = vertex;
+			coords[3 * vertex + 1] = 2 * vertex;
+			coords[3 * vertex + 2] = 3 * vertex;
+		}
+		return coords;
+	}
 
 	/**
 	 * The literals in this test are written vertex interleaved because that is how a mesh reads on
