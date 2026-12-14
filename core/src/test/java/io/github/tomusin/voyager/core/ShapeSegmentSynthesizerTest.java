@@ -32,9 +32,9 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -141,23 +141,95 @@ class ShapeSegmentSynthesizerTest {
         }
     }
 
+    /**
+     * An open sheet is the common case in CAD - every sheet-metal part is one - so it has to survive
+     * the round trip rather than be skipped. The coder caps each boundary loop with a cover face,
+     * which the decoder drops again, so the segment reads back as the same open sheet.
+     */
     @Test
-    void anOpenMeshIsRefusedInsteadOfCorrupted(@TempDir Path dir) throws IOException {
+    void anOpenSheetReadsBackAsTheSameSheet(@TempDir Path dir) throws IOException {
+        float[] coords = {
+                0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0,
+        };
+        float[] normals = {
+                0, 0, 1, 0, 0.25f, 1, 0.5f, 0, 1, 1, 0.75f, 1,
+        };
         try (Arena arena = Arena.ofConfined()) {
-            // Two triangles sharing one edge: an open strip, which the coder cannot close.
-            MeshView open = mesh(arena, new float[]{
-                    0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0,
-            }, new int[]{0, 1, 2, 1, 3, 2}, null);
+            // Two triangles sharing one edge: an open strip with one boundary loop of four edges.
+            MeshView open = mesh(arena, coords, new int[]{0, 1, 2, 1, 3, 2}, normals);
+            byte[] segment = write(dir, open);
+            DecodedShape decoded = readBack(dir, segment, open.vertexCount());
 
-            ShapeSegmentSynthesizer.Result result =
-                    ShapeSegmentSynthesizer.synthesize(open, SEGMENT_GUID, OBJECT_ID, ByteOrder.LITTLE_ENDIAN, JT_10);
+            assertEquals(meshTriangleKeys(open), decodedTriangleKeys(decoded));
+            assertSamePositions(open, decoded.positions);
+            assertEveryCornerKeepsItsNormal(decoded, coords, normals);
+        }
+    }
 
-            assertNotNull(result.warnings());
-            assertFalse(result.warnings().isEmpty());
-            if (result.segment() != null) {
-                // A refusal must not leave a half-written segment behind.
-                assertTrue(result.warnings().get(0).startsWith("Skipped"));
-            }
+    /**
+     * A bowtie - two triangles that meet only at a vertex - has no single fan around that vertex, so
+     * the coder has to refuse it and name the vertex rather than emit a segment that reads back wrong.
+     */
+    @Test
+    void aPinchedVertexIsRefusedWithAReason(@TempDir Path dir) {
+        try (Arena arena = Arena.ofConfined()) {
+            MeshView pinched = mesh(arena, new float[]{
+                    0, 0, 0, 1, 0, 0, 0, 1, 0, 1, -1, 0, 1, 1, 0,
+            }, new int[]{0, 1, 2, 0, 3, 4}, null);
+
+            ShapeSegmentSynthesizer.Result result = ShapeSegmentSynthesizer.synthesize(pinched, SEGMENT_GUID,
+                    OBJECT_ID, ByteOrder.LITTLE_ENDIAN, JT_10);
+
+            assertNull(result.segment(), String.join("; ", result.warnings()));
+            assertTrue(String.join("; ", result.warnings()).contains("vertex 0"),
+                    "the refusal should name the pinched vertex, but said: " + result.warnings());
+        }
+    }
+
+    /**
+     * Exporters routinely emit a triangle whose three corners land on two distinct positions. It covers
+     * no area and the coder cannot fold it into a fan, so it is dropped and the rest of the shape still
+     * writes; the node counts have to name what the segment actually holds, not what the mesh offered.
+     */
+    @Test
+    void anArealessTriangleIsDroppedAndTheRestOfTheShapeSurvives(@TempDir Path dir) throws IOException {
+        float[] coords = {
+                0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0,
+        };
+        float[] normals = {
+                0, 0, 1, 0, 0.25f, 1, 0.5f, 0, 1, 1, 0.75f, 1,
+        };
+        int[] triangles = { 0, 1, 2, 1, 3, 2, 0, 1, 0 };
+        try (Arena arena = Arena.ofConfined()) {
+            MeshView sheet = mesh(arena, coords, triangles, normals);
+            ShapeSegmentSynthesizer.Result result = ShapeSegmentSynthesizer.synthesize(sheet, SEGMENT_GUID,
+                    OBJECT_ID, ByteOrder.LITTLE_ENDIAN, JT_10);
+            assertNotNull(result.segment(), String.join("; ", result.warnings()));
+            assertEquals(2, result.storedTriangleCount());
+            assertTrue(String.join("; ", result.warnings()).contains("no area"),
+                    "the drop should be reported, but the warnings were: " + result.warnings());
+
+            DecodedShape decoded = readBack(dir, result.segment(), 4);
+            assertEquals(6, decoded.triangles.length);
+            assertEquals(List.of(triangleKey(coordinateKeys(sheet), 0, 1, 2),
+                    triangleKey(coordinateKeys(sheet), 1, 3, 2)), decodedTriangleKeys(decoded));
+            assertSamePositions(sheet, decoded.positions);
+            assertEveryCornerKeepsItsNormal(decoded, coords, normals);
+        }
+    }
+
+    /** A mesh that is nothing but area-less triangles has no geometry left to write. */
+    @Test
+    void aMeshOfNothingButArealessTrianglesIsRefused(@TempDir Path dir) {
+        try (Arena arena = Arena.ofConfined()) {
+            MeshView flat = mesh(arena, new float[]{ 0, 0, 0, 1, 0, 0 }, new int[]{ 0, 1, 0 }, null);
+
+            ShapeSegmentSynthesizer.Result result = ShapeSegmentSynthesizer.synthesize(flat, SEGMENT_GUID,
+                    OBJECT_ID, ByteOrder.LITTLE_ENDIAN, JT_10);
+
+            assertNull(result.segment());
+            assertTrue(String.join("; ", result.warnings()).contains("no area"),
+                    "the refusal should say why, but said: " + result.warnings());
         }
     }
 

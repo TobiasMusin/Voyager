@@ -14,7 +14,9 @@ import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Writes a shape segment from a decoded hub mesh.
@@ -61,8 +63,13 @@ final class ShapeSegmentSynthesizer {
     private ShapeSegmentSynthesizer() {
     }
 
-    /** A synthesized segment; {@code segment} is null when the mesh could not be encoded. */
-    record Result(byte[] segment, int objectId, List<String> warnings, int storedVertexCount) {
+    /**
+     * A synthesized segment; {@code segment} is null when the mesh could not be encoded. The stored
+     * counts are what the segment actually holds, which can be fewer than the mesh offered: the coder
+     * welds identical positions, and an area-less triangle is dropped.
+     */
+    record Result(byte[] segment, int objectId, List<String> warnings, int storedVertexCount,
+            int storedTriangleCount) {
     }
 
     /**
@@ -97,23 +104,55 @@ final class ShapeSegmentSynthesizer {
         for (int i = 0; i < indexCount; i++) {
             triangles[i] = mesh.triangle(i);
         }
+        // Exporters routinely emit a triangle whose three corners land on two distinct positions.
+        // It covers no area, and the coder cannot fold it into a fan, so it is dropped rather than
+        // costing the whole shape. `kept` names the surviving corners in the mesh's own index space,
+        // which is where the normals are read from.
+        int[] kept = new int[indexCount];
+        int keptLength = 0;
+        int[] weld = weldOfVertex(vertexCount, coords);
+        for (int corner = 0; corner < indexCount; corner += 3) {
+            int a = weld[triangles[corner]], b = weld[triangles[corner + 1]], c = weld[triangles[corner + 2]];
+            if (a == b || b == c || a == c) {
+                continue;
+            }
+            kept[keptLength++] = corner;
+            kept[keptLength++] = corner + 1;
+            kept[keptLength++] = corner + 2;
+        }
+        int dropped = indexCount - keptLength;
+        if (dropped > 0) {
+            warnings.add("Dropped " + dropped / 3 + " triangles that cover no area.");
+            if (keptLength == 0) {
+                return refused(warnings, "all " + indexCount / 3 + " of its triangles cover no area");
+            }
+            int[] survivors = new int[keptLength];
+            for (int i = 0; i < keptLength; i++) {
+                survivors[i] = triangles[kept[i]];
+            }
+            triangles = survivors;
+            indexCount = keptLength;
+        }
 
         float[] cornerNormals = null;
         if (mesh.hasNormals()) {
             int corners = indexCount;
             // A mesh can bind a normal to each corner or to each vertex. The coder works per corner,
-            // so a per-vertex binding is expanded through the corner's own vertex index.
-            boolean perCorner = mesh.cornerCount() == corners && everyCornerHasANormal(mesh, corners);
+            // so a per-vertex binding is expanded through the corner's own vertex index. The binding
+            // is judged on the mesh as authored, before the area-less triangles were dropped.
+            int authoredCorners = mesh.triangleCount();
+            boolean perCorner = mesh.cornerCount() == authoredCorners && everyCornerHasANormal(mesh, authoredCorners);
             boolean perVertex = mesh.normalCount() == vertexCount;
             if (!perCorner && !perVertex) {
                 return refused(warnings, "its " + mesh.normalCount() + " normals bind to neither the "
-                        + corners + " corners nor the " + vertexCount + " vertices");
+                        + authoredCorners + " corners nor the " + vertexCount + " vertices");
             }
             cornerNormals = new float[COMPONENTS * corners];
             for (int corner = 0; corner < corners; corner++) {
-                int normal = perCorner ? mesh.cornerNormal(corner) : mesh.triangle(corner);
+                int source = kept[corner];
+                int normal = perCorner ? mesh.cornerNormal(source) : mesh.triangle(source);
                 if (normal < 0 || normal >= mesh.normalCount()) {
-                    return refused(warnings, "corner " + corner + " has no normal to bind");
+                    return refused(warnings, "corner " + source + " has no normal to bind");
                 }
                 for (int component = 0; component < COMPONENTS; component++) {
                     cornerNormals[component * corners + corner] = mesh.normalComponent(normal, component);
@@ -132,7 +171,7 @@ final class ShapeSegmentSynthesizer {
             return refused(warnings, undecodable);
         }
         return new Result(writeSegment(encoded, segmentGuid, objectId, order, warnings, majorVersion),
-                objectId, warnings, encoded.positions().length / COMPONENTS);
+                objectId, warnings, encoded.positions().length / COMPONENTS, triangles.length / 3);
     }
 
     /**
@@ -197,9 +236,36 @@ final class ShapeSegmentSynthesizer {
         return true;
     }
 
+    /**
+     * Numbers the distinct positions of a mesh, using the same identity test the coder uses: the raw
+     * bits of each coordinate. Two vertices that differ only in a sign of zero or in a NaN payload
+     * are different positions there, so they have to be here too.
+     */
+    private static int[] weldOfVertex(int vertexCount, float[] coords) {
+        Map<WeldPosition, Integer> welds = new HashMap<>();
+        int[] weld = new int[vertexCount];
+        int next = 0;
+        for (int vertex = 0; vertex < vertexCount; vertex++) {
+            WeldPosition key = new WeldPosition(
+                    Float.floatToRawIntBits(coords[vertex]),
+                    Float.floatToRawIntBits(coords[vertexCount + vertex]),
+                    Float.floatToRawIntBits(coords[2 * vertexCount + vertex]));
+            Integer got = welds.get(key);
+            if (got == null) {
+                got = next++;
+                welds.put(key, got);
+            }
+            weld[vertex] = got;
+        }
+        return weld;
+    }
+
+    private record WeldPosition(int x, int y, int z) {
+    }
+
     private static Result refused(List<String> warnings, String reason) {
         warnings.add("Skipped a shape that cannot be encoded: " + reason);
-        return new Result(null, 0, warnings, 0);
+        return new Result(null, 0, warnings, 0, 0);
     }
 
     /**

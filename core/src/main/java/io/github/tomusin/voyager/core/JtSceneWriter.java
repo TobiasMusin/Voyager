@@ -395,10 +395,11 @@ public final class JtSceneWriter {
             }
             plan.segment = result.segment();
             plan.segmentTypeId = SHAPE_SEGMENT_TYPE_ID;
-            // The coder welds identical positions, so the segment stores fewer vertices than the
-            // mesh handed it. The node's counts must name what the segment actually holds.
+            // The coder welds identical positions and drops the triangles that cover no area, so the
+            // segment holds less than the mesh handed it. The node's counts must name what the
+            // segment actually holds.
             plan.vertexCount = result.storedVertexCount();
-            plan.triangleCount = mesh.triangleCount() / 3;
+            plan.triangleCount = result.storedTriangleCount();
             BoundingBox measured = meshBounds(mesh);
             if (measured != null) {
                 plan.box = measured;
