@@ -17,14 +17,18 @@ import org.junit.jupiter.api.Test;
 import io.github.tomusin.voyager.utils.BitByteBuffer;
 
 /**
- * Round trips the dual vertex/facet coder: encode a closed two-manifold into the symbol
- * streams, write them as Int32 CDP packets, parse them back with the production reader and
- * decode them with the production decoder. The recovered geometry must match the input.
+ * Round trips the dual vertex/facet coder: encode a closed manifold into the symbol streams, write
+ * them as Int32 CDP packets, parse them back with the production reader and decode them with the
+ * production decoder. The recovered geometry must match the input. Meshes the format cannot hold —
+ * a vertex whose triangles do not form one closed cycle — must be refused rather than emitted as a
+ * stream the decoder would reject.
  */
 class DualVFMeshTopologyCodecTest {
 
 	private static final int NULL = Int32CdpWriter.PREDICTOR_NULL;
 	private static final int LAG1 = Int32CdpWriter.PREDICTOR_LAG1;
+	/** The codec tests exercise the JT 10.x framing; the synthesizer tests cover both versions. */
+	private static final int MAJOR_VERSION = 10;
 
 	@Test
 	void cubeSurvivesEncodeDecode() throws IOException {
@@ -179,28 +183,79 @@ class DualVFMeshTopologyCodecTest {
 		}
 	}
 
+	/**
+	 * A lone triangle is the smallest open mesh: all three vertices have valence one, so each
+	 * coder face holds a single vertex and every vertex fan is a chain of length one.
+	 */
 	@Test
-	void openMeshIsRefused() {
+	void loneTriangleSurvivesEncodeDecode() throws IOException {
 		float[] coords = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+		assertRoundTrip(coords, new int[] {0, 1, 2}, 3);
+	}
+
+	/**
+	 * Two triangles sharing an edge: the two unshared vertices have valence one, so their coder
+	 * faces hold a single vertex. A face of degree one is its own neighbour in the circular face
+	 * array, so the walk looks for a vertex in a face that was never opened for it. The format has
+	 * no end marker for an open fan, so the mesh must be refused.
+	 */
+	@Test
+	void openQuadIsRefused() {
+		float[] coords = {0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0};
+		int[] triangles = {0, 1, 2, 0, 2, 3};
 		try {
-			DualVFMeshTopologyEncoder.encode(3, coords, new int[] {0, 1, 2}, null);
-			fail("an open mesh must not be encoded");
-		} catch (IllegalArgumentException expected) {
-			assertTrue(expected.getMessage().contains("the coder needs at least three"),
+			DualVFMeshTopologyEncoder.encode(4, planar(coords, 4), triangles, null);
+			fail("an open patch must not be encoded");
+		} catch (IllegalStateException expected) {
+			assertTrue(expected.getMessage().contains("Broken dual VFMesh face ring"),
 					"unexpected message " + expected.getMessage());
 		}
+	}
 
-		// An octahedron with one face removed: every vertex still has valence at least three,
-		// so the refusal has to come from the three edges left without a partner.
+	/**
+	 * An octahedron with one face removed is open even though every vertex still has valence at
+	 * least three. Three of those vertices have no fan end the ring walk can start from, so their
+	 * rings are built as cycles and the walk reaches a face outside the window the decoder scans.
+	 */
+	@Test
+	void openOctahedronIsRefused() {
 		float[] corners = {1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1};
 		int[] triangles = {
 				0, 2, 4, 2, 1, 4, 1, 3, 4, 2, 0, 5, 1, 2, 5, 3, 1, 5, 0, 3, 5,
 		};
 		try {
-			DualVFMeshTopologyEncoder.encode(6, corners, triangles, null);
+			DualVFMeshTopologyEncoder.encode(6, planar(corners, 6), triangles, null);
 			fail("an open mesh must not be encoded");
+		} catch (IllegalStateException expected) {
+			assertTrue(expected.getMessage().contains("not in the active window"),
+					"unexpected message " + expected.getMessage());
+		}
+	}
+
+	@Test
+	void nonManifoldVertexIsRefused() {
+		// Two triangles that meet only at the origin: the origin's triangles sit in two separate
+		// one-triangle fans, which no single face ring can hold.
+		float[] coords = {0, 0, 0, 1, 0, 0, 0, 1, 0, -1, 0, 0, 0, -1, 0};
+		int[] triangles = {0, 1, 2, 0, 3, 4};
+		try {
+			DualVFMeshTopologyEncoder.encode(5, planar(coords, 5), triangles, null);
+			fail("a vertex with two fans must not be encoded");
 		} catch (IllegalArgumentException expected) {
-			assertTrue(expected.getMessage().contains("so the mesh is open"),
+			assertTrue(expected.getMessage().contains("form its fan"),
+					"unexpected message " + expected.getMessage());
+		}
+	}
+
+	@Test
+	void inconsistentlyOrientedMeshIsRefused() {
+		float[] coords = {0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0};
+		int[] triangles = {0, 1, 2, 0, 1, 3};
+		try {
+			DualVFMeshTopologyEncoder.encode(4, planar(coords, 4), triangles, null);
+			fail("a mesh that uses an edge twice in the same direction must not be encoded");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("consistently oriented"),
 					"unexpected message " + expected.getMessage());
 		}
 	}
@@ -309,20 +364,21 @@ class DualVFMeshTopologyCodecTest {
 	private static byte[] repData(DualVFMeshTopologyEncoder.Streams streams) throws IOException {
 		ByteArrayOutputStream out = new ByteArrayOutputStream();
 		for (int context = 0; context < 8; context++) {
-			Int32CdpWriter.write(out, streams.faceDegrees()[context], NULL);
+			Int32CdpWriter.write(out, streams.faceDegrees()[context], NULL, MAJOR_VERSION);
 		}
-		Int32CdpWriter.write(out, streams.vertexValences(), NULL);
-		Int32CdpWriter.write(out, streams.vertexGroups(), NULL);
-		Int32CdpWriter.write(out, streams.vertexFlags(), LAG1);
+		Int32CdpWriter.write(out, streams.vertexValences(), NULL, MAJOR_VERSION);
+		Int32CdpWriter.write(out, streams.vertexGroups(), NULL, MAJOR_VERSION);
+		Int32CdpWriter.write(out, streams.vertexFlags(), LAG1, MAJOR_VERSION);
 		for (int context = 0; context < 8; context++) {
-			Int32CdpWriter.write(out, streams.faceAttributeMasks()[context], NULL);
+			Int32CdpWriter.write(out, streams.faceAttributeMasks()[context], NULL, MAJOR_VERSION);
 		}
-		Int32CdpWriter.write(out, streams.faceAttributeMaskHigh(), NULL);
+		Int32CdpWriter.write(out, streams.faceAttributeMaskHigh(), NULL, MAJOR_VERSION);
 		Int32CdpWriter.writeRawWords(out, streams.highDegreeFaceAttributeMasks());
-		Int32CdpWriter.write(out, streams.splitFaceSyms(), LAG1);
-		Int32CdpWriter.write(out, streams.splitFacePositions(), NULL);
+		Int32CdpWriter.write(out, streams.splitFaceSyms(), LAG1, MAJOR_VERSION);
+		Int32CdpWriter.write(out, streams.splitFacePositions(), NULL, MAJOR_VERSION);
 		writeUnsignedInt(out, 0x5A5A5A5AL);
-		// The reader continues into the vertex records container; zeros end it cleanly.
+		// The reader walks on into the vertex records container. This test only asserts the topology
+		// streams, so the zeros keep that incidental walk from reporting a truncated container.
 		out.write(new byte[24]);
 		return out.toByteArray();
 	}

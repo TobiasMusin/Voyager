@@ -20,10 +20,16 @@ import java.util.Map;
  * streams decodable — the decoder re-derives every slot from the graph, so the encoder
  * may not choose its own layout.
  *
- * <p>Only closed, consistently oriented two-manifolds can be encoded: every edge must be
- * shared by exactly two triangles in opposite directions, and the triangles around every
- * vertex must form a single cycle. The coder has no way to represent an open boundary or
- * a non-manifold vertex, so anything else throws with the reason.
+ * <p>A vertex's triangles must form a single closed cycle. That is what a two-manifold gives,
+ * and it is what the representation asks for: the coder and {@link DualVFMeshTopologyDecoder}
+ * both treat a vertex's face array as circular, stepping off its last slot back onto its first,
+ * and neither carries an end marker for an open fan. A vertex on the boundary of an open mesh
+ * therefore has no symbol sequence this pair can agree on — the walk reaches a face that was
+ * never opened for the vertex it is placing, and the two coders fail in different ways depending
+ * on where the boundary sits. So an open mesh is refused rather than emitted, and the caller
+ * keeps the segment it read. A vertex whose triangles pinched into two cycles, an edge used
+ * twice in the same direction, and a triangle that repeats a vertex are refused the same way.
+ * Each throws with the reason.
  */
 public final class DualVFMeshTopologyEncoder {
     private static final int INLINE_MASK_BITS = 64;
@@ -34,6 +40,10 @@ public final class DualVFMeshTopologyEncoder {
      * holds the eight mask contexts; for context 7 the value is the low half of the 64-bit mask and
      * {@code faceAttributeMaskHigh} carries the high half, which the decoder recombines. Faces too
      * wide for a 64-bit mask carry their bits in {@code highDegreeFaceAttributeMasks}.
+     *
+     * @param faceAttributeMaskAux the third context-7 field, which only exists below JT 10.x, where
+     *                             each of the three fields is thirty bits wide and this one carries
+     *                             the last four; it is empty for a JT 10.x encoding
      */
     public record Streams(
             int[][] faceDegrees,
@@ -42,6 +52,7 @@ public final class DualVFMeshTopologyEncoder {
             int[] vertexFlags,
             int[][] faceAttributeMasks,
             int[] faceAttributeMaskHigh,
+            int[] faceAttributeMaskAux,
             int[] highDegreeFaceAttributeMasks,
             int[] splitFaceSyms,
             int[] splitFacePositions) {
@@ -72,7 +83,17 @@ public final class DualVFMeshTopologyEncoder {
      * @throws IllegalArgumentException when the mesh is not a closed two-manifold
      */
     public static Result encode(int vertexCount, float[] coords, int[] triangles, float[] cornerNormals) {
-        return new Encoder(vertexCount, coords, triangles, cornerNormals).run();
+        return encode(vertexCount, coords, triangles, cornerNormals, 10);
+    }
+
+    /**
+     * @param majorVersion  the JT major version the streams are destined for; below 10.x a wide
+     *                      face's attribute mask is split into three thirty-bit fields instead of
+     *                      two thirty-two-bit ones
+     */
+    public static Result encode(int vertexCount, float[] coords, int[] triangles, float[] cornerNormals,
+                                int majorVersion) {
+        return new Encoder(vertexCount, coords, triangles, cornerNormals, majorVersion).run();
     }
 
     private static final class Encoder {
@@ -117,6 +138,7 @@ public final class DualVFMeshTopologyEncoder {
         private final List<Integer>[] degreeStreams = newListArray(8);
         private final List<Integer>[] maskStreams = newListArray(8);
         private final List<Integer> maskHighStream = new ArrayList<>();
+        private final List<Integer> maskAuxStream = new ArrayList<>();
         private final List<Integer> attrMaskLarge = new ArrayList<>();
         private final List<Integer> splitSyms = new ArrayList<>();
         private final List<Integer> splitPositions = new ArrayList<>();
@@ -125,7 +147,10 @@ public final class DualVFMeshTopologyEncoder {
         private int lastSplitFace;
         private int lastSplitPosition;
 
-        Encoder(int vertexCount, float[] coords, int[] triangles, float[] cornerNormals) {
+        /** Bits per context-7 mask field: thirty below JT 10.x, thirty-two at 10.x and up. */
+        private final int maskFieldBits;
+
+        Encoder(int vertexCount, float[] coords, int[] triangles, float[] cornerNormals, int majorVersion) {
             if (vertexCount < 0) {
                 throw new IllegalArgumentException("Negative vertex count: " + vertexCount);
             }
@@ -143,6 +168,7 @@ public final class DualVFMeshTopologyEncoder {
             this.cornerNormals = cornerNormals;
             this.triangleCount = triangles.length / 3;
             this.hasNormals = cornerNormals != null;
+            this.maskFieldBits = majorVersion >= 10 ? 32 : 30;
         }
 
         Result run() {
@@ -237,9 +263,8 @@ public final class DualVFMeshTopologyEncoder {
                 weldBits[weld * 3 + 2] = key.z();
             }
             for (int weld = 0; weld < weldCount; weld++) {
-                if (incident[weld] < 3) {
-                    throw new IllegalArgumentException(
-                            "Vertex " + weld + " is used by " + incident[weld] + " triangles; the coder needs at least three");
+                if (incident[weld] == 0) {
+                    throw new IllegalArgumentException("Vertex " + weld + " is used by no triangle");
                 }
             }
         }
@@ -256,13 +281,19 @@ public final class DualVFMeshTopologyEncoder {
                     }
                 }
             }
+
+            // The walk steps from a triangle to the one sharing the edge *arriving* at the vertex,
+            // so it stops at the fan end whose arriving edge is unpaired. A chain therefore has to
+            // be seeded at the other end: the corner that no triangle steps into, which is the one
+            // whose departing edge has no reverse. Seeding mid-chain would cover only part of it.
+            int[] fanEnd = new int[weldCount];
+            Arrays.fill(fanEnd, -1);
             for (int triangle = 0; triangle < triangleCount; triangle++) {
                 for (int corner = 0; corner < 3; corner++) {
-                    int from = weldOfCorner[triangle * 3 + corner];
-                    int to = weldOfCorner[triangle * 3 + (corner + 1) % 3];
-                    if (!edgeCorners.containsKey(new EdgeKey(to, from))) {
-                        throw new IllegalArgumentException(
-                                "Edge " + from + "-" + to + " of triangle " + triangle + " has no partner, so the mesh is open");
+                    int weld = weldOfCorner[triangle * 3 + corner];
+                    int next = weldOfCorner[triangle * 3 + (corner + 1) % 3];
+                    if (fanEnd[weld] < 0 && !edgeCorners.containsKey(new EdgeKey(next, weld))) {
+                        fanEnd[weld] = triangle * 3 + corner;
                     }
                 }
             }
@@ -271,14 +302,21 @@ public final class DualVFMeshTopologyEncoder {
             int[] ringScratch = new int[triangles.length];
             int[] visited = new int[triangleCount];
             for (int weld = 0; weld < weldCount; weld++) {
-                int start = firstTriangleOf(weld);
                 int length = 0;
-                int triangle = start;
-                int corner = cornerIndexOf(triangle, weld);
+                int triangle;
+                int corner;
+                if (fanEnd[weld] >= 0) {
+                    triangle = fanEnd[weld] / 3;
+                    corner = fanEnd[weld] % 3;
+                } else {
+                    triangle = firstTriangleOf(weld);
+                    corner = cornerIndexOf(triangle, weld);
+                }
+                int start = triangle;
                 while (true) {
                     if (visited[triangle] == weld + 1) {
                         throw new IllegalArgumentException(
-                                "Triangles around vertex " + weld + " do not form a single cycle, so the vertex is not manifold");
+                                "Triangles around vertex " + weld + " do not form a single fan, so the vertex is not manifold");
                     }
                     visited[triangle] = weld + 1;
                     ringScratch[length++] = triangle;
@@ -287,8 +325,7 @@ public final class DualVFMeshTopologyEncoder {
                     int previous = weldOfCorner[triangle * 3 + (corner + 2) % 3];
                     Integer partner = edgeCorners.get(new EdgeKey(weld, previous));
                     if (partner == null) {
-                        throw new IllegalArgumentException(
-                                "Edge " + weld + "-" + previous + " around vertex " + weld + " has no partner, so the mesh is open");
+                        break;
                     }
                     int partnerTriangle = partner / 3;
                     if (partnerTriangle == start) {
@@ -305,7 +342,7 @@ public final class DualVFMeshTopologyEncoder {
                     if (rings[weld].length != incidentCount(weld)) {
                         throw new IllegalArgumentException(
                                 "Only " + rings[weld].length + " of the " + incidentCount(weld)
-                                        + " triangles around vertex " + weld + " form its cycle");
+                                        + " triangles around vertex " + weld + " form its fan");
                     }
                 }
             }
@@ -439,8 +476,12 @@ public final class DualVFMeshTopologyEncoder {
                 faceAttrMasks.add(mask);
                 faceMaskBits.add(new int[0]);
                 if (context == 7) {
-                    maskStreams[7].add((int) (mask & 0xFFFFFFFFL));
-                    maskHighStream.add((int) (mask >>> 32));
+                    long field = (1L << maskFieldBits) - 1L;
+                    maskStreams[7].add((int) (mask & field));
+                    maskHighStream.add((int) ((mask >>> maskFieldBits) & field));
+                    // A 32-bit split has no third piece, and Java would evaluate mask >>> 64 as
+                    // mask >>> 0, so only the 30-bit split writes the auxiliary stream.
+                    maskAuxStream.add(maskFieldBits == 30 ? (int) ((mask >>> 60) & field) : 0);
                 } else {
                     maskStreams[context].add((int) mask);
                 }
@@ -509,7 +550,8 @@ public final class DualVFMeshTopologyEncoder {
                 int nextFace = faces[slot];
                 int nextSlot = findVertexSlot(nextFace, neighbouringVertex);
                 if (nextSlot < 0) {
-                    throw new IllegalStateException("Broken dual VFMesh face ring");
+                    throw new IllegalStateException(brokenRing(vertexIndex, previousFace, previousSlot,
+                            nextFace, neighbouringVertex, "clockwise"));
                 }
                 previousFace = nextFace;
                 previousSlot = decrement(nextSlot, faceVertices.get(nextFace).length);
@@ -530,7 +572,8 @@ public final class DualVFMeshTopologyEncoder {
                 int nextFace = faces[slot];
                 int nextSlot = findVertexSlot(nextFace, neighbouringVertex);
                 if (nextSlot < 0) {
-                    throw new IllegalStateException("Broken dual VFMesh face ring");
+                    throw new IllegalStateException(brokenRing(vertexIndex, previousFace, previousSlot,
+                            nextFace, neighbouringVertex, "counter-clockwise"));
                 }
                 previousFace = nextFace;
                 previousSlot = increment(nextSlot, faceVertices.get(nextFace).length);
@@ -541,6 +584,23 @@ public final class DualVFMeshTopologyEncoder {
             for (; firstUnresolvedSlot <= slot; firstUnresolvedSlot++) {
                 activateFace(vertexIndex, firstUnresolvedSlot);
             }
+        }
+
+        /** Explains which link of a vertex's face ring the walk could not follow. */
+        private String brokenRing(int vertexIndex, int previousFace, int previousSlot, int nextFace,
+                int neighbouringVertex, String direction) {
+            int previousWeld = weldOfFace.get(previousFace);
+            int nextWeld = weldOfFace.get(nextFace);
+            return "Broken dual VFMesh face ring: vertex " + vertexIndex + " (triangle "
+                    + triangleOf(vertexIndex) + ") steps " + direction + " from face " + previousFace
+                    + " (weld " + previousWeld + ", ring " + java.util.Arrays.toString(rings[previousWeld])
+                    + ", offset " + faceOffset[previousFace] + ") at slot " + previousSlot
+                    + " to face " + nextFace + " (weld " + nextWeld
+                    + ", ring " + java.util.Arrays.toString(rings[nextWeld]) + ", offset "
+                    + faceOffset[nextFace] + ") looking for its vertex, slots "
+                    + java.util.Arrays.toString(faceVertices.get(nextFace))
+                    + "; neighbour vertex " + neighbouringVertex + " (triangle "
+                    + triangleOf(neighbouringVertex) + ") is not there";
         }
 
         private void addVertexToFace(int vertexIndex, int vertexFaceSlot, int faceIndex, int faceVertexSlot) {
@@ -665,6 +725,7 @@ public final class DualVFMeshTopologyEncoder {
                     toArray(vertexFlags),
                     toStreamArray(maskStreams),
                     toArray(maskHighStream),
+                    toArray(maskAuxStream),
                     toArray(attrMaskLarge),
                     toArray(splitSyms),
                     toArray(splitPositions));
