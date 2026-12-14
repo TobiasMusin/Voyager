@@ -3,8 +3,10 @@ package io.github.tomusin.voyager.core.codec;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Encodes a closed triangle mesh into the symbol streams of the JT TopoMesh
@@ -32,17 +34,25 @@ import java.util.Map;
  * <p>A vertex's triangles must form a single closed cycle. That is what a two-manifold gives,
  * and it is what the representation asks for: the coder and {@link DualVFMeshTopologyDecoder}
  * both treat a vertex's face array as circular, stepping off its last slot back onto its first,
- * and neither carries an end marker for an open fan. A vertex on the boundary of an open mesh
- * therefore has no symbol sequence this pair can agree on — the walk reaches a face that was
- * never opened for the vertex it is placing, and the two coders fail in different ways depending
- * on where the boundary sits. So an open mesh is refused rather than emitted, and the caller
- * keeps the segment it read. A vertex whose triangles pinched into two cycles, an edge used
- * twice in the same direction, and a triangle that repeats a vertex are refused the same way.
+ * and neither carries an end marker for an open fan. An open mesh is closed the way the format
+ * prescribes: each boundary loop is capped by a <em>cover face</em>, which in this bipartite
+ * coder is an extra dual <em>vertex</em> — one per loop, valence equal to the loop's edge count,
+ * {@code vertexFlags = 1} and {@code vertexGroup = -1} — adjacent to every weld on the loop.
+ * Each boundary weld's face therefore gains one slot, and the cover vertex's own face ring is the
+ * loop traversed against the mesh's winding, which is what makes the cap face point the other way.
+ * The decoder drops both again: it skips a dual vertex whose group is negative when collecting
+ * corners and whose flag is set when emitting primal triangles, so the cover never reaches the
+ * mesh that is read back.
+ *
+ * <p>A vertex whose triangles pinched into two cycles, an edge used twice in the same direction,
+ * a weld that two different boundary loops touch, and a triangle that repeats a vertex are refused.
  * Each throws with the reason.
  */
 public final class DualVFMeshTopologyEncoder {
     private static final int INLINE_MASK_BITS = 64;
     private static final int ACTIVE_SCAN_WIDTH = 16;
+    /** Marks the cap slot a boundary weld's ring gains, standing for that loop's cover face. */
+    private static final int COVER = -1;
 
     /**
      * The symbol streams, in the order the rep data record reads them. {@code faceAttributeMasks}
@@ -122,6 +132,21 @@ public final class DualVFMeshTopologyEncoder {
         private int[] firstTriangleOfWeld;
         private int[][] rings;
         private Map<EdgeKey, Integer> edgeCorners;
+        /** For each weld, the boundary loop that touches it, or -1. */
+        private int[] coverLoopOfWeld;
+        /** Per boundary loop, the welds it walks in the order the cover vertex names them. */
+        private int[][] coverWelds = new int[0][];
+        /** Per boundary loop, the coder vertex capping it, once the walk has created it. */
+        private int[] coverVertexOfLoop = new int[0];
+        /** For each coder vertex, the loop it caps, or -1 for an ordinary triangle vertex. */
+        private int[] loopOfCoverVertex = new int[0];
+        /**
+         * Per cover coder vertex, the vertices of its loop in the order its face slots name them,
+         * rotated so the face that created it sits at slot zero. Null for an ordinary vertex.
+         */
+        private int[][] coverWeldOrderOfVertex;
+        /** How many boundary loops the walk has capped so far. */
+        private int coverVertexCount;
 
         private final List<int[]> vertexFaces = new ArrayList<>();
         private final List<Integer> vertexValences = new ArrayList<>();
@@ -192,15 +217,21 @@ public final class DualVFMeshTopologyEncoder {
             }
             weld();
             buildRings();
+            buildCoverLoops();
 
+            // Every boundary loop costs one extra coder vertex on top of the one per triangle.
+            int coderVertexCapacity = triangleCount + coverWelds.length;
             faceOfWeld = new int[weldCount];
             Arrays.fill(faceOfWeld, -1);
             faceOffset = new int[weldCount];
-            vertexOffset = new int[triangleCount];
+            vertexOffset = new int[coderVertexCapacity];
             coderVertexOfTriangle = new int[triangleCount];
             Arrays.fill(coderVertexOfTriangle, -1);
-            triangleOfVertex = new int[triangleCount];
+            triangleOfVertex = new int[coderVertexCapacity];
             Arrays.fill(triangleOfVertex, -1);
+            loopOfCoverVertex = new int[coderVertexCapacity];
+            Arrays.fill(loopOfCoverVertex, -1);
+            coverWeldOrderOfVertex = new int[coderVertexCapacity][];
             removed = new boolean[Math.max(1, triangleCount * 8)];
 
             for (int triangle = 0; triangle < triangleCount; triangle++) {
@@ -364,6 +395,89 @@ public final class DualVFMeshTopologyEncoder {
             }
         }
 
+        /**
+         * Traces every boundary loop and gives each weld it touches one extra ring slot for that
+         * loop's cover face. A boundary edge is a directed edge whose reverse no triangle uses;
+         * because {@link #buildRings} already proved each weld's triangles form a single fan, exactly
+         * one boundary edge leaves and one arrives at each boundary weld, so the walk below is
+         * forced at every step and each loop visits a weld once.
+         *
+         * <p>The loop is stored in the order the cover vertex will name it, which is the boundary
+         * walk reversed: a coder vertex's ring steps forward while the faces it visits step
+         * backward through their slots, so consecutive cover ring entries {@code (a, b)} are the
+         * pair whose shared boundary edge runs {@code b -> a}.
+         */
+        private void buildCoverLoops() {
+            List<EdgeKey> boundary = new ArrayList<>();
+            for (EdgeKey edge : edgeCorners.keySet()) {
+                if (!edgeCorners.containsKey(new EdgeKey(edge.to(), edge.from()))) {
+                    boundary.add(edge);
+                }
+            }
+            coverLoopOfWeld = new int[weldCount];
+            Arrays.fill(coverLoopOfWeld, -1);
+            if (boundary.isEmpty()) {
+                coverWelds = new int[0][];
+                return;
+            }
+            Map<Integer, EdgeKey> leaving = new HashMap<>();
+            for (EdgeKey edge : boundary) {
+                if (leaving.put(edge.from(), edge) != null) {
+                    throw new IllegalStateException("Two boundary edges leave vertex " + edge.from());
+                }
+            }
+
+            List<int[]> loops = new ArrayList<>();
+            int[] scratch = new int[boundary.size()];
+            Set<EdgeKey> traced = new HashSet<>();
+            for (EdgeKey start : boundary) {
+                if (traced.contains(start)) {
+                    continue;
+                }
+                int length = 0;
+                EdgeKey current = start;
+                while (traced.add(current)) {
+                    int weld = current.from();
+                    if (coverLoopOfWeld[weld] >= 0) {
+                        throw new IllegalArgumentException("Vertex " + weld
+                                + " lies on two boundary loops, which the coder cannot cap with one cover face");
+                    }
+                    coverLoopOfWeld[weld] = loops.size();
+                    scratch[length++] = weld;
+                    EdgeKey next = leaving.get(current.to());
+                    if (next == null) {
+                        throw new IllegalStateException("Boundary edge arriving at vertex " + current.to()
+                                + " has no boundary edge leaving it again");
+                    }
+                    current = next;
+                }
+                if (!current.equals(start)) {
+                    throw new IllegalStateException("Boundary edges around vertex " + start.from()
+                            + " did not close into a loop");
+                }
+                int[] loop = new int[length];
+                for (int slot = 0; slot < length; slot++) {
+                    loop[slot] = scratch[length - 1 - slot];
+                }
+                if (length < 3) {
+                    throw new IllegalArgumentException("Boundary loop around vertex " + loop[0] + " has only "
+                            + length + " edges, which no cover face can close");
+                }
+                loops.add(loop);
+            }
+            coverWelds = loops.toArray(new int[0][]);
+            coverVertexOfLoop = new int[coverWelds.length];
+            Arrays.fill(coverVertexOfLoop, -1);
+            for (int weld = 0; weld < weldCount; weld++) {
+                if (coverLoopOfWeld[weld] < 0) {
+                    continue;
+                }
+                int[] ring = rings[weld];
+                rings[weld] = Arrays.copyOf(ring, ring.length + 1);
+                rings[weld][ring.length] = COVER;
+            }
+        }
+
         private int incidentCount(int weld) {
             return incidentOfWeld[weld];
         }
@@ -409,6 +523,61 @@ public final class DualVFMeshTopologyEncoder {
             return vertex;
         }
 
+        /**
+         * Opens the coder vertex capping {@code weld}'s boundary loop, reached through the cap slot of
+         * {@code faceIndex}. Its valence is the loop's edge count and its face ring is the loop walked
+         * in the order {@link #buildCoverLoops} stored it, rotated so the face that created it sits at
+         * slot zero — which is the convention the decoder's walk follows for any vertex it creates from
+         * a face slot. The group of {@code -1} and flag of {@code 1} are what the reader uses to drop
+         * the cap again.
+         */
+        private int newCoverVertex(int weld, int faceIndex) {
+            int loop = coverLoopOfWeld[weld];
+            if (coverVertexOfLoop[loop] >= 0) {
+                throw new IllegalStateException("The cover face of boundary loop " + loop
+                        + " was reached twice while completing face " + faceIndex);
+            }
+            int[] order = coverWelds[loop];
+            int start = 0;
+            while (order[start] != weld) {
+                start++;
+            }
+            int[] rotated = new int[order.length];
+            for (int slot = 0; slot < rotated.length; slot++) {
+                rotated[slot] = order[mod(start + slot, order.length)];
+            }
+            int vertex = vertexValences.size();
+            vertexValences.add(order.length);
+            vertexGroups.add(-1);
+            vertexFlags.add(1);
+            int[] faces = new int[order.length];
+            Arrays.fill(faces, -1);
+            vertexFaces.add(faces);
+            loopOfCoverVertex[vertex] = loop;
+            coverVertexOfLoop[loop] = vertex;
+            coverWeldOrderOfVertex[vertex] = rotated;
+            coverVertexCount++;
+            return vertex;
+        }
+
+        /**
+         * The primal vertex whose face {@code vertexFaceSlot} of {@code vertexIndex} stands for: a
+         * triangle vertex names its own corners in order, a cover vertex names its loop.
+         */
+        private int weldOfSlot(int vertexIndex, int vertexFaceSlot) {
+            int[] coverOrder = coverWeldOrderOfVertex[vertexIndex];
+            if (coverOrder != null) {
+                return coverOrder[mod(vertexFaceSlot, coverOrder.length)];
+            }
+            int triangle = triangleOf(vertexIndex);
+            return weldOfCorner[triangle * 3 + mod(vertexOffset[vertexIndex] + vertexFaceSlot, 3)];
+        }
+
+        /** The ring entry of {@code weld} that {@code vertexIndex} represents: a triangle, or the cap. */
+        private int ringEntryOf(int vertexIndex) {
+            return coverWeldOrderOfVertex[vertexIndex] != null ? COVER : triangleOf(vertexIndex);
+        }
+
         private void activateFace(int vertexIndex, int vertexFaceSlot) {
             int face = readFace(vertexIndex, vertexFaceSlot);
             if (face >= 0) {
@@ -428,8 +597,10 @@ public final class DualVFMeshTopologyEncoder {
          * plus a split symbol, a new face costs its degree and its attribute mask.
          */
         private int readFace(int vertexIndex, int vertexFaceSlot) {
-            int triangle = triangleOf(vertexIndex);
-            int weld = weldOfCorner[triangle * 3 + mod(vertexOffset[vertexIndex] + vertexFaceSlot, 3)];
+            int weld = weldOfSlot(vertexIndex, vertexFaceSlot);
+            int entry = ringEntryOf(vertexIndex);
+            // A cover vertex names its loop's welds, never a triangle, so the ring entry it looks for
+            // in that weld's cycle is the cap slot itself.
             int context = faceContext(vertexIndex);
             int existing = faceOfWeld[weld];
             if (existing >= 0) {
@@ -450,7 +621,7 @@ public final class DualVFMeshTopologyEncoder {
             int face = faceVertices.size();
             faceOfWeld[weld] = face;
             weldOfFace.add(weld);
-            faceOffset[face] = ringIndexOf(weld, triangle);
+            faceOffset[face] = ringIndexOf(weld, entry);
             int[] vertices = new int[degree];
             Arrays.fill(vertices, -1);
             faceVertices.add(vertices);
@@ -460,7 +631,24 @@ public final class DualVFMeshTopologyEncoder {
             int[] normalCorner = new int[degree];
             for (int slot = 0; slot < degree; slot++) {
                 int source = rings[weld][mod(faceOffset[face] + slot, degree)];
-                normalCorner[slot] = source * 3 + cornerIndexOf(source, weld);
+                if (source != COVER) {
+                    normalCorner[slot] = source * 3 + cornerIndexOf(source, weld);
+                }
+            }
+            // The cap slots belong to no triangle of their own. Borrowing the normal of the nearest
+            // real slot before each of them keeps a cap inside that slot's run, so the mask over the
+            // fan is exactly what the closed fan would have produced and a cap costs no attribute.
+            // This has to be a second pass: a cap at slot zero would otherwise read a real slot that
+            // has not been filled yet.
+            for (int slot = 0; slot < degree; slot++) {
+                if (rings[weld][mod(faceOffset[face] + slot, degree)] != COVER) {
+                    continue;
+                }
+                int previous = mod(slot - 1, degree);
+                while (rings[weld][mod(faceOffset[face] + previous, degree)] == COVER) {
+                    previous = mod(previous - 1, degree);
+                }
+                normalCorner[slot] = normalCorner[previous];
             }
             faceNormalCorner.add(normalCorner);
             int attrCount = emitAttributeMask(Math.min(7, Math.max(0, degree - 2)), degree, normalCorner);
@@ -595,7 +783,7 @@ public final class DualVFMeshTopologyEncoder {
         private int slotOfFace(int faceIndex, int vertexIndex) {
             int weld = weldOfFace.get(faceIndex);
             int degree = faceVertices.get(faceIndex).length;
-            return mod(ringIndexOf(weld, triangleOf(vertexIndex)) - faceOffset[faceIndex], degree);
+            return mod(ringIndexOf(weld, ringEntryOf(vertexIndex)) - faceOffset[faceIndex], degree);
         }
 
         private void completeFace(int faceIndex) {
@@ -603,12 +791,17 @@ public final class DualVFMeshTopologyEncoder {
             while ((faceSlot = findVertexSlot(faceIndex, -1)) != -1) {
                 int weld = weldOfFace.get(faceIndex);
                 int degree = faceVertices.get(faceIndex).length;
-                int triangle = rings[weld][mod(faceOffset[faceIndex] + faceSlot, degree)];
-                if (coderVertexOfTriangle[triangle] >= 0) {
-                    throw new IllegalStateException(
-                            "Triangle " + triangle + " was reached twice while completing face " + faceIndex);
+                int entry = rings[weld][mod(faceOffset[faceIndex] + faceSlot, degree)];
+                int vertex;
+                if (entry == COVER) {
+                    vertex = newCoverVertex(weld, faceIndex);
+                } else {
+                    if (coderVertexOfTriangle[entry] >= 0) {
+                        throw new IllegalStateException(
+                                "Triangle " + entry + " was reached twice while completing face " + faceIndex);
+                    }
+                    vertex = newCoderVertex(entry, cornerIndexOf(entry, weld));
                 }
-                int vertex = newCoderVertex(triangle, cornerIndexOf(triangle, weld));
                 setVertexFace(vertex, 0, faceIndex);
                 addVertexToFace(vertex, 0, faceIndex, faceSlot);
                 completeVertex(vertex, faceSlot);
@@ -670,16 +863,23 @@ public final class DualVFMeshTopologyEncoder {
                 int neighbouringVertex, String direction) {
             int previousWeld = weldOfFace.get(previousFace);
             int nextWeld = weldOfFace.get(nextFace);
-            return "Broken dual VFMesh face ring: vertex " + vertexIndex + " (triangle "
-                    + triangleOf(vertexIndex) + ") steps " + direction + " from face " + previousFace
+            return "Broken dual VFMesh face ring: vertex " + vertexIndex + " (" + describeVertex(vertexIndex)
+                    + ") steps " + direction + " from face " + previousFace
                     + " (weld " + previousWeld + ", ring " + java.util.Arrays.toString(rings[previousWeld])
                     + ", offset " + faceOffset[previousFace] + ") at slot " + previousSlot
                     + " to face " + nextFace + " (weld " + nextWeld
                     + ", ring " + java.util.Arrays.toString(rings[nextWeld]) + ", offset "
                     + faceOffset[nextFace] + ") looking for its vertex, slots "
                     + java.util.Arrays.toString(faceVertices.get(nextFace))
-                    + "; neighbour vertex " + neighbouringVertex + " (triangle "
-                    + triangleOf(neighbouringVertex) + ") is not there";
+                    + "; neighbour vertex " + neighbouringVertex + " (" + describeVertex(neighbouringVertex)
+                    + ") is not there";
+        }
+
+        /** Names a coder vertex by the triangle it stands for, or by the boundary loop it caps. */
+        private String describeVertex(int vertexIndex) {
+            int loop = loopOfCoverVertex[vertexIndex];
+            return loop >= 0 ? "cover of boundary loop " + loop
+                    : "triangle " + triangleOf(vertexIndex);
         }
 
         private void addVertexToFace(int vertexIndex, int vertexFaceSlot, int faceIndex, int faceVertexSlot) {
@@ -743,9 +943,13 @@ public final class DualVFMeshTopologyEncoder {
             if (faceCount != weldCount) {
                 throw new IllegalStateException("Encoded " + faceCount + " faces for " + weldCount + " vertices");
             }
-            if (vertexValences.size() != triangleCount) {
-                throw new IllegalStateException(
-                        "Encoded " + vertexValences.size() + " coder vertices for " + triangleCount + " triangles");
+            if (vertexValences.size() != triangleCount + coverWelds.length) {
+                throw new IllegalStateException("Encoded " + vertexValences.size() + " coder vertices for "
+                        + triangleCount + " triangles and " + coverWelds.length + " boundary loops");
+            }
+            if (coverVertexCount != coverWelds.length) {
+                throw new IllegalStateException("Encoded " + coverVertexCount + " cover faces for "
+                        + coverWelds.length + " boundary loops");
             }
             assertRingsMatchCorners();
 
@@ -841,6 +1045,24 @@ public final class DualVFMeshTopologyEncoder {
          */
         private void assertRingsMatchCorners() {
             for (int vertex = 0; vertex < vertexValences.size(); vertex++) {
+                int[] coverOrder = coverWeldOrderOfVertex[vertex];
+                if (coverOrder != null) {
+                    // A cover vertex names its loop, not a triangle's corners.
+                    int[] coverFaces = vertexFaces.get(vertex);
+                    for (int slot = 0; slot < coverFaces.length; slot++) {
+                        int face = coverFaces[slot];
+                        if (face < 0) {
+                            throw new IllegalStateException(
+                                    "Cover vertex " + vertex + " left face slot " + slot + " unresolved");
+                        }
+                        if (weldOfFace.get(face) != coverOrder[slot]) {
+                            throw new IllegalStateException("Cover vertex " + vertex + " holds face " + face
+                                    + " of vertex " + weldOfFace.get(face) + " in slot " + slot
+                                    + ", but its loop names vertex " + coverOrder[slot] + " there");
+                        }
+                    }
+                    continue;
+                }
                 int triangle = triangleOf(vertex);
                 int[] faces = vertexFaces.get(vertex);
                 for (int slot = 0; slot < faces.length; slot++) {

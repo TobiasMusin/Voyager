@@ -17,11 +17,12 @@ import org.junit.jupiter.api.Test;
 import io.github.tomusin.voyager.utils.BitByteBuffer;
 
 /**
- * Round trips the dual vertex/facet coder: encode a closed manifold into the symbol streams, write
- * them as Int32 CDP packets, parse them back with the production reader and decode them with the
- * production decoder. The recovered geometry must match the input. Meshes the format cannot hold —
- * a vertex whose triangles do not form one closed cycle — must be refused rather than emitted as a
- * stream the decoder would reject.
+ * Round trips the dual vertex/facet coder: encode a mesh into the symbol streams, write them as
+ * Int32 CDP packets, parse them back with the production reader and decode them with the production
+ * decoder. The recovered geometry must match the input. Open sheets are capped with a cover face per
+ * boundary loop and read back as the same open sheet. Meshes the format cannot hold — a vertex whose
+ * triangles do not form one cycle, or an edge used twice in the same direction — must be refused
+ * rather than emitted as a stream the decoder would reject.
  */
 class DualVFMeshTopologyCodecTest {
 
@@ -220,42 +221,86 @@ class DualVFMeshTopologyCodecTest {
 	}
 
 	/**
-	 * Two triangles sharing an edge: the two unshared vertices have valence one, so their coder
-	 * faces hold a single vertex. A face of degree one is its own neighbour in the circular face
-	 * array, so the walk looks for a vertex in a face that was never opened for it. The format has
-	 * no end marker for an open fan, so the mesh must be refused.
+	 * Two triangles sharing an edge are an open patch: its four vertices sit on one boundary loop,
+	 * so the coder caps the loop with a cover face and every boundary vertex's coder face gains a
+	 * slot. The cap must be written with the group and flag that mark it as filler, and the reader
+	 * must drop it again so the patch comes back unchanged.
 	 */
 	@Test
-	void openQuadIsRefused() {
+	void openQuadSurvivesEncodeDecode() throws IOException {
 		float[] coords = {0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0};
 		int[] triangles = {0, 1, 2, 0, 2, 3};
-		try {
-			DualVFMeshTopologyEncoder.encode(4, planar(coords, 4), triangles, null);
-			fail("an open patch must not be encoded");
-		} catch (IllegalStateException expected) {
-			assertTrue(expected.getMessage().contains("Broken dual VFMesh face ring"),
-					"unexpected message " + expected.getMessage());
-		}
+		assertOpenRoundTrip(coords, triangles, 4, 1);
 	}
 
 	/**
 	 * An octahedron with one face removed is open even though every vertex still has valence at
-	 * least three. Three of those vertices have no fan end the ring walk can start from, so their
-	 * rings are built as cycles and the walk reaches a face outside the window the decoder scans.
+	 * least three: the hole's three edges are one boundary loop whose cover face has valence three.
 	 */
 	@Test
-	void openOctahedronIsRefused() {
+	void openOctahedronSurvivesEncodeDecode() throws IOException {
 		float[] corners = {1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1};
 		int[] triangles = {
 				0, 2, 4, 2, 1, 4, 1, 3, 4, 2, 0, 5, 1, 2, 5, 3, 1, 5, 0, 3, 5,
 		};
-		try {
-			DualVFMeshTopologyEncoder.encode(6, planar(corners, 6), triangles, null);
-			fail("an open mesh must not be encoded");
-		} catch (IllegalStateException expected) {
-			assertTrue(expected.getMessage().contains("not in the active window"),
-					"unexpected message " + expected.getMessage());
+		assertOpenRoundTrip(corners, triangles, 6, 1);
+	}
+
+	/**
+	 * A cover slot borrows the normal of the real corner it sits next to, so capping a sheet must not
+	 * cost a single extra stored normal. If a cap borrowed an unfilled slot instead, the attribute run
+	 * boundaries shift and the mesh gains a normal no corner ever names.
+	 */
+	@Test
+	void coverSlotsCostNoExtraNormal() throws IOException {
+		float[] coords = {0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0};
+		int[] triangles = {0, 1, 2, 0, 2, 3};
+		int cornerCount = triangles.length;
+		float[] cornerNormals = new float[3 * cornerCount];
+		for (int corner = 0; corner < cornerCount; corner++) {
+			cornerNormals[corner] = corner + 1;
+			cornerNormals[cornerCount + corner] = -(corner + 1);
+			cornerNormals[2 * cornerCount + corner] = (corner % 5) - 2;
 		}
+		DualVFMeshTopologyEncoder.Result encoded =
+				DualVFMeshTopologyEncoder.encode(coords.length / 3, planar(coords, coords.length / 3),
+						triangles, cornerNormals);
+
+		assertEquals(cornerCount, encoded.normals().length / 3,
+				"a capped sheet stores one normal per corner and no more");
+
+		TopologicallyCompressedRepDataRecord rep = parse(encoded.streams());
+		DualVFMeshTopologyDecoder.CornerIndices corners = DualVFMeshTopologyDecoder.decodeCornerIndices(rep);
+		int attributeCount = encoded.normals().length / 3;
+		int[] cornerOfAttribute = encoded.cornerOfAttribute();
+		for (int corner = 0; corner < corners.vertexIndices().length; corner++) {
+			int attribute = corners.normalIndices()[corner];
+			assertTrue(attribute >= 0 && attribute < attributeCount,
+					"corner " + corner + " names face attribute " + attribute);
+			int source = cornerOfAttribute[attribute];
+			assertTrue(source >= 0, "face attribute " + attribute + " has no source corner");
+			for (int component = 0; component < 3; component++) {
+				assertEquals(cornerNormals[component * cornerCount + source],
+						encoded.normals()[attribute + component * attributeCount],
+						"normal component " + component + " of corner " + source);
+			}
+		}
+	}
+
+	/**
+	 * A square annulus: an outer loop and an inner loop, so the mesh needs two cover faces and the
+	 * coder must emit one per loop rather than one per boundary vertex.
+	 */
+	@Test
+	void annulusSurvivesEncodeDecode() throws IOException {
+		float[] coords = {
+				0, 0, 0, 4, 0, 0, 4, 4, 0, 0, 4, 0,
+				1, 1, 0, 3, 1, 0, 3, 3, 0, 1, 3, 0,
+		};
+		int[] triangles = {
+				0, 4, 7, 0, 7, 3, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6,
+		};
+		assertOpenRoundTrip(coords, triangles, 8, 2);
 	}
 
 	@Test
@@ -429,6 +474,52 @@ class DualVFMeshTopologyCodecTest {
 			}
 			assertEquals(1, hits[vertex], "vertex " + vertex + " (" + coordinate(coords, vertex)
 					+ ") appears " + hits[vertex] + " times in the decoded positions");
+		}
+	}
+
+	/**
+	 * Round trips an open mesh and additionally checks that the coder capped every boundary loop with
+	 * exactly one cover face: an extra dual vertex carrying the filler group and flag, which the
+	 * reader must drop again so the decoded mesh has no cap triangles.
+	 */
+	private static void assertOpenRoundTrip(float[] coords, int[] triangles, int vertexCount,
+			int expectedCovers) throws IOException {
+		DualVFMeshTopologyEncoder.Result encoded =
+				DualVFMeshTopologyEncoder.encode(vertexCount, planar(coords, vertexCount), triangles, null);
+		assertEquals(vertexCount, encoded.positions().length / 3, "one position per primal vertex");
+
+		int[] groups = encoded.streams().vertexGroups();
+		int[] flags = encoded.streams().vertexFlags();
+		int fillerGroups = 0;
+		int fillerFlags = 0;
+		for (int vertex = 0; vertex < groups.length; vertex++) {
+			if (groups[vertex] == -1) {
+				fillerGroups++;
+			}
+			if (flags[vertex] == 1) {
+				fillerFlags++;
+			}
+		}
+		assertEquals(expectedCovers, fillerGroups, "cover faces named by the filler group");
+		assertEquals(expectedCovers, fillerFlags, "cover faces named by the filler flag");
+		assertEquals(triangles.length / 3 + expectedCovers, encoded.streams().vertexValences().length,
+				"one dual vertex per triangle plus one per boundary loop");
+
+		TopologicallyCompressedRepDataRecord rep = parse(encoded.streams());
+		int[] decoded = DualVFMeshTopologyDecoder.decodeTriangleIndices(rep, vertexCount);
+		assertEquals(triangles.length, decoded.length, "corner count");
+
+		int[] named = new int[decoded.length];
+		for (int corner = 0; corner < decoded.length; corner++) {
+			named[corner] = encoded.faceToVertex()[decoded[corner]];
+		}
+		assertEquals(normalize(triangles), normalize(named), "triangle set");
+
+		float[] recovered = recoveredPositions(encoded);
+		for (int corner = 0; corner < decoded.length; corner++) {
+			assertTrue(sameCoordinate(coords, named[corner], recovered, decoded[corner]),
+					"corner " + corner + " names vertex " + named[corner] + " but holds "
+							+ coordinate(recovered, decoded[corner]));
 		}
 	}
 
