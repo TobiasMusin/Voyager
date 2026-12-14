@@ -47,12 +47,22 @@ import java.util.Set;
  */
 public final class JtSceneWriter {
 
+    /** The width the reader takes as the version line. */
+    static final int BANNER_BYTES = 80;
     /**
      * The banner this writer emits. The reader takes the first 80 bytes of the file as the version
-     * line and expects the last five of them to be {@code " \n\r\n "}, so the name is padded out to
-     * the full width with spaces.
+     * line and expects the last five of them to be {@code " \n\r\n "}, warning that the file may be
+     * corrupted when they are not, so the name is padded out to the full width with spaces.
      */
-    static final String VERSION_BANNER = "Version 10.3 JT  Voyager \n\r\n ";
+    static final String VERSION_BANNER = paddedBanner("Version 10.3 JT  Voyager");
+
+    private static String paddedBanner(String label) {
+        StringBuilder banner = new StringBuilder(BANNER_BYTES).append(label);
+        while (banner.length() < BANNER_BYTES - 5) {
+            banner.append(' ');
+        }
+        return banner.append(" \n\r\n ").toString();
+    }
     /** Header bytes before the table of contents in a 10.x file. */
     static final int TOC_OFFSET = 109;
     /** One table-of-contents row in a 10.x file. */

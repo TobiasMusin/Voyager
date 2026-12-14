@@ -184,6 +184,27 @@ final class JtSceneWriterTest {
     }
 
     /**
+     * The reader inspects the last five bytes of the 80 byte version banner and reports a file as
+     * possibly corrupted when they are not the terminator the format asks for. A short banner still
+     * reads, so only a check against the bytes in the file catches it.
+     */
+    @Test
+    void theWrittenBannerEndsWithTheTerminatorTheReaderExpects() throws IOException {
+        Path glb = importedGlb("banner");
+        Path target = scratchDir.resolve("banner.jt");
+        try (JtSnapshot imported = GltfFile.open(glb)) {
+            JtSceneWriter.writeSnapshot(imported, target);
+        }
+        byte[] head = Files.readAllBytes(target);
+        assertEquals(80, JtSceneWriter.BANNER_BYTES, "the banner must fill the region the reader checks");
+        assertEquals((byte) ' ', head[75]);
+        assertEquals((byte) '\n', head[76]);
+        assertEquals((byte) '\r', head[77]);
+        assertEquals((byte) '\n', head[78]);
+        assertEquals((byte) ' ', head[79]);
+    }
+
+    /**
      * The editor path keeps the original bytes for a mesh the coder cannot hold; an authored file has
      * nothing to fall back on, so a refusal has to be visible in the result rather than silently
      * shrinking the scene.
