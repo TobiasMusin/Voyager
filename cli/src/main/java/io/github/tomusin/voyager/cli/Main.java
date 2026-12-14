@@ -20,6 +20,7 @@ import io.github.tomusin.voyager.core.Diagnostic;
 import io.github.tomusin.voyager.core.GltfFile;
 import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.JtParseException;
+import io.github.tomusin.voyager.core.JtSceneWriter;
 import io.github.tomusin.voyager.core.JtWriter;
 import io.github.tomusin.voyager.core.JtReadOptions;
 import io.github.tomusin.voyager.core.JtSnapshot;
@@ -276,11 +277,28 @@ public class Main {
 				continue;
 			}
 			if (!snapshot.isJtBacked()) {
-				// Writing a JT file means reproducing JT segments. A scene built from glTF has none,
-				// and building them from scratch needs a shape segment encoder Voyager does not have.
-				Logger.error("Cannot write {} as JT: {} was imported, not read as a JT file. Export it as glb or gltf instead.",
-						target, input);
-				failed++;
+				// There are no source segments to reproduce, so the file is authored from the scene:
+				// header, table of contents, and a logical scene graph whose elements are all new.
+				if (cli.verbatim()) {
+					Logger.error("Cannot write {} verbatim: {} was imported, not read as a JT file, "
+							+ "so there are no source segments to reproduce. Drop --verbatim.", target, input);
+					failed++;
+					continue;
+				}
+				try {
+					JtSceneWriter.Result written = JtSceneWriter.writeSnapshot(session, target);
+					for (String refusal : written.skipped()) {
+						Logger.warn("Left out of {}: {}", target, refusal);
+					}
+					if (!written.complete()) {
+						Logger.warn("Wrote {} of the {} shapes in {}: {}", written.shapes(),
+								written.shapes() + written.skipped().size(), target, input);
+					}
+					Logger.info("Wrote: {}", target);
+				} catch (IOException e) {
+					Logger.error(e, "Failed to write {}: {}", target, e.getMessage());
+					failed++;
+				}
 				continue;
 			}
 			try {

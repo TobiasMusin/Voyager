@@ -18,6 +18,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import io.github.tomusin.voyager.core.GltfFile;
 import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.JtSnapshot;
 import io.github.tomusin.voyager.core.export.GltfExporter;
@@ -156,8 +157,36 @@ class MainExportJtTest {
 	}
 
 	@Test
-	void aGltfImportAskedForJtOutputFailsWithAClearMessage() throws Exception {
+	void aGltfImportIsAuthoredAsAJtFileTheReaderOpens() throws Exception {
 		Path root = newCaseDir("gltf-to-jt");
+		Path glb = root.resolve("example.glb");
+		try (JtSnapshot snapshot = JtFile.open(EXAMPLE_FILE)) {
+			GltfExporter.export(SceneSession.of(snapshot), glb, "finest",
+					GltfExporter.NormalMode.NORMALIZED, GltfExporter.Format.GLB);
+		}
+		Path target = root.resolve("authored.jt");
+		Set<String> filePaths = new LinkedHashSet<>();
+		filePaths.add(glb.toString());
+		CliArgs cli = new CliArgs(CliArgs.Mode.EXPORT, "WARN", false, false, target.toString(), filePaths,
+				"finest", "normalized", 0, "jt", false);
+
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		int exit = runCapturingStdout(cli, out);
+
+		assertEquals(0, exit, out.toString(StandardCharsets.UTF_8));
+		assertTrue(Files.isRegularFile(target), "no jt written for a gltf import");
+		try (JtSnapshot imported = GltfFile.open(glb); JtSnapshot written = JtFile.open(target)) {
+			assertTrue(written.isJtBacked(), "the authored file is not JT backed");
+			assertEquals(imported.geometryCount(), written.geometryCount(),
+					"the authored file lost geometry");
+			assertTrue(written.nodeCount() >= imported.nodeCount(),
+					written.nodeCount() + " < " + imported.nodeCount());
+		}
+	}
+
+	@Test
+	void aGltfImportAskedForVerbatimOutputFailsWithAClearMessage() throws Exception {
+		Path root = newCaseDir("gltf-verbatim");
 		Path glb = root.resolve("example.glb");
 		try (JtSnapshot snapshot = JtFile.open(EXAMPLE_FILE)) {
 			GltfExporter.export(SceneSession.of(snapshot), glb, "finest",
@@ -167,13 +196,15 @@ class MainExportJtTest {
 		Set<String> filePaths = new LinkedHashSet<>();
 		filePaths.add(glb.toString());
 		CliArgs cli = new CliArgs(CliArgs.Mode.EXPORT, "WARN", false, false, target.toString(), filePaths,
-				"finest", "normalized", 0, "jt", false);
+				"finest", "normalized", 0, "jt", false, true);
 
 		ByteArrayOutputStream out = new ByteArrayOutputStream();
 		int exit = runCapturingStdout(cli, out);
 
 		assertEquals(1, exit);
-		assertEquals(false, Files.exists(target), "wrote a jt for a gltf import");
+		assertEquals(false, Files.exists(target), "wrote a jt verbatim for a gltf import");
+		assertTrue(out.toString(StandardCharsets.UTF_8).contains("verbatim"),
+				"the refusal did not name the flag: " + out.toString(StandardCharsets.UTF_8));
 	}
 
 	@Test

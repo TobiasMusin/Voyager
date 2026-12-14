@@ -30,6 +30,7 @@ import javax.swing.tree.DefaultMutableTreeNode;
 import javax.swing.tree.DefaultTreeCellRenderer;
 
 import io.github.tomusin.voyager.core.Attributes;
+import io.github.tomusin.voyager.core.JtSceneWriter;
 import io.github.tomusin.voyager.core.JtWriter;
 import io.github.tomusin.voyager.core.export.GltfExporter;
 import io.github.tomusin.voyager.core.hub.SceneSession;
@@ -187,8 +188,8 @@ final class SceneGraphWindow {
     }
 
     /**
-     * Writes the scene back out. A file that was read as a JT goes back as a JT, edits included;
-     * anything else (a glTF import, which has no JT segments to reuse) goes out as glTF.
+     * Writes the scene back out. The extension typed in the dialog decides the format: a {@code .jt}
+     * name goes out as a JT, anything else as glTF.
      */
     private void save(RenderScene scene, JLabel status) {
         JFileChooser chooser = new JFileChooser();
@@ -203,11 +204,7 @@ final class SceneGraphWindow {
         }
         Path target = chooser.getSelectedFile().toPath();
         try {
-            if (session.snapshot().isJtBacked()) {
-                JtWriter.writeHub(session, target);
-            } else {
-                GltfExporter.export(session, target);
-            }
+            writeScene(session, target);
             status.setText("Saved " + target.getFileName());
         } catch (IOException | RuntimeException exception) {
             status.setText("Save failed: " + exception.getMessage());
@@ -215,9 +212,24 @@ final class SceneGraphWindow {
     }
 
     /**
+     * Writes the session to {@code target}, choosing the format from the extension: a {@code .jt} name
+     * goes out as a JT, anything else as glTF. A scene read as a JT has source segments to rebuild
+     * from; an imported one has none, so its file is authored from scratch.
+     */
+    static void writeScene(SceneSession session, Path target) throws IOException {
+        if (!target.getFileName().toString().toLowerCase().endsWith(".jt")) {
+            GltfExporter.export(session, target);
+        } else if (session.snapshot().isJtBacked()) {
+            JtWriter.writeHub(session, target);
+        } else {
+            JtSceneWriter.writeSnapshot(session, target);
+        }
+    }
+
+    /**
      * Where a save would go by default: next to the source file with an {@code -edited} suffix, so a
-     * save never overwrites the file that is open. A glTF import goes out as glTF, since it has no
-     * JT segments to reuse.
+     * save never overwrites the file that is open. A glTF import is offered as glTF, since that is
+     * the format it arrived in.
      */
     private static Path suggestedTarget(SceneSession session) {
         Path source = session.snapshot().path();

@@ -17,10 +17,12 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import io.github.tomusin.voyager.core.GltfFile;
 import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.JtSnapshot;
 import io.github.tomusin.voyager.core.JtWriter;
 import io.github.tomusin.voyager.core.Matrix4x4f;
+import io.github.tomusin.voyager.core.export.GltfExporter;
 import io.github.tomusin.voyager.core.hub.SceneSession;
 
 /**
@@ -279,6 +281,34 @@ class RenderSceneTest {
                 assertMatrixClose(expectedWorld, movedAgain.worldTransform(),
                         "the move did not reach the written file");
                 assertFalse(hiddenAgain.visible(), "the hide did not reach the written file");
+            }
+        } finally {
+            deleteQuietly(directory);
+        }
+    }
+
+    /**
+     * The save dialog picks the writer from the extension, so a scene that arrived as glTF can still
+     * leave as a JT. The authored file has to reopen with the same geometry.
+     */
+    @Test
+    void anImportedSceneSavesAsAJtFileWhenAskedForOne() throws IOException {
+        Path directory = Files.createTempDirectory("voyager-viewer-gltf-save");
+        Path glb = directory.resolve("scene.glb");
+        Path target = directory.resolve("scene.jt");
+        try {
+            try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+                GltfExporter.export(SceneSession.of(snapshot), glb, "finest",
+                        GltfExporter.NormalMode.NORMALIZED, GltfExporter.Format.GLB);
+            }
+            try (JtSnapshot imported = GltfFile.open(glb)) {
+                assertFalse(imported.isJtBacked(), "a glb should not report as JT backed");
+                SceneGraphWindow.writeScene(SceneSession.of(imported), target);
+                assertTrue(Files.isRegularFile(target), "no jt written for the imported scene");
+            }
+            try (JtSnapshot written = JtFile.open(target)) {
+                assertTrue(written.isJtBacked(), "the authored file is not JT backed");
+                assertTrue(written.geometryCount() > 0, "the authored file holds no geometry");
             }
         } finally {
             deleteQuietly(directory);
