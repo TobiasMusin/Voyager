@@ -271,7 +271,9 @@ public final class JtSnapshot implements AutoCloseable {
      * GUID, or by child reference, so this is the reverse of that lookup.
      */
     public NodeHandle nodeForSegment(String guid) {
-        Integer index = guid == null ? null : nodeBySegmentGuid.get(guid);
+        // The table is keyed case-insensitively, because a segment's GUID is written in whatever
+        // case the producer happened to use, so the query has to be folded the same way.
+        Integer index = guid == null ? null : nodeBySegmentGuid.get(guid.toLowerCase());
         return index == null ? null : new NodeHandle(this, new NodeId(index));
     }
 

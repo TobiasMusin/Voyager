@@ -16,6 +16,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 import io.github.tomusin.voyager.core.codec.BaseNodeDataRecord;
+import io.github.tomusin.voyager.core.geometry.GeometryRef;
 import io.github.tomusin.voyager.core.geometry.MeshView;
 
 import io.github.tomusin.voyager.segments.LsgNode;
@@ -323,6 +324,33 @@ class JtSnapshotTest {
         try (JtSnapshot snapshot = builder.build(Path.of("synthetic-flags.jt"), null,
                 JtReadOptions.defaults())) {
             assertTrue(snapshot.byObjectId(1).visible(), "reserved bits read as hidden");
+        }
+    }
+
+    /**
+     * A shape segment is the durable identity of a mesh, so the table of contents has to lead back to
+     * the node that renders it. The table is keyed case-insensitively, so a query in the case the
+     * table of contents happens to print must find the same node.
+     */
+    @Test
+    void aShapeSegmentLeadsBackToTheNodeThatRendersIt() throws Exception {
+        try (JtSnapshot snapshot = JtFile.open(EXAMPLE)) {
+            int linked = 0;
+            for (NodeHandle node : snapshot.nodes()) {
+                GeometryRef geometry = node.geometry();
+                if (geometry == null || geometry.guid() == null) {
+                    continue;
+                }
+                String guid = geometry.guid();
+                NodeHandle found = snapshot.nodeForSegment(guid);
+                assertNotNull(found, "no node found for shape segment " + guid);
+                assertEquals(node.objectId(), found.objectId());
+                assertEquals(node.objectId(),
+                        snapshot.nodeForSegment(guid.toUpperCase()).objectId(),
+                        "the segment lookup is not case-insensitive");
+                linked++;
+            }
+            assertTrue(linked > 0, "the fixture carries no shape segment with a GUID");
         }
     }
 
