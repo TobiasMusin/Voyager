@@ -62,7 +62,7 @@ final class ShapeSegmentSynthesizer {
     }
 
     /** A synthesized segment; {@code segment} is null when the mesh could not be encoded. */
-    record Result(byte[] segment, int objectId, List<String> warnings) {
+    record Result(byte[] segment, int objectId, List<String> warnings, int storedVertexCount) {
     }
 
     /**
@@ -127,12 +127,12 @@ final class ShapeSegmentSynthesizer {
         } catch (IllegalArgumentException | IllegalStateException refusedMesh) {
             return refused(warnings, refusedMesh.getMessage());
         }
-        String undecodable = undecodable(encoded, triangles.length, vertexCount, order, majorVersion);
+        String undecodable = undecodable(encoded, triangles.length, order, majorVersion);
         if (undecodable != null) {
             return refused(warnings, undecodable);
         }
         return new Result(writeSegment(encoded, segmentGuid, objectId, order, warnings, majorVersion),
-                objectId, warnings);
+                objectId, warnings, encoded.positions().length / COMPONENTS);
     }
 
     /**
@@ -145,12 +145,16 @@ final class ShapeSegmentSynthesizer {
      * representation decodes.
      */
     private static String undecodable(DualVFMeshTopologyEncoder.Result encoded, int triangleCount,
-            int vertexCount, ByteOrder order, int majorVersion) {
+            ByteOrder order, int majorVersion) {
+        // A coder face is a welded position, not an input vertex: a mesh that repeats a position per
+        // corner (every glTF mesh does) stores each distinct one once. The counts the reader checks
+        // against are therefore the coder's, never the caller's.
+        int coordinateCount = encoded.positions().length / COMPONENTS;
         ByteArrayOutputStream body = new ByteArrayOutputStream(1024 + 4 * encoded.positions().length);
         byte[] rep = repBytes(encoded.streams(), majorVersion);
         body.write(rep, 0, rep.length);
         int vertexRecordsOffset = body.size();
-        byte[] records = vertexRecordBytes(encoded, encoded.positions().length / COMPONENTS,
+        byte[] records = vertexRecordBytes(encoded, coordinateCount,
                 (encoded.normals() == null ? 0 : encoded.normals().length) / COMPONENTS, majorVersion);
         body.write(records, 0, records.length);
         rep = body.toByteArray();
@@ -163,16 +167,16 @@ final class ShapeSegmentSynthesizer {
         try {
             TopologicallyCompressedRepDataRecord record =
                     TopologicallyCompressedRepDataRecord.fromByteBuffer(bitBuffer, 0);
-            int[] decoded = DualVFMeshTopologyDecoder.decodeTriangleIndices(record, vertexCount);
+            int[] decoded = DualVFMeshTopologyDecoder.decodeTriangleIndices(record, coordinateCount);
             if (decoded.length != triangleCount) {
                 return "the decoder recovered " + decoded.length + " triangle indices where the coder wrote "
                         + triangleCount;
             }
             TopologicallyCompressedVertexRecordsRecord vertexRecords =
                     TopologicallyCompressedVertexRecordsRecord.fromByteBuffer(bitBuffer, vertexRecordsOffset);
-            if (vertexRecords.numberOfTopologicalVertices() != vertexCount) {
+            if (vertexRecords.numberOfTopologicalVertices() != coordinateCount) {
                 return "the reader found " + vertexRecords.numberOfTopologicalVertices()
-                        + " topological vertices where the coder wrote " + vertexCount;
+                        + " topological vertices where the coder wrote " + coordinateCount;
             }
             if (vertexRecords.jtEndIndex() != rep.length) {
                 return "the attribute arrays end at " + vertexRecords.jtEndIndex() + " of " + rep.length
@@ -195,7 +199,7 @@ final class ShapeSegmentSynthesizer {
 
     private static Result refused(List<String> warnings, String reason) {
         warnings.add("Skipped a shape that cannot be encoded: " + reason);
-        return new Result(null, 0, warnings);
+        return new Result(null, 0, warnings, 0);
     }
 
     /**
