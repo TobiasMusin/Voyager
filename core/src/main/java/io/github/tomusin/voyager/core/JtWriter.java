@@ -14,6 +14,7 @@ import java.util.Map;
 
 import org.tinylog.Logger;
 
+import io.github.tomusin.voyager.core.geometry.GeometryRef;
 import io.github.tomusin.voyager.core.hub.SceneSession;
 import io.github.tomusin.voyager.fileRecords.FileHeaderRecord;
 import io.github.tomusin.voyager.segments.DataSegmentType;
@@ -30,9 +31,9 @@ import io.github.tomusin.voyager.segments.DataSegmentType;
  *
  * <p>{@link #writeHub(SceneSession, Path)} is the export path: it rebuilds the logical scene graph
  * segment from the hub's own tables, so graph edits made in a {@link SceneSession} (hide a node,
- * move a node) reach the file. Every other segment stays a byte copy, because Voyager has no encoder
- * for the representations those segments hold. See {@link LsgSegmentSynthesizer} for what that means
- * for authoring materials and typed properties.
+ * move a node) reach the file, and it re-encodes each shape LOD segment from the decoded mesh the
+ * hub holds. Segments the encoder refuses stay byte copies. See {@link LsgSegmentSynthesizer} for
+ * what synthesis means for authoring materials and typed properties.
  *
  * <p>Usage:
  * <pre>{@code
@@ -63,6 +64,14 @@ public final class JtWriter {
     private static final int TOC_ROW_BEFORE_10 = 28;
     /** Length of one table of contents row in version 10.0 and later. */
     private static final int TOC_ROW_10_AND_UP = 32;
+
+    /**
+     * Object id of the shape element inside a shape LOD segment. Every file in the corpus numbers it
+     * zero and numbers the topology element nested inside it one, so the synthesizer keeps to that.
+     * The id is segment-local and the reader never links a shape through it, so reusing it for every
+     * shape is safe.
+     */
+    private static final int SHAPE_ELEMENT_OBJECT_ID = 0;
 
     private JtWriter() {
     }
@@ -96,9 +105,11 @@ public final class JtWriter {
 
     /**
      * Writes the hub to {@code target}: the logical scene graph segment is rebuilt from the
-     * snapshot's node tables with {@code session}'s edits baked in, every other segment is copied.
+     * snapshot's node tables with {@code session}'s edits baked in, and every shape LOD segment whose
+     * mesh the topological coder can hold is re-encoded from the hub's decoded geometry. The rest
+     * stays a byte copy.
      *
-     * <p>Unlike {@link #write(JtSnapshot, Path)} this is not a byte reproduction. The rebuilt graph
+     * <p>Unlike {@link #write(JtSnapshot, Path)} this is not a byte reproduction. A rebuilt segment
      * almost never has the length the source segment had, so the segments are laid out back to back
      * and the table of contents follows. Reading the result back yields the edited scene.
      *
@@ -123,6 +134,29 @@ public final class JtWriter {
             LsgSegmentSynthesizer.Result result =
                     LsgSegmentSynthesizer.synthesize(snapshot, segment, edits);
             overrides.put(segment.guid(), result.segment());
+            for (String warning : result.warnings()) {
+                Logger.warn("{}", warning);
+            }
+        }
+        for (NodeHandle node : snapshot.nodes()) {
+            GeometryRef geometry = node.geometry();
+            if (geometry == null) {
+                continue;
+            }
+            String guid = geometry.guid();
+            if (guid == null || overrides.containsKey(guid)) {
+                continue;
+            }
+            ShapeSegmentSynthesizer.Result result = ShapeSegmentSynthesizer.synthesize(
+                    geometry.mesh(), guid, SHAPE_ELEMENT_OBJECT_ID,
+                    snapshot.fileHeader().fileByteOrder(), snapshot.fileHeader().majorVersion());
+            if (result.segment() == null) {
+                for (String warning : result.warnings()) {
+                    Logger.warn("{}", warning);
+                }
+                continue;
+            }
+            overrides.put(guid, result.segment());
             for (String warning : result.warnings()) {
                 Logger.warn("{}", warning);
             }
