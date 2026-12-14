@@ -20,6 +20,15 @@ import java.util.Map;
  * streams decodable — the decoder re-derives every slot from the graph, so the encoder
  * may not choose its own layout.
  *
+ * <p>A face names its normals through an attribute mask: one bit per corner, and the number of set
+ * bits is how many normals the face owns. The decoder walks the mask in slot order, counting set
+ * bits and wrapping that count modulo the face's attribute count, so the only partition of a face's
+ * corners the format can express is its <em>cyclic runs</em>: a normal is named at the slot where a
+ * run of equal normals starts and is shared by the rest of the run. The encoder therefore sets a bit
+ * exactly at those run starts, which is what keeps a file that shares a normal across the corners of
+ * a face small instead of storing it once per corner. A normal reused on two separated runs has to be
+ * stored twice, because no mask can join non-adjacent slots.
+ *
  * <p>A vertex's triangles must form a single closed cycle. That is what a two-manifold gives,
  * and it is what the representation asks for: the coder and {@link DualVFMeshTopologyDecoder}
  * both treat a vertex's face array as circular, stepping off its last slot back onto its first,
@@ -125,6 +134,12 @@ public final class DualVFMeshTopologyEncoder {
         private final List<Long> faceAttrMasks = new ArrayList<>();
         private final List<int[]> faceMaskBits = new ArrayList<>();
         private final List<Integer> weldOfFace = new ArrayList<>();
+        /**
+         * Per face, the corner of {@code triangles} whose normal each of its own slots must carry,
+         * in slot order. The mask is derived from these, and each attribute is filled from the corner
+         * its mask bit names.
+         */
+        private final List<int[]> faceNormalCorner = new ArrayList<>();
 
         private final List<Integer> active = new ArrayList<>();
         private boolean[] removed;
@@ -441,7 +456,13 @@ public final class DualVFMeshTopologyEncoder {
             int[] attrSlots = new int[degree];
             Arrays.fill(attrSlots, -1);
             faceAttrSlots.add(attrSlots);
-            int attrCount = emitAttributeMask(Math.min(7, Math.max(0, degree - 2)), degree);
+            int[] normalCorner = new int[degree];
+            for (int slot = 0; slot < degree; slot++) {
+                int source = rings[weld][mod(faceOffset[face] + slot, degree)];
+                normalCorner[slot] = source * 3 + cornerIndexOf(source, weld);
+            }
+            faceNormalCorner.add(normalCorner);
+            int attrCount = emitAttributeMask(Math.min(7, Math.max(0, degree - 2)), degree, normalCorner);
             for (int slot = 0; slot < attrCount; slot++) {
                 attrSlots[slot] = attributeCounter++;
             }
@@ -450,29 +471,46 @@ public final class DualVFMeshTopologyEncoder {
 
         /**
          * Mirrors the decoder's attribute-mask read: the mask is stored per face and the number of
-         * set bits names how many face attributes the face owns, in slot order.
+         * set bits names how many face attributes the face owns, in slot order. A bit is set only
+         * where a run of equal authored normals starts, which is the only partition the decoder's
+         * walk can reproduce.
          */
-        private int emitAttributeMask(int context, int degree) {
+        private int emitAttributeMask(int context, int degree, int[] normalCorner) {
             int attrCount;
             if (degree > INLINE_MASK_BITS) {
                 int words = (degree + 31) / 32;
                 int[] maskWords = new int[words];
-                for (int word = 0; word < words; word++) {
-                    int bits = degree - word * 32;
-                    int value = hasNormals ? (bits >= 32 ? -1 : (1 << bits) - 1) : 0;
-                    maskWords[word] = value;
-                    attrMaskLarge.add(value);
-                }
-                faceMaskBits.add(maskWords);
-                faceAttrMasks.add(0L);
                 attrCount = 0;
                 for (int slot = 0; slot < degree; slot++) {
-                    if ((maskWords[slot >> 5] & (1 << (slot & 31))) != 0) {
+                    if (hasNormals && startsRun(normalCorner, slot)) {
+                        maskWords[slot >> 5] |= 1 << (slot & 31);
                         attrCount++;
                     }
                 }
+                if (hasNormals && attrCount == 0) {
+                    maskWords[0] = 1;
+                    attrCount = 1;
+                }
+                for (int word = 0; word < words; word++) {
+                    attrMaskLarge.add(maskWords[word]);
+                }
+                faceMaskBits.add(maskWords);
+                faceAttrMasks.add(0L);
             } else {
-                long mask = hasNormals ? inlineMask(degree) : 0L;
+                long mask = 0L;
+                if (hasNormals) {
+                    for (int slot = 0; slot < degree; slot++) {
+                        if (startsRun(normalCorner, slot)) {
+                            mask |= 1L << slot;
+                        }
+                    }
+                    // A face whose corners all share one normal has no run start at all. Naming the
+                    // normal at slot zero is what lets the decoder's walk hand it to every corner;
+                    // naming none would leave the corners with no attribute to read.
+                    if (mask == 0L) {
+                        mask = 1L;
+                    }
+                }
                 faceAttrMasks.add(mask);
                 faceMaskBits.add(new int[0]);
                 if (context == 7) {
@@ -491,8 +529,41 @@ public final class DualVFMeshTopologyEncoder {
             return attrCount;
         }
 
-        private static long inlineMask(int degree) {
-            return degree >= 64 ? -1L : (1L << degree) - 1L;
+        /**
+         * The lowest slot whose mask bit is set. The decoder starts its attribute walk one slot before
+         * the first set bit, so replaying from this slot lines the rotation up with what it will read.
+         */
+        private int firstAttributeBit(int faceIndex, int degree) {
+            for (int slot = 0; slot < degree; slot++) {
+                if (hasAttributeBit(faceIndex, slot)) {
+                    return slot;
+                }
+            }
+            return 0;
+        }
+
+        /** True at the first slot of a cyclic run of corners that share one authored normal. */
+        private boolean startsRun(int[] normalCorner, int slot) {
+            if (normalCorner.length == 1) {
+                return true;
+            }
+            int previous = slot == 0 ? normalCorner.length - 1 : slot - 1;
+            return !sameRawNormal(normalCorner[slot], normalCorner[previous]);
+        }
+
+        /**
+         * Compares two corners' authored normals bit for bit. Sharing is only allowed when the bits
+         * are identical, so the one value stored for a run reads back exactly where each of them was
+         * authored.
+         */
+        private boolean sameRawNormal(int cornerA, int cornerB) {
+            int corners = triangles.length;
+            return Float.floatToRawIntBits(cornerNormals[cornerA])
+                        == Float.floatToRawIntBits(cornerNormals[cornerB])
+                    && Float.floatToRawIntBits(cornerNormals[corners + cornerA])
+                        == Float.floatToRawIntBits(cornerNormals[corners + cornerB])
+                    && Float.floatToRawIntBits(cornerNormals[2 * corners + cornerA])
+                        == Float.floatToRawIntBits(cornerNormals[2 * corners + cornerB]);
         }
 
         private int faceContext(int vertexIndex) {
@@ -689,31 +760,51 @@ public final class DualVFMeshTopologyEncoder {
                 normals = new float[3 * attributeCounter];
                 cornerOfAttribute = new int[attributeCounter];
                 Arrays.fill(cornerOfAttribute, -1);
-                int[] written = new int[attributeCounter];
-                for (int vertex = 0; vertex < vertexValences.size(); vertex++) {
-                    int triangle = triangleOf(vertex);
-                    int[] faces = vertexFaces.get(vertex);
-                    for (int slot = 0; slot < faces.length; slot++) {
-                        if (faces[slot] < 0) {
+                int[] filled = new int[attributeCounter];
+                for (int face = 0; face < faceVertices.size(); face++) {
+                    int[] attrSlots = faceAttrSlots.get(face);
+                    int[] normalCorner = faceNormalCorner.get(face);
+                    int attrSlot = -1;
+                    // The mask names a normal at the slot where its run starts, so that corner is the
+                    // one whose authored value the attribute must carry.
+                    for (int slot = 0; slot < normalCorner.length; slot++) {
+                        if (!hasAttributeBit(face, slot)) {
                             continue;
                         }
-                        int attribute = vertexFaceAttribute(vertex, faces[slot]);
-                        if (attribute < 0) {
-                            continue;
-                        }
-                        int corner = cornerIndexOf(triangle, weldOfFace.get(faces[slot]));
-                        int cornerIndex = triangle * 3 + corner;
+                        int attribute = attrSlots[++attrSlot];
+                        int cornerIndex = normalCorner[slot];
                         cornerOfAttribute[attribute] = cornerIndex;
                         normals[attribute] = cornerNormals[cornerIndex];
                         normals[attributeCounter + attribute] = cornerNormals[cornerCount + cornerIndex];
                         normals[2 * attributeCounter + attribute] = cornerNormals[2 * cornerCount + cornerIndex];
-                        written[attribute]++;
+                        filled[attribute]++;
+                    }
+                    // Then walk every slot the way the decoder does, from the first run start so the
+                    // rotation lines up, and insist each one lands on an attribute holding the very
+                    // normal its corner was authored with. A run that spans two different normals
+                    // cannot be expressed by any mask, so the mesh is refused rather than rewritten.
+                    int first = firstAttributeBit(face, normalCorner.length);
+                    attrSlot = -1;
+                    for (int step = 0; step < normalCorner.length; step++) {
+                        int slot = first + step;
+                        if (slot >= normalCorner.length) {
+                            slot -= normalCorner.length;
+                        }
+                        if (hasAttributeBit(face, slot)) {
+                            attrSlot++;
+                        }
+                        int attribute = attrSlots[attrSlot];
+                        if (!sameRawNormal(normalCorner[slot], cornerOfAttribute[attribute])) {
+                            throw new IllegalStateException("Face " + face + " would share normal " + attribute
+                                    + " between corners " + cornerOfAttribute[attribute] + " and " + normalCorner[slot]
+                                    + ", which were authored with different normals");
+                        }
                     }
                 }
-                for (int attribute = 0; attribute < written.length; attribute++) {
-                    if (written[attribute] != 1) {
+                for (int attribute = 0; attribute < attributeCounter; attribute++) {
+                    if (filled[attribute] != 1) {
                         throw new IllegalStateException(
-                                "Face attribute " + attribute + " was written " + written[attribute] + " times");
+                                "Face attribute " + attribute + " was written " + filled[attribute] + " times");
                     }
                 }
             }

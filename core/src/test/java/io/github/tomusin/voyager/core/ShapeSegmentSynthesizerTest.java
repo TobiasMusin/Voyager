@@ -25,8 +25,10 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -86,12 +88,11 @@ class ShapeSegmentSynthesizerTest {
 
             assertEquals(meshTriangleKeys(cube), decodedTriangleKeys(decoded));
             assertSamePositions(cube, decoded.positions);
-            // The writer hands the coder one attribute per face corner, so the recovered array is in
-            // the coder's discovery order, not the authored vertex order. Compare the directions as
-            // a bag instead.
-            assertEquals(3 * decoded.vertexAttributes, decoded.normals.length);
-            assertEquals(cornerDirectionSet(toPlanar(normals), CUBE_TRIANGLES),
-                    directionSet(decoded.normals, decoded.normals.length / 3));
+            // The coder names one attribute per run of equal normals, not one per corner, so the
+            // recovered array is smaller than the corner count and holds each shared direction once.
+            List<String> authoredCorners = cornerDirectionSet(toPlanar(normals), CUBE_TRIANGLES);
+            assertNormalsPreserved(decoded, authoredCorners);
+            assertEveryCornerKeepsItsNormal(decoded, CUBE_COORDS, normals);
         }
     }
 
@@ -133,9 +134,8 @@ class ShapeSegmentSynthesizerTest {
             assertEquals(CUBE_TRIANGLES.length, decoded.triangles.length);
             assertEquals(meshTriangleKeys(cube), decodedTriangleKeys(decoded));
             assertSamePositions(cube, decoded.positions);
-            assertEquals(3 * decoded.vertexAttributes, decoded.normals.length);
-            assertEquals(cornerDirectionSet(toPlanar(normals), CUBE_TRIANGLES),
-                    directionSet(decoded.normals, decoded.normals.length / 3));
+            assertNormalsPreserved(decoded, cornerDirectionSet(toPlanar(normals), CUBE_TRIANGLES));
+            assertEveryCornerKeepsItsNormal(decoded, CUBE_COORDS, normals);
             assertTrue(decoded.coordinateHash != 0);
             assertTrue(decoded.compositeHash != 0);
         }
@@ -208,6 +208,9 @@ class ShapeSegmentSynthesizerTest {
             decoded.triangles = DualVFMeshTopologyDecoder.decodeTriangleIndices(rep, expectedVertexCount);
             decoded.positions = positionsOf(rep);
             decoded.normals = normalsOf(rep);
+            DualVFMeshTopologyDecoder.CornerIndices corners = DualVFMeshTopologyDecoder.decodeCornerIndices(rep);
+            decoded.cornerVertices = corners.vertexIndices();
+            decoded.cornerAttributes = corners.normalIndices();
             TopologicallyCompressedVertexRecordsRecord records = rep.topologicallyCompressedVertexRecords();
             assertNotNull(records, "the segment carries no vertex records");
             decoded.topologicalVertices = records.numberOfTopologicalVertices();
@@ -222,6 +225,8 @@ class ShapeSegmentSynthesizerTest {
         int[] triangles;
         float[] positions;
         float[] normals;
+        int[] cornerVertices;
+        int[] cornerAttributes;
         int topologicalVertices;
         int vertexAttributes;
         int coordinateHash;
@@ -428,5 +433,71 @@ class ShapeSegmentSynthesizerTest {
         }
         keys.sort(null);
         return keys;
+    }
+
+    /**
+     * Checks that the stored normal array holds every authored direction and nothing else, and that it
+     * is smaller than the corner count: a direction shared by the corners of a face is stored once,
+     * which is what the attribute mask exists for. A direction reused on two separated runs of one face
+     * has to be stored twice, so only the set of directions is pinned, not how often each appears.
+     */
+    private static void assertNormalsPreserved(DecodedShape decoded, List<String> authoredCorners) {
+        assertEquals(3 * decoded.vertexAttributes, decoded.normals.length);
+        assertTrue(decoded.vertexAttributes < authoredCorners.size(),
+                "the segment stored " + decoded.vertexAttributes + " normals for "
+                        + authoredCorners.size() + " corners");
+        List<String> stored = directionSet(decoded.normals, decoded.vertexAttributes);
+        List<String> storedDirections = distinctSorted(stored);
+        List<String> authoredDirections = distinctSorted(authoredCorners);
+        assertEquals(authoredDirections, storedDirections,
+                "the stored normals are not the authored directions");
+    }
+
+    private static List<String> distinctSorted(List<String> keys) {
+        List<String> distinct = new ArrayList<>(new LinkedHashSet<>(keys));
+        distinct.sort(null);
+        return distinct;
+    }
+
+    /**
+     * Pins the binding, not just the pool of directions: every corner the reader hands the renderer has
+     * to resolve to the normal its authored vertex carried. A mask that names the wrong corner, or a run
+     * that spans two different directions, would pass a set comparison and still shade the mesh wrong.
+     * The decoded corners name the coder's unique positions, which are numbered in the order the coder
+     * met them, so the authored normal is looked up by coordinates rather than by index.
+     */
+    private static void assertEveryCornerKeepsItsNormal(DecodedShape decoded, float[] authoredCoords,
+                                                        float[] authoredNormals) {
+        Map<String, String> normalAtPosition = new LinkedHashMap<>();
+        for (int vertex = 0; vertex < authoredCoords.length / 3; vertex++) {
+            String position = Float.floatToRawIntBits(authoredCoords[3 * vertex]) + ","
+                    + Float.floatToRawIntBits(authoredCoords[3 * vertex + 1]) + ","
+                    + Float.floatToRawIntBits(authoredCoords[3 * vertex + 2]);
+            normalAtPosition.put(position, Float.floatToRawIntBits(authoredNormals[3 * vertex]) + ","
+                    + Float.floatToRawIntBits(authoredNormals[3 * vertex + 1]) + ","
+                    + Float.floatToRawIntBits(authoredNormals[3 * vertex + 2]));
+        }
+
+        assertEquals(decoded.triangles.length, decoded.cornerVertices.length);
+        assertEquals(decoded.cornerVertices.length, decoded.cornerAttributes.length);
+        int positions = decoded.positions.length / 3;
+        for (int corner = 0; corner < decoded.cornerVertices.length; corner++) {
+            int vertex = decoded.cornerVertices[corner];
+            int attribute = decoded.cornerAttributes[corner];
+            assertTrue(attribute >= 0 && attribute < decoded.vertexAttributes,
+                    "corner " + corner + " resolves to attribute " + attribute + " of "
+                            + decoded.vertexAttributes);
+            String position = directionKey(decoded.positions, positions, vertex);
+            String authored = normalAtPosition.get(position);
+            assertNotNull(authored, "the decoded corner position " + position + " was never authored");
+            String actual = directionKey(decoded.normals, decoded.vertexAttributes, attribute);
+            assertEquals(authored, actual, "the corner at " + position + " reads back with normal " + actual);
+        }
+    }
+
+    private static String directionKey(float[] planar, int count, int index) {
+        return Float.floatToRawIntBits(planar[index]) + ","
+                + Float.floatToRawIntBits(planar[count + index]) + ","
+                + Float.floatToRawIntBits(planar[2 * count + index]);
     }
 }
