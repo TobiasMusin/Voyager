@@ -102,6 +102,19 @@ class DualVFMeshTopologyCodecTest {
 	}
 
 	/**
+	 * A 16-wide cylinder band keeps more than the 16 faces the reader scans in its active window at
+	 * once. The reader re-evaluates that window's floor on every iteration, so each face it prunes
+	 * mid-scan lets it look one face further back. An encoder that freezes the floor before scanning
+	 * then disagrees with the reader about which face to complete next, and the two diverge into
+	 * different topology.
+	 */
+	@Test
+	void activeWindowWiderThanTheScanSurvivesEncodeDecode() throws IOException {
+		int[] mesh = cappedCylinder(16, 23);
+		assertRoundTrip(distinctCoordinates(mesh[0]), Arrays.copyOfRange(mesh, 1, mesh.length), mesh[0]);
+	}
+
+	/**
 	 * A bipyramid with a 66-gon ring puts the two apex coder faces at degree 66, past the 64 inline
 	 * mask bits, so their attribute masks travel in the byte-aligned high-degree word array.
 	 */
@@ -296,6 +309,41 @@ class DualVFMeshTopologyCodecTest {
 			}
 		}
 		return pack(around * across, triangles);
+	}
+
+	/**
+	 * A closed tube of {@code segments} sides and {@code bands + 1} rings, capped at both ends:
+	 * {@code 2 + (bands + 1) * segments} vertices and {@code 2 * (bands + 1) * segments} triangles.
+	 */
+	private static int[] cappedCylinder(int segments, int bands) {
+		List<Integer> triangles = new ArrayList<>();
+		int top = 0;
+		int bottom = 1;
+		int band = 2;
+		for (int ring = 0; ring < bands; ring++) {
+			for (int i = 0; i < segments; i++) {
+				int a = band + ring * segments + i;
+				int b = band + ring * segments + (i + 1) % segments;
+				int c = band + (ring + 1) * segments + (i + 1) % segments;
+				int d = band + (ring + 1) * segments + i;
+				triangles.add(a);
+				triangles.add(b);
+				triangles.add(c);
+				triangles.add(a);
+				triangles.add(c);
+				triangles.add(d);
+			}
+		}
+		int lastBand = band + bands * segments;
+		for (int i = 0; i < segments; i++) {
+			triangles.add(top);
+			triangles.add(band + (i + 1) % segments);
+			triangles.add(band + i);
+			triangles.add(bottom);
+			triangles.add(lastBand + i);
+			triangles.add(lastBand + (i + 1) % segments);
+		}
+		return pack(2 + (bands + 1) * segments, triangles);
 	}
 
 	private static int[] pack(int vertexCount, List<Integer> triangles) {

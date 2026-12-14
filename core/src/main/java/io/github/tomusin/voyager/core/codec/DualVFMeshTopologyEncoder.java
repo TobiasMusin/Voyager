@@ -718,8 +718,10 @@ public final class DualVFMeshTopologyEncoder {
             }
             int lowest = Integer.MAX_VALUE;
             int chosen = -1;
-            int first = Math.max(0, active.size() - ACTIVE_SCAN_WIDTH);
-            for (int index = active.size() - 1; index >= first; index--) {
+            // The reader re-evaluates the scan floor on every iteration, so each removal below widens its
+            // window. Freezing the floor here would let the two sides scan different faces and pick
+            // different candidates.
+            for (int index = active.size() - 1; index >= Math.max(0, active.size() - ACTIVE_SCAN_WIDTH); index--) {
                 int face = active.get(index);
                 if (removed[face]) {
                     active.remove(index);
