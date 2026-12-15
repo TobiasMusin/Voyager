@@ -1,5 +1,6 @@
 package io.github.tomusin.voyager.viewer.render;
 
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -82,6 +83,16 @@ class RendererFactoryTest {
             RendererHandle handle = new ViewerRendererFactory().create(scene, UNREALIZED);
             handle.close();
             handle.close();
+        }
+    }
+
+    @Test
+    void pickingBeforeAnythingHasBeenDrawnFindsNothing() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            try (RendererHandle handle = new ViewerRendererFactory().create(scene, UNREALIZED)) {
+                assertNull(handle.pickAt(10, 10), "a click cannot be answered against a frame that never happened");
+            }
         }
     }
 }

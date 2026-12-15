@@ -1,6 +1,7 @@
 package io.github.tomusin.voyager.viewer.render;
 
 import io.github.tomusin.voyager.core.hub.RenderScene;
+import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.render.GraphicsSurface;
 import io.github.tomusin.voyager.core.render.RendererHandle;
 
@@ -20,6 +21,8 @@ final class EmbeddedRenderer implements RendererHandle {
     private final Camera camera = new Camera();
 
     private DrawOptions options = DrawOptions.DEFAULT;
+    /** The list the last frame was drawn from, which is what a click has to be measured against. */
+    private DrawList lastDraw;
     private boolean closed;
 
     EmbeddedRenderer(RenderScene scene, GraphicsSurface surface) {
@@ -38,7 +41,8 @@ final class EmbeddedRenderer implements RendererHandle {
         if (closed) {
             throw new IllegalStateException("This renderer has been closed");
         }
-        renderer.render(DrawList.from(scene), camera, options, surface);
+        lastDraw = DrawList.from(scene);
+        renderer.render(lastDraw, camera, options, surface);
     }
 
     @Override
@@ -74,6 +78,12 @@ final class EmbeddedRenderer implements RendererHandle {
     @Override
     public void setCoordinateColors(boolean enabled) {
         options = options.withCoordinateColor(enabled);
+    }
+
+    @Override
+    public RenderSceneNode pickAt(int x, int y) {
+        // The camera the renderer framed during the last draw, which is the pose those pixels came from.
+        return lastDraw == null ? null : renderer.pickAt(lastDraw, camera, x, y);
     }
 
     @Override

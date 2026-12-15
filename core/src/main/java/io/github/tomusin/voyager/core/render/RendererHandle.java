@@ -1,6 +1,7 @@
 package io.github.tomusin.voyager.core.render;
 
 import io.github.tomusin.voyager.core.hub.RenderScene;
+import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 
 /**
  * One renderer, driven by the application that owns it.
@@ -56,6 +57,21 @@ public interface RendererHandle extends AutoCloseable {
 
     /** Colour geometry by which model axis it lies along, instead of shading it. */
     void setCoordinateColors(boolean enabled);
+
+    /**
+     * The node drawn at a pixel of the surface, or {@code null} when the pixel is off the geometry.
+     *
+     * <p>The way back from the picture to the scene graph. A host calls this from its own mouse
+     * handler and passes the result to {@link RenderScene#select}, which tells every listener - so a
+     * tree on the left moves its selection, and the next {@link #draw()} highlights the node in 3D.
+     * The other direction needs nothing here: selecting a node in the scene graph is already visible
+     * to the next frame.</p>
+     *
+     * <p>Coordinates are in the surface's own space, counted from its top-left corner, and are
+     * measured against the frame last drawn. Calling this before the first {@link #draw()} returns
+     * null, because nothing has been drawn to agree with.</p>
+     */
+    RenderSceneNode pickAt(int x, int y);
 
     @Override
     void close();

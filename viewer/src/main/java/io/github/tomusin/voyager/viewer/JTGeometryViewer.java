@@ -14,7 +14,9 @@ import io.github.tomusin.voyager.viewer.render.Renderer;
 import io.github.tomusin.voyager.viewer.render.Shaders;
 
 import org.lwjgl.glfw.GLFWErrorCallback;
+import org.lwjgl.system.MemoryStack;
 
+import java.nio.IntBuffer;
 import java.util.List;
 
 import static org.lwjgl.glfw.Callbacks.glfwFreeCallbacks;
@@ -42,6 +44,7 @@ import static org.lwjgl.glfw.GLFW.GLFW_VISIBLE;
 import static org.lwjgl.glfw.GLFW.glfwCreateWindow;
 import static org.lwjgl.glfw.GLFW.glfwDefaultWindowHints;
 import static org.lwjgl.glfw.GLFW.glfwGetCursorPos;
+import static org.lwjgl.glfw.GLFW.glfwGetWindowSize;
 import static org.lwjgl.glfw.GLFW.glfwInit;
 import static org.lwjgl.glfw.GLFW.glfwMakeContextCurrent;
 import static org.lwjgl.glfw.GLFW.glfwPollEvents;
@@ -71,6 +74,12 @@ public class JTGeometryViewer {
 
     private static final int WIDTH = 1024, HEIGHT = 768;
 
+    /**
+     * How far the cursor may travel between a left press and its release and still count as a click.
+     * Anything more is an orbit, and ending one should not change the selection.
+     */
+    private static final double CLICK_TOLERANCE_PX = 3.0;
+
     private long window;
     private GraphicsSurface surface;
     private Renderer renderer;
@@ -86,6 +95,10 @@ public class JTGeometryViewer {
 
     private double lastMouseX, lastMouseY;
     private boolean dragging;
+    /** Where the left button went down, so a click can be told from a drag. */
+    private double pressX, pressY;
+    /** The frame on screen, which is what a click is measured against. */
+    private DrawList currentDraw;
 
     // ───────── entry points ─────────
 
@@ -185,14 +198,28 @@ public class JTGeometryViewer {
         }
 
         glfwSetMouseButtonCallback(window, (w, button, action, mods) -> {
-            dragging = button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS;
-            if (dragging) {
-                double[] x = new double[1];
-                double[] y = new double[1];
-                glfwGetCursorPos(w, x, y);
-                lastMouseX = x[0];
-                lastMouseY = y[0];
+            double[] x = new double[1];
+            double[] y = new double[1];
+            glfwGetCursorPos(w, x, y);
+            if (button != GLFW_MOUSE_BUTTON_LEFT) {
+                return;
             }
+            if (action == GLFW_PRESS) {
+                dragging = true;
+                lastMouseX = pressX = x[0];
+                lastMouseY = pressY = y[0];
+                return;
+            }
+            dragging = false;
+            // A release near where the press happened is a click, not the end of an orbit.
+            if (renderScene == null || Math.abs(x[0] - pressX) > CLICK_TOLERANCE_PX
+                    || Math.abs(y[0] - pressY) > CLICK_TOLERANCE_PX) {
+                return;
+            }
+            int[] pixel = toFramebuffer(x[0], y[0]);
+            RenderSceneNode picked = renderer.pickAt(currentDraw, camera, pixel[0], pixel[1]);
+            renderScene.select(picked);
+            System.out.println(picked == null ? "Nothing selected" : "Selected " + picked.label());
         });
         glfwSetCursorPosCallback(window, (w, x, y) -> {
             if (dragging) {
@@ -245,10 +272,30 @@ public class JTGeometryViewer {
         renderer = new Renderer(Shaders.DEFAULT);
     }
 
+    /**
+     * Cursor position in the framebuffer's pixels. GLFW reports the cursor in window coordinates,
+     * which differ from the framebuffer's on a scaled display, and the viewport the renderer set is
+     * measured in framebuffer pixels.
+     */
+    private int[] toFramebuffer(double windowX, double windowY) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            IntBuffer width = stack.mallocInt(1);
+            IntBuffer height = stack.mallocInt(1);
+            glfwGetWindowSize(window, width, height);
+            int windowW = width.get(0);
+            int windowH = height.get(0);
+            if (windowW <= 0 || windowH <= 0) {
+                return new int[] {-1, -1};
+            }
+            return new int[] {(int) Math.round(windowX * surface.width() / windowW),
+                    (int) Math.round(windowY * surface.height() / windowH)};
+        }
+    }
+
     private void loop() {
         while (!glfwWindowShouldClose(window)) {
-            DrawList draw = renderScene != null ? DrawList.from(renderScene) : standaloneDrawList;
-            renderer.render(draw, camera, options, surface);
+            currentDraw = renderScene != null ? DrawList.from(renderScene) : standaloneDrawList;
+            renderer.render(currentDraw, camera, options, surface);
             glfwPollEvents();
         }
     }

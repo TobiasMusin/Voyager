@@ -6,6 +6,7 @@ import org.lwjgl.system.MemoryUtil;
 
 import java.nio.FloatBuffer;
 
+import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.render.GraphicsSurface;
 
 import static org.lwjgl.opengl.GL11.GL_COLOR_BUFFER_BIT;
@@ -88,6 +89,10 @@ public final class Renderer implements AutoCloseable {
     private final Matrix4f model = new Matrix4f();
     private final Vector3f eye = new Vector3f();
 
+    /** The viewport of the frame just drawn, which is what picking has to agree with. */
+    private int lastWidth;
+    private int lastHeight;
+
     private int program;
     private int uModelViewProjection;
     private int uModel;
@@ -124,6 +129,8 @@ public final class Renderer implements AutoCloseable {
         buffers.sync(draw);
         camera.frame(draw.centerX(), draw.centerY(), draw.centerZ(), draw.extent());
 
+        lastWidth = width;
+        lastHeight = height;
         glViewport(0, 0, width, height);
         glClearColor(CLEAR_R, CLEAR_G, CLEAR_B, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -157,6 +164,16 @@ public final class Renderer implements AutoCloseable {
     /** How many nodes currently hold buffers; useful to a host that wants to report load. */
     public int gpuMeshCount() {
         return buffers.size();
+    }
+
+    /**
+     * The node drawn at a pixel of the frame just drawn, or null when the pixel is off the geometry.
+     *
+     * <p>The viewport size is the one {@link #render} used, so a click cannot be answered against a
+     * different picture than the one on screen. No OpenGL is involved; see {@link Picker}.</p>
+     */
+    public RenderSceneNode pickAt(DrawList draw, Camera camera, int x, int y) {
+        return draw == null ? null : Picker.pickAt(draw, camera, lastWidth, lastHeight, x, y);
     }
 
     private void drawMesh(GpuBufferCache.GpuMesh mesh, boolean selected, DrawOptions options) {
