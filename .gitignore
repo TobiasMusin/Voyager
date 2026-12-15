@@ -104,3 +104,10 @@ src/main/resources/
 **/src/main/resources/**/*.jt
 **/src/main/resources/**/*.stp
 src/main/java/io/github/tomusin/codec/
+
+##############################
+## Local design notes
+##############################
+# Working design documents and handoff notes. They quote third-party project internals,
+# standards documents and local corpus paths, so they stay out of the public repository.
+plan/
