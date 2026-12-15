@@ -12,9 +12,11 @@ import io.github.tomusin.voyager.core.hub.SceneSession.SceneNode;
  *
  * <p>Structure and geometry come from the hub {@link SceneNode}, and the two edits a viewer makes —
  * hiding a node and moving it — are stored on the {@link SceneSession} rather than here, so what is
- * drawn is exactly what an export writes. This class only tracks selection.</p>
+ * drawn is exactly what an export writes. This class only tracks selection, and reports to its
+ * {@link RenderScene} when a change it makes could be visible somewhere else.</p>
  */
 public final class RenderSceneNode {
+    private final RenderScene scene;
     private final SceneSession session;
     private final SceneNode sourceNode;
     private final String label;
@@ -22,7 +24,8 @@ public final class RenderSceneNode {
     private final RenderMesh mesh;
     private volatile boolean selected;
 
-    RenderSceneNode(SceneSession session, SceneNode sourceNode, RenderMesh mesh) {
+    RenderSceneNode(RenderScene scene, SceneSession session, SceneNode sourceNode, RenderMesh mesh) {
+        this.scene = Objects.requireNonNull(scene, "scene");
         this.session = Objects.requireNonNull(session, "session");
         this.sourceNode = Objects.requireNonNull(sourceNode, "sourceNode");
         this.label = createLabel(sourceNode);
@@ -67,9 +70,13 @@ public final class RenderSceneNode {
         return sourceNode.visible();
     }
 
-    /** Hides or shows the node by editing the session, so the change also reaches an export. */
+    /**
+     * Hides or shows the node by editing the session, so the change also reaches an export. The scene
+     * is told, which is what lets a tree and a renderer stay in step with each other.
+     */
     public void setVisible(boolean visible) {
         session.setHidden(sourceNode.id(), !visible);
+        scene.announce(new RenderScene.Change(RenderScene.Change.Kind.VISIBILITY, this));
     }
 
     /** True when the node is hidden by a viewer edit rather than by a flag in the file. */

@@ -3,6 +3,8 @@ package io.github.tomusin.voyager.viewer;
 import java.awt.BorderLayout;
 import java.awt.Dimension;
 import java.awt.event.MouseEvent;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -40,6 +42,7 @@ import io.github.tomusin.voyager.core.hub.SceneSession;
 /** Swing control surface for inspecting and controlling the retained render scene. */
 final class SceneGraphWindow {
     private volatile JFrame frame;
+    private Consumer<RenderScene.Change> sceneListener;
 
     private SceneGraphWindow() {
     }
@@ -86,12 +89,12 @@ final class SceneGraphWindow {
             Object value = ((DefaultMutableTreeNode) event.getPath().getLastPathComponent()).getUserObject();
             RenderSceneNode node = value instanceof RenderSceneNode sceneNode ? sceneNode : null;
             scene.select(node);
-            selection.setText(node == null ? "No node selected" : node.label());
-            tree.repaint();
         });
 
         // Everything that changes the hub has to refresh the tree, the labels and the status line,
-        // because the drawing is now driven by the same edits an export writes.
+        // because the drawing is now driven by the same edits an export writes. The scene reports the
+        // changes, so no button has to remember to refresh anything, and a change made elsewhere -
+        // the viewer's keyboard shortcuts, say - lands here too.
         Runnable refresh = () -> {
             RenderSceneNode selected = scene.selectedNode();
             selection.setText(selected == null ? "No node selected" : selected.label());
@@ -99,22 +102,22 @@ final class SceneGraphWindow {
             status.setText(edits == 0 ? "No edits" : edits + (edits == 1 ? " edited node" : " edited nodes"));
             tree.repaint();
         };
+        // A change can arrive from the viewer's window thread, so hop onto the Swing thread.
+        sceneListener = change -> SwingUtilities.invokeLater(refresh);
+        scene.addListener(sceneListener);
+        frame.addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosed(WindowEvent event) {
+                scene.removeListener(sceneListener);
+            }
+        });
 
         JButton visibility = new JButton("Toggle Visibility");
-        visibility.addActionListener(event -> {
-            scene.toggleSelectedVisibility();
-            refresh.run();
-        });
+        visibility.addActionListener(event -> scene.toggleSelectedVisibility());
         JButton resetNode = new JButton("Reset Node");
-        resetNode.addActionListener(event -> {
-            scene.resetSelected();
-            refresh.run();
-        });
+        resetNode.addActionListener(event -> scene.resetSelected());
         JButton resetAll = new JButton("Reset All");
-        resetAll.addActionListener(event -> {
-            scene.discardAllEdits();
-            refresh.run();
-        });
+        resetAll.addActionListener(event -> scene.discardAllEdits());
         JButton save = new JButton("Save");
         save.addActionListener(event -> save(scene, status));
 
@@ -126,12 +129,12 @@ final class SceneGraphWindow {
         JPanel move = new JPanel();
         move.add(new JLabel("Move"));
         move.add(step);
-        addAxisButton(move, scene, stepModel, refresh, "-X", -1, 0, 0);
-        addAxisButton(move, scene, stepModel, refresh, "+X", 1, 0, 0);
-        addAxisButton(move, scene, stepModel, refresh, "-Y", 0, -1, 0);
-        addAxisButton(move, scene, stepModel, refresh, "+Y", 0, 1, 0);
-        addAxisButton(move, scene, stepModel, refresh, "-Z", 0, 0, -1);
-        addAxisButton(move, scene, stepModel, refresh, "+Z", 0, 0, 1);
+        addAxisButton(move, scene, stepModel, "-X", -1, 0, 0);
+        addAxisButton(move, scene, stepModel, "+X", 1, 0, 0);
+        addAxisButton(move, scene, stepModel, "-Y", 0, -1, 0);
+        addAxisButton(move, scene, stepModel, "+Y", 0, 1, 0);
+        addAxisButton(move, scene, stepModel, "-Z", 0, 0, -1);
+        addAxisButton(move, scene, stepModel, "+Z", 0, 0, 1);
 
         JPanel controls = new JPanel();
         JButton reset = new JButton("Reset Camera");
@@ -178,13 +181,12 @@ final class SceneGraphWindow {
         frame.setVisible(true);
     }
 
-    private static void addAxisButton(JPanel move, RenderScene scene, SpinnerModel stepModel, Runnable refresh,
+    private static void addAxisButton(JPanel move, RenderScene scene, SpinnerModel stepModel,
             String text, int dx, int dy, int dz) {
         JButton button = new JButton(text);
         button.addActionListener(event -> {
             double amount = ((Number) stepModel.getValue()).doubleValue();
             scene.nudgeSelected((float) (dx * amount), (float) (dy * amount), (float) (dz * amount));
-            refresh.run();
         });
         move.add(button);
     }

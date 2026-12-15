@@ -3,6 +3,8 @@ package io.github.tomusin.voyager.core.hub;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 
 import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.NodeId;
@@ -19,15 +21,40 @@ import io.github.tomusin.voyager.core.hub.SceneSession.SceneNode;
  * <p>It lives in Core rather than in a viewer module because both the Swing tree and an embedded
  * toolkit's tree show the same thing, and neither should have to depend on a windowing toolkit to
  * read a scene.</p>
+ *
+ * <p>Because several panels read one scene - a tree on the left, a renderer on the right - the scene
+ * also tells its {@link #addListener(Consumer) listeners} when something they display changed, so
+ * each panel refreshes itself instead of having to know which other panel caused the change.</p>
  */
 public final class RenderScene {
+    /**
+     * What changed. A listener decides what to do with it: a tree redraws a row, a renderer asks for
+     * another frame, a status line counts the edits again.
+     *
+     * @param kind which kind of change happened
+     * @param node the node affected, or {@code null} when the change covers the whole scene
+     */
+    public record Change(Kind kind, RenderSceneNode node) {
+        public enum Kind {
+            /** The selection moved, to a node or to nothing. */
+            SELECTION,
+            /** A node became visible or hidden, through an edit or through a change in the file. */
+            VISIBILITY,
+            /** A node's draw transform changed, through an edit or through a change in the file. */
+            TRANSFORM,
+            /** Edits were dropped from every node of every session. */
+            EDITS_DISCARDED
+        }
+    }
+
     private final List<SceneSession> sessions;
     private final List<RenderSceneNode> roots;
+    private final List<Consumer<Change>> listeners = new CopyOnWriteArrayList<>();
     private RenderSceneNode selectedNode;
 
-    private RenderScene(List<SceneSession> sessions, List<RenderSceneNode> roots) {
+    private RenderScene(List<SceneSession> sessions) {
         this.sessions = List.copyOf(sessions);
-        this.roots = List.copyOf(roots);
+        this.roots = new ArrayList<>();
     }
 
     public static RenderScene fromSession(SceneSession source) {
@@ -40,13 +67,15 @@ public final class RenderScene {
      */
     public static RenderScene fromSessions(List<SceneSession> sources) {
         Objects.requireNonNull(sources, "sources");
-        List<RenderSceneNode> sceneRoots = new ArrayList<>();
+        // The scene exists before its nodes do, because every node needs to know the scene it belongs
+        // to in order to report a change to it.
+        RenderScene scene = new RenderScene(sources);
         for (SceneSession source : sources) {
             for (SceneNode sourceRoot : source.roots()) {
-                sceneRoots.add(buildNode(source, sourceRoot));
+                scene.roots.add(buildNode(scene, source, sourceRoot));
             }
         }
-        return new RenderScene(sources, sceneRoots);
+        return scene;
     }
 
     /** The sessions this scene was projected from, in the order their trees appear in {@link #roots()}. */
@@ -55,7 +84,23 @@ public final class RenderScene {
     }
 
     public List<RenderSceneNode> roots() {
-        return roots;
+        return List.copyOf(roots);
+    }
+
+    /**
+     * Subscribes to {@link Change}s. The listener runs on the thread that made the change, which for
+     * a viewer is the single UI thread that owns the scene, so a panel can touch its widgets directly.
+     *
+     * <p>A listener must only read the scene and update what it displays; mutating the scene from a
+     * listener re-enters the code that is notifying it.</p>
+     */
+    public void addListener(Consumer<Change> listener) {
+        listeners.add(Objects.requireNonNull(listener, "listener"));
+    }
+
+    /** Unsubscribes a listener. Doing this for one that was never added changes nothing. */
+    public void removeListener(Consumer<Change> listener) {
+        listeners.remove(listener);
     }
 
     public RenderSceneNode selectedNode() {
@@ -71,6 +116,9 @@ public final class RenderScene {
     }
 
     public void select(RenderSceneNode node) {
+        if (selectedNode == node) {
+            return;
+        }
         if (selectedNode != null) {
             selectedNode.setSelected(false);
         }
@@ -78,6 +126,7 @@ public final class RenderScene {
         if (selectedNode != null) {
             selectedNode.setSelected(true);
         }
+        notifyListeners(new Change(Change.Kind.SELECTION, node));
     }
 
     public void selectNext(int direction) {
@@ -115,13 +164,20 @@ public final class RenderScene {
         Matrix4x4f step = Matrix4x4f.translation(dx, dy, dz);
         Matrix4x4f recorded = session.editTransform(id);
         session.setTransform(id, recorded == null ? step : recorded.multiply(step));
+        notifyListeners(new Change(Change.Kind.TRANSFORM, selectedNode));
     }
 
-    /** Drops every edit on the selected node, restoring what the file says. */
+    /**
+     * Drops every edit on the selected node, restoring what the file says. An edit can be a hide or a
+     * move, and clearing one may undo either, so both kinds are announced.
+     */
     public synchronized void resetSelected() {
-        if (selectedNode != null) {
-            selectedNode.session().clearEdit(selectedNode.sourceNode().id());
+        if (selectedNode == null) {
+            return;
         }
+        selectedNode.session().clearEdit(selectedNode.sourceNode().id());
+        notifyListeners(new Change(Change.Kind.VISIBILITY, selectedNode));
+        notifyListeners(new Change(Change.Kind.TRANSFORM, selectedNode));
     }
 
     /** Drops the edits on every node of every session in the scene. */
@@ -129,6 +185,7 @@ public final class RenderScene {
         for (SceneSession session : sessions) {
             session.discardEdits();
         }
+        notifyListeners(new Change(Change.Kind.EDITS_DISCARDED, null));
     }
 
     /** How many nodes carry a viewer edit across the whole scene. */
@@ -157,10 +214,27 @@ public final class RenderScene {
         return node.modelTransform();
     }
 
-    private static RenderSceneNode buildNode(SceneSession session, SceneNode sourceNode) {
-        RenderSceneNode renderNode = new RenderSceneNode(session, sourceNode, decodeMesh(sourceNode));
+    /**
+     * Tells the listeners that something they display changed.
+     *
+     * <p>Everything a scene or a node does to itself is announced already. A host that edits the
+     * underlying {@link SceneSession} directly - restoring a saved state, applying a batch of moves -
+     * calls this so the panels catch up.</p>
+     */
+    public void announce(Change change) {
+        notifyListeners(Objects.requireNonNull(change, "change"));
+    }
+
+    private void notifyListeners(Change change) {
+        for (Consumer<Change> listener : listeners) {
+            listener.accept(change);
+        }
+    }
+
+    private static RenderSceneNode buildNode(RenderScene scene, SceneSession session, SceneNode sourceNode) {
+        RenderSceneNode renderNode = new RenderSceneNode(scene, session, sourceNode, decodeMesh(sourceNode));
         for (SceneNode sourceChild : sourceNode.children()) {
-            renderNode.addChild(buildNode(session, sourceChild));
+            renderNode.addChild(buildNode(scene, session, sourceChild));
         }
         return renderNode;
     }
