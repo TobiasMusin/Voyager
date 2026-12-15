@@ -24,15 +24,17 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Writes a JT 10.3 file from the hub, for a scene that never came from a JT file.
+ * Writes a JT 10.5 file from the hub, for a scene that never came from a JT file.
  *
  * <p>{@link JtWriter} reproduces the bytes it read and rewrites only what the hub edited, so it
  * needs a source file. A scene imported from glTF has no JT segments at all, and the only way to
  * save it as JT is to author the file from nothing: a header, a table of contents, a logical scene
  * graph whose elements are all new, and a shape segment per mesh. This class does that.</p>
  *
- * <p>Layout follows what the reader in this repository accepts, which is what the corpus files in
- * the JT 9.5 / 10.3 range contain. The pieces are shared with the editor path wherever possible:
+ * <p>Layout follows the JT 10.5 format description, and every rule below was settled by testing the
+ * output against the reference reader rather than by trusting this repository's reader: a file that
+ * this repository can read is not necessarily a file anyone else can open. The pieces are shared
+ * with the editor path wherever possible:
  * {@link LsgSegmentSynthesizer.Out} is the byte sink, {@link ShapeSegmentSynthesizer} writes each
  * shape segment, and {@link JtGuid} names everything, so the same scene written twice produces the
  * same bytes.</p>
@@ -53,8 +55,13 @@ public final class JtSceneWriter {
      * The banner this writer emits. The reader takes the first 80 bytes of the file as the version
      * line and expects the last five of them to be {@code " \n\r\n "}, warning that the file may be
      * corrupted when they are not, so the name is padded out to the full width with spaces.
+     *
+     * <p>The version has to be one the reference reader accepts. Its JT 10.x loader parses a
+     * {@code 10.4}, {@code 10.5} or {@code 10.6} banner and refuses {@code 10.0} through
+     * {@code 10.3} outright, whatever the rest of the file holds, so this writer aims at the JTIAP
+     * Edition 3 version the format description it follows is written against.</p>
      */
-    static final String VERSION_BANNER = paddedBanner("Version 10.3 JT  Voyager");
+    static final String VERSION_BANNER = paddedBanner("Version 10.5 JT  Voyager");
 
     private static String paddedBanner(String label) {
         StringBuilder banner = new StringBuilder(BANNER_BYTES).append(label);
@@ -69,7 +76,7 @@ public final class JtSceneWriter {
     static final int TOC_ROW = 32;
     /** The offset of the 8-byte table-of-contents offset inside a 10.x header. */
     static final int TOC_OFFSET_FIELD = 85;
-    /** The offset of the file GUID inside a 10.x header. */
+    /** The offset of the logical scene graph segment GUID inside a 10.x header. */
     static final int GUID_OFFSET = 93;
     /** Bytes of a logical element that its length field does not count: the length field itself. */
     static final int LENGTH_FIELD = 4;
@@ -106,10 +113,15 @@ public final class JtSceneWriter {
     static final int BASE_TYPE_ATTRIBUTE = 3;
     static final int BASE_TYPE_ATOM = 5;
     static final int BASE_TYPE_LATE_LOAD = 8;
+    /** Provenance properties the info segment records about this writer. */
+    static final String ORIGINATOR_PROPERTY = "JT_PROP_ORIGINATOR";
+    static final String ORIGINATOR_VALUE = "Voyager";
+    static final String FORMAT_PROPERTY = "JT_PROP_JT_FILE_FORMAT";
+    static final String FORMAT_VALUE = "10.5";
     /** GUID salts: one namespace per kind of identifier, so they never collide. */
     static final int SALT_LSG = 1;
     static final int SALT_SHAPE = 2;
-    static final int SALT_FILE = 3;
+    static final int SALT_INFO = 3;
 
     private JtSceneWriter() {
     }
@@ -191,7 +203,12 @@ public final class JtSceneWriter {
                 extras.add(plan.segment);
             }
         }
-        byte[] file = assembleFile(lsg, extras, order);
+        int shapeSegments = extras.size();
+        // A file whose table of contents holds nothing but the scene graph is refused outright by
+        // the reference reader, so every authored file also carries the info segment that names this
+        // writer. It is the segment the format added for exactly this purpose.
+        extras.add(writeInfoSegment(identityOf(snapshot), order));
+        byte[] file = assembleFile(lsg, lsgGuid, extras, order);
         if (target.getParent() != null) {
             Files.createDirectories(target.getParent());
         }
@@ -199,7 +216,7 @@ public final class JtSceneWriter {
                 StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
             channel.write(ByteBuffer.wrap(file));
         }
-        return new Result(target, file.length, plans.size(), extras.size(), skipped);
+        return new Result(target, file.length, plans.size(), shapeSegments, skipped);
     }
 
     /** One node of the scene, plus everything the writer decided about it. */
@@ -218,6 +235,8 @@ public final class JtSceneWriter {
         int triangleCount;
         LodSelector.LodSpan lodSpan;
         int objectId = -1;
+        /** Object id of the node an instance proxies, resolved once every node is planned. */
+        Integer instanceTargetId;
         /** Child plans, resolved to object ids once every plan has been numbered. */
         final List<Plan> children = new ArrayList<>();
         /** The object ids of {@link #children}, in the same order, filled by {@link #allocateIds}. */
@@ -252,12 +271,19 @@ public final class JtSceneWriter {
      * <p>A JT file hangs its whole tree off one partition node, so a scene with several roots gets a
      * synthetic partition above them. A scene that already has one root and that root is a partition
      * is written as it stands.</p>
+     *
+     * <p>The list handed back opens with the root element. A reader walking the element list in
+     * order takes the first element as the top of the graph, so a root written anywhere else leaves
+     * a file it cannot read.</p>
      */
     private static List<Plan> plan(JtSnapshot snapshot, Map<Integer, NodeEditPatch> edits) {
         List<Plan> plans = new ArrayList<>();
         Map<Integer, Plan> byNodeId = new LinkedHashMap<>();
         List<Plan> roots = new ArrayList<>();
         for (NodeHandle root : snapshot.roots()) {
+            if (!isSceneGraphNode(root)) {
+                continue;
+            }
             Plan plan = planTree(root, snapshot, edits, plans, byNodeId, new HashSet<>());
             if (plan != null) {
                 roots.add(plan);
@@ -266,15 +292,79 @@ public final class JtSceneWriter {
         if (roots.isEmpty()) {
             return plans;
         }
+        Plan root;
         if (roots.size() == 1 && roots.get(0).elementType == NodeElementType.PARTITION_NODE) {
-            return plans;
+            root = roots.get(0);
+        } else {
+            root = new Plan(null, null, true);
+            root.elementType = NodeElementType.PARTITION_NODE;
+            root.name = "Voyager";
+            root.children.addAll(roots);
+            plans.add(root);
         }
-        Plan partition = new Plan(null, null, true);
-        partition.elementType = NodeElementType.PARTITION_NODE;
-        partition.name = "Voyager";
-        partition.children.addAll(roots);
-        plans.add(partition);
-        return plans;
+        linkInstances(plans, byNodeId);
+        List<Plan> ordered = new ArrayList<>(plans.size());
+        ordered.add(root);
+        for (Plan plan : plans) {
+            if (plan != root) {
+                ordered.add(plan);
+            }
+        }
+        return ordered;
+    }
+
+    /**
+     * Points every instance element at the node it proxies.
+     *
+     * <p>The target is resolved here rather than while planning, because it usually sits in a
+     * subtree that has not been planned yet. An instance element carries exactly one child id, and
+     * a reader that finds that id naming nothing cannot read the file, so an instance that cannot
+     * name exactly one node is written as a plain group instead; a group loses nothing, since it
+     * simply lists all the children it has. Naming the instance itself, or one of its own
+     * ancestors, would be just as fatal: a reader that expands instances walks straight into a
+     * cycle and overflows its stack.</p>
+     */
+    private static void linkInstances(List<Plan> plans, Map<Integer, Plan> byNodeId) {
+        for (Plan plan : plans) {
+            if (plan.elementType != NodeElementType.INSTANCE_NODE_ELEMENT) {
+                continue;
+            }
+            Plan target = plan.instanceTargetId == null ? null : byNodeId.get(plan.instanceTargetId);
+            if (target == null) {
+                target = plan.children.isEmpty() ? null : plan.children.get(0);
+            }
+            if (target == null || reaches(plan, target)) {
+                plan.elementType = NodeElementType.GROUP_NODE_ELEMENT;
+                continue;
+            }
+            plan.children.clear();
+            plan.children.add(target);
+        }
+    }
+
+    /** Whether {@code target} hangs below {@code from}, which is what makes a link circular. */
+    private static boolean reaches(Plan from, Plan target) {
+        if (from == target) {
+            return true;
+        }
+        for (Plan child : from.children) {
+            if (reaches(child, target)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a hub node becomes an element of the scene graph.
+     *
+     * <p>The reader makes a node out of every element record it parses, property atoms included, so
+     * a hub read from a JT file holds atoms hung off the node that owns their properties. They are
+     * written back as those properties, never as part of the graph: a child list naming an atom's
+     * object id, or a property-table row owned by one, is something the reference reader refuses.</p>
+     */
+    private static boolean isSceneGraphNode(NodeHandle node) {
+        return node.kind() != NodeKind.ATTRIBUTE;
     }
 
     /**
@@ -296,6 +386,9 @@ public final class JtSceneWriter {
         byNodeId.put(node.objectId(), plan);
 
         for (NodeHandle child : snapshot.children(node.id())) {
+            if (!isSceneGraphNode(child)) {
+                continue;
+            }
             Plan childPlan = planTree(child, snapshot, edits, plans, byNodeId, visiting);
             if (childPlan != null && childPlan != plan) {
                 plan.children.add(childPlan);
@@ -306,10 +399,7 @@ public final class JtSceneWriter {
         if (node.isInstance()) {
             NodeHandle target = node.instanceTarget();
             if (target != null) {
-                Plan targetPlan = byNodeId.get(target.objectId());
-                if (targetPlan != null) {
-                    plan.children.add(targetPlan);
-                }
+                plan.instanceTargetId = target.objectId();
             }
         }
         return plan;
@@ -332,7 +422,10 @@ public final class JtSceneWriter {
             case LOD -> NodeElementType.RANGE_LOD_NODE_ELEMENT;
             case INSTANCE -> NodeElementType.INSTANCE_NODE_ELEMENT;
             case METADATA -> NodeElementType.META_DATA_NODE_ELEMENT;
-            case ATTRIBUTE -> NodeElementType.STRING_PROPERTY_ATOM_ELEMENT;
+            // An attribute or property atom is not a node in the graph; {@link #isSceneGraphNode}
+            // keeps one from ever being planned. Falling back to a group keeps the scene whole if a
+            // hub ever hands one over some other way.
+            case ATTRIBUTE -> NodeElementType.GROUP_NODE_ELEMENT;
             case ASSEMBLY, DRAWABLE, UNKNOWN -> NodeElementType.GROUP_NODE_ELEMENT;
         };
     }
@@ -506,10 +599,25 @@ public final class JtSceneWriter {
         }
         for (Plan plan : plans) {
             for (Plan child : plan.children) {
+                if (child == plan || !isGraphElement(child)) {
+                    continue;
+                }
                 plan.childIds.add(child.objectId);
             }
         }
         return new Keys(nameKey.objectId, shapeKey.objectId);
+    }
+
+    /**
+     * Whether an element may be named in a child list. Only the three node base types can hold a
+     * place in the graph; naming an atom or an attribute leaves a reader resolving a child that is
+     * not a node.
+     */
+    private static boolean isGraphElement(Plan plan) {
+        int baseType = baseTypeOf(plan.elementType == null
+                ? NodeElementType.GROUP_NODE_ELEMENT : plan.elementType);
+        return baseType == BASE_TYPE_INSTANCE || baseType == BASE_TYPE_NODE
+                || baseType == BASE_TYPE_SHAPE_NODE;
     }
 
     /**
@@ -566,7 +674,9 @@ public final class JtSceneWriter {
             case INSTANCE_NODE_ELEMENT -> {
                 writeBaseNodeData(out, plan);
                 out.version(VERSION_WIDTH, ELEMENT_VERSION);
-                out.i32(plan.childIds.isEmpty() ? -1 : plan.childIds.get(0));
+                // linkInstances guarantees an instance element names exactly one node; a child id
+                // of -1 is something a reader cannot resolve.
+                out.i32(plan.childIds.get(0));
             }
             case RANGE_LOD_NODE_ELEMENT -> {
                 writeBaseNodeData(out, plan);
@@ -691,10 +801,15 @@ public final class JtSceneWriter {
 
     /** Base property atom data, the element's own version, then the string. */
     private static void writeStringAtom(LsgSegmentSynthesizer.Out out, Plan plan) {
+        String value = plan.propertyName == null ? (plan.name == null ? "" : plan.name) : plan.propertyName;
+        writeAtomText(out, value);
+    }
+
+    /** The body of a string property atom: base atom data, own version, then the UTF-16 text. */
+    private static void writeAtomText(LsgSegmentSynthesizer.Out out, String value) {
         out.version(VERSION_WIDTH, ELEMENT_VERSION);
         out.i32(ATOM_STATE_FLAGS);
         out.version(VERSION_WIDTH, ELEMENT_VERSION);
-        String value = plan.propertyName == null ? (plan.name == null ? "" : plan.name) : plan.propertyName;
         out.i32(value.length());
         for (int i = 0; i < value.length(); i++) {
             out.u16(value.charAt(i));
@@ -736,11 +851,21 @@ public final class JtSceneWriter {
      * One row per element that has properties. A row is the element's object id, then its
      * (key, value) pairs, ended by a zero key. The reader keys rows by object id, so an element
      * must not get a second row.
+     *
+     * <p>A row belongs to a node or an attribute, never to a property atom: the format describes the
+     * row's first word as the object id of the node or attribute the properties belong to, and the
+     * atoms named by its values are properties of that element rather than elements with properties
+     * of their own.</p>
      */
     private static void writePropertyTable(LsgSegmentSynthesizer.Out out, List<Plan> plans, Keys keys) {
         List<Plan> rows = new ArrayList<>();
         for (Plan plan : plans) {
             if (plan.nameValueId < 0 && plan.lateLoadId < 0) {
+                continue;
+            }
+            int baseType = baseTypeOf(plan.elementType == null
+                    ? NodeElementType.GROUP_NODE_ELEMENT : plan.elementType);
+            if (baseType == BASE_TYPE_ATOM || baseType == BASE_TYPE_LATE_LOAD) {
                 continue;
             }
             rows.add(plan);
@@ -763,11 +888,16 @@ public final class JtSceneWriter {
 
     /** Wraps a payload in the compression envelope the reader expects. */
     private static byte[] compress(byte[] payload, String guid, ByteOrder order) {
+        return compress(payload, guid, DataSegmentType.LOGICAL_SCENE_GRAPH.getTypeId(), order);
+    }
+
+    /** Wraps a payload in the compression envelope the reader expects. */
+    private static byte[] compress(byte[] payload, String guid, int segmentTypeId, ByteOrder order) {
         byte[] packed = SegmentCompression.deflate(payload);
         ByteBuffer segment = ByteBuffer.allocate(COMPRESSION_ENVELOPE + packed.length).order(order);
         JtWriter.writeGuid(segment.array(), 0, guid, order);
-        segment.putInt(16, DataSegmentType.LOGICAL_SCENE_GRAPH.getTypeId());
-        segment.putInt(20, COMPRESSION_ENVELOPE - 1 + packed.length);
+        segment.putInt(16, segmentTypeId);
+        segment.putInt(20, COMPRESSION_ENVELOPE + packed.length);
         segment.putInt(24, COMPRESSION_FLAG);
         segment.putInt(28, packed.length + 1);
         segment.put(32, (byte) COMPRESSION_ALGORITHM);
@@ -777,10 +907,53 @@ public final class JtSceneWriter {
     }
 
     /**
+     * The info segment: text strings about the system that authored the file.
+     *
+     * <p>The format added this segment type in JT 10.5, the version this writer declares. Its
+     * content is deliberately outside the file's object-id namespace - the specification says it
+     * must neither refer to nor be referred to by the content proper - so it can be emitted without
+     * touching any of the identifiers the scene graph uses.</p>
+     *
+     * <p>Emitting it is also what keeps the table of contents valid. A file whose only segment is
+     * the scene graph is rejected by the reference reader, and a scene with no meshes at all would
+     * otherwise produce exactly that.</p>
+     */
+    private static byte[] writeInfoSegment(String identity, ByteOrder order) {
+        LsgSegmentSynthesizer.Out out = new LsgSegmentSynthesizer.Out(1024, order);
+        String[][] properties = {
+                {ORIGINATOR_PROPERTY, ORIGINATOR_VALUE},
+                {FORMAT_PROPERTY, FORMAT_VALUE},
+        };
+        int objectId = 0;
+        for (String[] property : properties) {
+            for (String text : property) {
+                int elementStart = out.position();
+                out.i32(0);
+                out.guid(NodeElementType.STRING_PROPERTY_ATOM_ELEMENT.guid());
+                out.u8(BASE_TYPE_ATOM);
+                out.i32(objectId++);
+                writeAtomText(out, text);
+                out.patchI32(elementStart, out.position() - elementStart - LENGTH_FIELD);
+            }
+        }
+        writeEndOfElements(out);
+        out.u16(1);
+        out.i32(0);
+        return compress(out.toByteArray(), JtGuid.deterministic(identity, SALT_INFO),
+                DataSegmentType.INFO_SEGMENT.getTypeId(), order);
+    }
+
+    /**
      * Lays the file out: header, table of contents, then the segments back to back. The offsets in
      * the table are only known once the sizes are, so the segments are built first.
+     *
+     * <p>The GUID in the header is not a identity for the file: the format names it the logical
+     * scene graph segment GUID, and a reader uses it with the table of contents to find the scene
+     * graph without scanning every segment. It has to be the scene graph segment's GUID verbatim;
+     * any other value, even one that is present in the table, leaves a reader unable to locate the
+     * root segment.</p>
      */
-    private static byte[] assembleFile(byte[] lsg, List<byte[]> extras, ByteOrder order) {
+    private static byte[] assembleFile(byte[] lsg, String lsgGuid, List<byte[]> extras, ByteOrder order) {
         List<byte[]> segments = new ArrayList<>();
         segments.add(lsg);
         segments.addAll(extras);
@@ -792,7 +965,7 @@ public final class JtSceneWriter {
         ByteBuffer head = ByteBuffer.wrap(header).order(order);
         head.putInt(81, 0);
         head.putLong(TOC_OFFSET_FIELD, TOC_OFFSET);
-        JtWriter.writeGuid(header, GUID_OFFSET, JtGuid.deterministic("voyager", SALT_FILE), order);
+        JtWriter.writeGuid(header, GUID_OFFSET, lsgGuid, order);
 
         // The table of contents begins immediately after the header; its first word is the row
         // count, which is the field the reader reads at the offset named in the header.

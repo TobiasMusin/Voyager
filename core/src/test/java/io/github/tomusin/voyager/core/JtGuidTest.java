@@ -38,7 +38,7 @@ final class JtGuidTest {
     void aSaltKeepsTwoNamespacesApart() {
         assertNotEquals(JtGuid.deterministic("mesh_8", JtSceneWriter.SALT_LSG),
                 JtGuid.deterministic("mesh_8", JtSceneWriter.SALT_SHAPE));
-        assertTrue(JtGuid.isValid(JtGuid.deterministic("mesh_8", JtSceneWriter.SALT_FILE)));
+        assertTrue(JtGuid.isValid(JtGuid.deterministic("mesh_8", JtSceneWriter.SALT_LSG)));
     }
 
     @Test

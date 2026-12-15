@@ -67,11 +67,14 @@ public enum DataSegmentType {
 
     /**
      * True when a segment of {@code typeId} stores a compression envelope
-     * (compression flag, data length and algorithm) behind its header.
+     * (compression flag, data length and algorithm) behind its header. The set is the one the
+     * format's table of segment types marks as supporting whole-segment compression; the shape
+     * LOD segments in particular do not, and reading an envelope off one of them mis-frames the
+     * payload.
      */
     public static boolean hasCompressionEnvelope(int typeId) {
         return switch (typeId) {
-            case 1, 2, 3, 4, 17, 18, 20, 24 -> true;
+            case 1, 2, 3, 4, 17, 18, 20, 23, 24, 30, 31, 32, 33 -> true;
             default -> false;
         };
     }
