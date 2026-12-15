@@ -1,0 +1,137 @@
+package io.github.tomusin.voyager.viewer.render;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import io.github.tomusin.voyager.core.JtFile;
+import io.github.tomusin.voyager.core.JtSnapshot;
+import io.github.tomusin.voyager.core.Matrix4x4f;
+import io.github.tomusin.voyager.core.hub.SceneSession;
+import io.github.tomusin.voyager.viewer.RenderMesh;
+import io.github.tomusin.voyager.viewer.RenderScene;
+import io.github.tomusin.voyager.viewer.RenderSceneNode;
+
+/**
+ * The draw list is the seam between the scene model and OpenGL, so it is exercised with no context
+ * and no display: the same path an embedding host runs before its widget is realized.
+ */
+class DrawListTest {
+
+    private static final Path FIXTURE = Path.of("..", "core", "src", "main", "resources", "9.5",
+            "CoffeeMaker.jt").toAbsolutePath().normalize();
+
+    private static final float[] IDENTITY = Matrix4x4f.IDENTITY.storage();
+
+    @BeforeAll
+    static void fixtureIsShippedWithTheCoreArtifact() {
+        assertTrue(Files.isRegularFile(FIXTURE), "missing " + FIXTURE);
+    }
+
+    @Test
+    void hiddenNodesLeaveTheDrawListButStillHoldTheCamera() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            DrawList before = DrawList.from(scene);
+            assertFalse(before.entries().isEmpty(), "the fixture has no geometry");
+            assertEquals(scene.nodes().stream().filter(node -> node.mesh() != null && node.visible()).count(),
+                    before.entries().size(), "the draw list is not the visible geometry");
+
+            RenderSceneNode hidden = scene.roots().stream()
+                    .filter(root -> !subtreeOf(root).stream().filter(node -> node.mesh() != null).toList().isEmpty())
+                    .findFirst()
+                    .orElseThrow(() -> new AssertionError("no root whose subtree holds a mesh"));
+            List<RenderSceneNode> subtree = subtreeOf(hidden);
+            int drawnBefore = (int) before.entries().stream().filter(entry -> subtree.contains(entry.node())).count();
+            assertTrue(drawnBefore > 0, "the chosen subtree holds nothing to draw");
+
+            hidden.setVisible(false);
+            DrawList after = DrawList.from(scene);
+
+            assertEquals(before.entries().size() - drawnBefore, after.entries().size(),
+                    "hiding a node changed the draw list outside its subtree");
+            // The bounds cover hidden nodes too, so hiding geometry never jumps the camera.
+            assertEquals(before.centerX(), after.centerX(), 1e-5f);
+            assertEquals(before.centerY(), after.centerY(), 1e-5f);
+            assertEquals(before.centerZ(), after.centerZ(), 1e-5f);
+            assertEquals(before.extent(), after.extent(), 1e-5f);
+        }
+    }
+
+    @Test
+    void anEmptySceneStillGetsANonZeroExtent() {
+        DrawList empty = DrawList.of(List.of(), new DrawList.BoundingBox());
+        assertTrue(empty.entries().isEmpty());
+        assertEquals(DrawList.MINIMUM_EXTENT, empty.extent());
+        assertEquals(0.0f, empty.centerX());
+    }
+
+    @Test
+    void aFlatPartStillGetsANonZeroExtent() {
+        DrawList.BoundingBox bounds = new DrawList.BoundingBox();
+        bounds.addAll(new float[] {0.0f, 0.0f, 0.0f, 4.0f, 0.0f, 0.0f, 4.0f, 0.0f, 3.0f}, IDENTITY);
+        DrawList flat = DrawList.of(List.of(), bounds);
+        assertEquals(4.0f, flat.extent(), 1e-5f);
+        assertEquals(0.0f, flat.centerY(), 1e-5f);
+    }
+
+    @Test
+    void theBoundingBoxFollowsTheModelMatrix() {
+        DrawList.BoundingBox bounds = new DrawList.BoundingBox();
+        bounds.addAll(new float[] {-1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f},
+                Matrix4x4f.translation(10.0f, -2.0f, 5.0f).storage());
+        assertEquals(10.0f, bounds.centerX(), 1e-5f);
+        assertEquals(-2.0f, bounds.centerY(), 1e-5f);
+        assertEquals(5.0f, bounds.centerZ(), 1e-5f);
+        assertEquals(2.0f, bounds.extent(), 1e-5f);
+    }
+
+    @Test
+    void nonFiniteVerticesNeverDecideWhereTheCameraSits() {
+        DrawList.BoundingBox bounds = new DrawList.BoundingBox();
+        bounds.addAll(new float[] {0.0f, 0.0f, 0.0f, Float.NaN, 1.0f, 0.0f, Float.POSITIVE_INFINITY, 0.0f, 0.0f},
+                IDENTITY);
+        assertFalse(bounds.isEmpty());
+        assertEquals(0.0f, bounds.extent(), 1e-6f);
+    }
+
+    @Test
+    void meshesAreDistinctByIdentityRatherThanByContent() {
+        RenderMesh shared = new RenderMesh(new float[] {0.0f, 0.0f, 0.0f}, new int[0]);
+        RenderMesh sameContent = new RenderMesh(new float[] {0.0f, 0.0f, 0.0f}, new int[0]);
+        DrawList list = DrawList.of(List.of(
+                new DrawList.Entry(null, shared, false, IDENTITY),
+                new DrawList.Entry(null, shared, false, IDENTITY),
+                new DrawList.Entry(null, sameContent, false, IDENTITY)), new DrawList.BoundingBox());
+        assertEquals(2, list.meshes().size(), "two arrays with equal content are still two uploads");
+    }
+
+    @Test
+    void shaderConstantsAreBakedIntoTheSource() {
+        DrawList list = new DrawList(List.of(), 1.5f, -2.5f, 3.0f, 40.0f);
+        String substituted = Renderer.substituteShaderConstants("%CX% %CY% %CZ% %EXT%", list);
+        assertEquals("1.5 -2.5 3.0 40.0", substituted);
+    }
+
+    private static List<RenderSceneNode> subtreeOf(RenderSceneNode node) {
+        List<RenderSceneNode> out = new ArrayList<>();
+        collect(node, out);
+        return out;
+    }
+
+    private static void collect(RenderSceneNode node, List<RenderSceneNode> out) {
+        out.add(node);
+        for (RenderSceneNode child : node.children()) {
+            collect(child, out);
+        }
+    }
+}

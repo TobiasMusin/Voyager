@@ -1,0 +1,248 @@
+package io.github.tomusin.voyager.viewer.render;
+
+import org.joml.Matrix4f;
+import org.joml.Vector3f;
+import org.lwjgl.system.MemoryUtil;
+
+import java.nio.FloatBuffer;
+
+import static org.lwjgl.opengl.GL11.GL_COLOR_BUFFER_BIT;
+import static org.lwjgl.opengl.GL11.GL_DEPTH_BUFFER_BIT;
+import static org.lwjgl.opengl.GL11.GL_DEPTH_TEST;
+import static org.lwjgl.opengl.GL11.GL_FILL;
+import static org.lwjgl.opengl.GL11.GL_FALSE;
+import static org.lwjgl.opengl.GL11.GL_FRONT_AND_BACK;
+import static org.lwjgl.opengl.GL11.GL_LINE;
+import static org.lwjgl.opengl.GL11.GL_TRIANGLES;
+import static org.lwjgl.opengl.GL11.GL_UNSIGNED_INT;
+import static org.lwjgl.opengl.GL11.glClear;
+import static org.lwjgl.opengl.GL11.glClearColor;
+import static org.lwjgl.opengl.GL11.glDrawElements;
+import static org.lwjgl.opengl.GL11.glEnable;
+import static org.lwjgl.opengl.GL11.glLineWidth;
+import static org.lwjgl.opengl.GL11.glPolygonMode;
+import static org.lwjgl.opengl.GL11.glViewport;
+import static org.lwjgl.opengl.GL20.GL_COMPILE_STATUS;
+import static org.lwjgl.opengl.GL20.GL_FRAGMENT_SHADER;
+import static org.lwjgl.opengl.GL20.GL_LINK_STATUS;
+import static org.lwjgl.opengl.GL20.GL_VERTEX_SHADER;
+import static org.lwjgl.opengl.GL20.glAttachShader;
+import static org.lwjgl.opengl.GL20.glCompileShader;
+import static org.lwjgl.opengl.GL20.glCreateProgram;
+import static org.lwjgl.opengl.GL20.glCreateShader;
+import static org.lwjgl.opengl.GL20.glDeleteProgram;
+import static org.lwjgl.opengl.GL20.glDeleteShader;
+import static org.lwjgl.opengl.GL20.glGetProgrami;
+import static org.lwjgl.opengl.GL20.glGetProgramInfoLog;
+import static org.lwjgl.opengl.GL20.glGetShaderi;
+import static org.lwjgl.opengl.GL20.glGetShaderInfoLog;
+import static org.lwjgl.opengl.GL20.glGetUniformLocation;
+import static org.lwjgl.opengl.GL20.glLinkProgram;
+import static org.lwjgl.opengl.GL20.glShaderSource;
+import static org.lwjgl.opengl.GL20.glUniform1i;
+import static org.lwjgl.opengl.GL20.glUniform3f;
+import static org.lwjgl.opengl.GL20.glUniformMatrix4fv;
+import static org.lwjgl.opengl.GL20.glUseProgram;
+import static org.lwjgl.opengl.GL30.glBindVertexArray;
+import static org.lwjgl.opengl.GL32.GL_PROGRAM_POINT_SIZE;
+
+/**
+ * Draws a {@link RenderScene} into a {@link GraphicsSurface}.
+ *
+ * <p>Everything about the picture lives here: the shader program, the uniform locations, the model
+ * matrices, the highlight pass. The surface decides where pixels go and the {@link Camera} decides
+ * where the viewer is; neither knows about the other. That is what lets one renderer drive both a
+ * GLFW window and a widget embedded in someone else's application.</p>
+ *
+ * <h2>Lifecycle</h2>
+ *
+ * <ol>
+ *   <li>Construct with the shaders to use. Nothing reaches the driver yet.</li>
+ *   <li>Call {@link #render(RenderScene, Camera, DrawOptions, GraphicsSurface)} once per frame. The
+ *       program is compiled on the first call, when a context is known to be current.</li>
+ *   <li>Call {@link #close()} before the context is destroyed, on the thread that owns it.</li>
+ * </ol>
+ *
+ * <p>Not thread-safe: one renderer per surface, driven from that surface's UI thread. The standalone
+ * viewer used to change camera and visibility flags from the Swing tree while another thread drew,
+ * which is why its camera fields were {@code volatile}. Driving the frame from one thread removes
+ * the need.</p>
+ */
+public final class Renderer implements AutoCloseable {
+
+    /** The background every frame is cleared to. */
+    public static final float CLEAR_R = 0.12f, CLEAR_G = 0.12f, CLEAR_B = 0.15f;
+
+    private final Shaders shaders;
+
+    private final GpuBufferCache buffers = new GpuBufferCache();
+    // Must be direct: LWJGL hands the address straight to the driver, and a heap buffer would be
+    // passed as a bogus pointer.
+    private final FloatBuffer matrixBuffer = MemoryUtil.memAllocFloat(16);
+
+    private final Matrix4f view = new Matrix4f();
+    private final Matrix4f projection = new Matrix4f();
+    private final Matrix4f modelViewProjection = new Matrix4f();
+    private final Matrix4f model = new Matrix4f();
+    private final Vector3f eye = new Vector3f();
+
+    private int program;
+    private int uModelViewProjection;
+    private int uModel;
+    private int uCameraPosition;
+    private int uCoordinateColorMode;
+    private int uSelected;
+
+    /**
+     * @param shaders the GLSL to compile; see {@link Shaders#DEFAULT}
+     */
+    public Renderer(Shaders shaders) {
+        this.shaders = shaders;
+    }
+
+    /**
+     * Draw one frame and hand it to the surface.
+     *
+     * @param draw    what to draw, from {@code DrawList.from(scene)}; a node's geometry is
+     *                uploaded the first time it is seen
+     * @param camera  where the viewer is; framed on the scene automatically
+     * @param options faces, edges, vertices and the colour mode
+     * @param surface where the pixels go
+     */
+    public void render(DrawList draw, Camera camera, DrawOptions options, GraphicsSurface surface) {
+        int width = surface.width();
+        int height = surface.height();
+        if (width <= 0 || height <= 0) {
+            return; // widget not realized yet; a zero viewport is undefined and clears nothing
+        }
+
+        if (program == 0) {
+            createProgram(draw);
+        }
+        buffers.sync(draw);
+        camera.frame(draw.centerX(), draw.centerY(), draw.centerZ(), draw.extent());
+
+        glViewport(0, 0, width, height);
+        glClearColor(CLEAR_R, CLEAR_G, CLEAR_B, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_DEPTH_TEST);
+        glEnable(GL_PROGRAM_POINT_SIZE);
+
+        camera.viewMatrix(view);
+        camera.projectionMatrix(projection, (float) width / Math.max(1, height));
+        projection.mul(view, modelViewProjection);
+
+        glUseProgram(program);
+        glUniformMatrix4fv(uModelViewProjection, false, upload(modelViewProjection));
+        camera.eye(eye);
+        glUniform3f(uCameraPosition, eye.x, eye.y, eye.z);
+        glUniform1i(uCoordinateColorMode, options.coordinateColor() ? 1 : 0);
+
+        for (DrawList.Entry entry : draw.entries()) {
+            GpuBufferCache.GpuMesh mesh = buffers.meshFor(entry.mesh());
+            if (mesh == null) {
+                continue;
+            }
+            model.set(entry.modelMatrix());
+            glUniformMatrix4fv(uModel, false, upload(model));
+            drawMesh(mesh, entry.selected(), options);
+        }
+
+        glUseProgram(0);
+        surface.present();
+    }
+
+    /** How many nodes currently hold buffers; useful to a host that wants to report load. */
+    public int gpuMeshCount() {
+        return buffers.size();
+    }
+
+    private void drawMesh(GpuBufferCache.GpuMesh mesh, boolean selected, DrawOptions options) {
+        glBindVertexArray(mesh.vao());
+        glUniform1i(uSelected, selected ? 1 : 0);
+
+        if (mesh.hasTopology()) {
+            if (options.faces()) {
+                glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+                glDrawElements(GL_TRIANGLES, mesh.triangleIndexCount(), GL_UNSIGNED_INT, 0);
+            }
+            if (options.edges()) {
+                glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+                glLineWidth(2.0f);
+                glDrawElements(GL_TRIANGLES, mesh.triangleIndexCount(), GL_UNSIGNED_INT, 0);
+                glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+            }
+        }
+        if (options.vertices()) {
+            mesh.drawPoints();
+        }
+        glBindVertexArray(0);
+    }
+
+    private FloatBuffer upload(Matrix4f matrix) {
+        matrixBuffer.clear();
+        matrix.get(matrixBuffer);
+        matrixBuffer.flip();
+        return matrixBuffer;
+    }
+
+    /**
+     * Compile the program, baking the scene's centre and extent into the source.
+     *
+     * <p>The shaders cannot know what units a CAD file uses, so the scene volume is substituted as
+     * literals. Doing it once, on the first frame, keeps the coordinate-colour mapping scale-free
+     * without a re-link per frame.</p>
+     */
+    private void createProgram(DrawList bounds) {
+        int vs = compileShader(GL_VERTEX_SHADER, substituteShaderConstants(shaders.vertex(), bounds));
+        int fs = compileShader(GL_FRAGMENT_SHADER, substituteShaderConstants(shaders.fragment(), bounds));
+        int linked = glCreateProgram();
+        glAttachShader(linked, vs);
+        glAttachShader(linked, fs);
+        glLinkProgram(linked);
+        if (glGetProgrami(linked, GL_LINK_STATUS) == GL_FALSE) {
+            String log = glGetProgramInfoLog(linked);
+            glDeleteShader(vs);
+            glDeleteShader(fs);
+            throw new IllegalStateException("Shader link failed: " + log);
+        }
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        program = linked;
+
+        uModelViewProjection = glGetUniformLocation(program, "uMVP");
+        uModel = glGetUniformLocation(program, "uModel");
+        uCameraPosition = glGetUniformLocation(program, "uCameraPosition");
+        uCoordinateColorMode = glGetUniformLocation(program, "uCoordinateColorMode");
+        uSelected = glGetUniformLocation(program, "uSelected");
+    }
+
+    static String substituteShaderConstants(String source, DrawList bounds) {
+        return source.replace("%CX%", Float.toString(bounds.centerX()))
+                .replace("%CY%", Float.toString(bounds.centerY()))
+                .replace("%CZ%", Float.toString(bounds.centerZ()))
+                .replace("%EXT%", Float.toString(bounds.extent()));
+    }
+
+    private static int compileShader(int type, String source) {
+        int shader = glCreateShader(type);
+        glShaderSource(shader, source);
+        glCompileShader(shader);
+        if (glGetShaderi(shader, GL_COMPILE_STATUS) == GL_FALSE) {
+            String log = glGetShaderInfoLog(shader);
+            glDeleteShader(shader);
+            throw new IllegalStateException("Shader compile failed: " + log);
+        }
+        return shader;
+    }
+
+    @Override
+    public void close() {
+        buffers.dispose();
+        if (program != 0) {
+            glDeleteProgram(program);
+            program = 0;
+        }
+        MemoryUtil.memFree(matrixBuffer);
+    }
+}

@@ -1,0 +1,144 @@
+package io.github.tomusin.voyager.viewer.render;
+
+import io.github.tomusin.voyager.viewer.RenderMesh;
+import io.github.tomusin.voyager.viewer.RenderScene;
+import io.github.tomusin.voyager.viewer.RenderSceneNode;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * What a scene contributes to the next frame: the meshes to draw, in scene order, and the volume
+ * that encloses them.
+ *
+ * <p>Building this touches no OpenGL, which is what lets the viewer decide what to draw with no
+ * context available — the case the headless tests cover, and the case an embedding host hits before
+ * its widget is realized.</p>
+ *
+ * @param entries one entry per visible mesh, in scene order
+ * @param centerX scene centre x
+ * @param centerY scene centre y
+ * @param centerZ scene centre z
+ * @param extent  longest side of the enclosing box, never below {@link #MINIMUM_EXTENT}
+ */
+public record DrawList(List<Entry> entries, float centerX, float centerY, float centerZ, float extent) {
+
+    /**
+     * A floor on the extent. A flat part, or a scene holding a single point, has a zero-width box,
+     * and a zero extent collapses the camera distance, the projection matrix and the shader's
+     * coordinate-colour divide.
+     */
+    public static final float MINIMUM_EXTENT = 1e-6f;
+
+    /**
+     * @param node        the node being drawn, for picking and for the status line; null when the
+     *                    geometry belongs to no node, which is how the standalone demo passes bare
+     *                    coordinate arrays
+     * @param mesh        decoded geometry, never null
+     * @param selected    whether to draw it highlighted
+     * @param modelMatrix sixteen column-major floats placing the mesh in the scene, edits included
+     */
+    public record Entry(RenderSceneNode node, RenderMesh mesh, boolean selected, float[] modelMatrix) {
+    }
+
+    /**
+     * The frame {@code scene} asks for.
+     *
+     * <p>Hidden nodes and nodes with unusable geometry are left out of {@code entries}, but the
+     * bounding box covers every node that has geometry, hidden or not, so hiding something never
+     * jumps the camera.</p>
+     */
+    public static DrawList from(RenderScene scene) {
+        List<Entry> entries = new ArrayList<>();
+        BoundingBox bounds = new BoundingBox();
+
+        for (RenderSceneNode node : scene.nodes()) {
+            RenderMesh mesh = node.mesh();
+            if (mesh == null) {
+                continue;
+            }
+            float[] model = scene.modelTransform(node).storage();
+            bounds.addAll(mesh.positions(), model);
+            if (node.visible()) {
+                entries.add(new Entry(node, mesh, node.selected(), model));
+            }
+        }
+
+        return of(entries, bounds);
+    }
+
+    /** Assembles a draw list from entries the caller assembled by hand. */
+    public static DrawList of(List<Entry> entries, BoundingBox bounds) {
+        if (bounds.isEmpty()) {
+            return new DrawList(entries, 0.0f, 0.0f, 0.0f, MINIMUM_EXTENT);
+        }
+        return new DrawList(entries, bounds.centerX(), bounds.centerY(), bounds.centerZ(),
+                Math.max(bounds.extent(), MINIMUM_EXTENT));
+    }
+
+    /** The distinct meshes on the draw list, for the buffer cache's bookkeeping. */
+    public Set<RenderMesh> meshes() {
+        Set<RenderMesh> distinct = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Entry entry : entries) {
+            distinct.add(entry.mesh());
+        }
+        return distinct;
+    }
+
+    /** Axis-aligned box in scene space, built from mesh-space vertices through a model matrix. */
+    public static final class BoundingBox {
+        private float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE, minZ = Float.MAX_VALUE;
+        private float maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE, maxZ = -Float.MAX_VALUE;
+        private boolean empty = true;
+
+        /**
+         * @param positions x,y,z triples in the node's own space; non-finite entries are skipped
+         * @param model     sixteen column-major floats, the node's transform
+         */
+        public void addAll(float[] positions, float[] model) {
+            for (int i = 0; i + 2 < positions.length; i += 3) {
+                float x = positions[i], y = positions[i + 1], z = positions[i + 2];
+                if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) {
+                    continue; // a bad dequantization must not decide where the camera sits
+                }
+                // Column-major: column c starts at 4*c, so the x row is m00, m01, m02, m03.
+                float wx = model[0] * x + model[4] * y + model[8] * z + model[12];
+                float wy = model[1] * x + model[5] * y + model[9] * z + model[13];
+                float wz = model[2] * x + model[6] * y + model[10] * z + model[14];
+                if (!Float.isFinite(wx) || !Float.isFinite(wy) || !Float.isFinite(wz)) {
+                    continue;
+                }
+                empty = false;
+                if (wx < minX) minX = wx;
+                if (wy < minY) minY = wy;
+                if (wz < minZ) minZ = wz;
+                if (wx > maxX) maxX = wx;
+                if (wy > maxY) maxY = wy;
+                if (wz > maxZ) maxZ = wz;
+            }
+        }
+
+        public boolean isEmpty() {
+            return empty;
+        }
+
+        public float centerX() {
+            return (minX + maxX) * 0.5f;
+        }
+
+        public float centerY() {
+            return (minY + maxY) * 0.5f;
+        }
+
+        public float centerZ() {
+            return (minZ + maxZ) * 0.5f;
+        }
+
+        public float extent() {
+            return Math.max(maxX - minX, Math.max(maxY - minY, maxZ - minZ));
+        }
+    }
+}

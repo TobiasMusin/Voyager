@@ -7,6 +7,7 @@
  */
 module io.github.tomusin.voyager.viewer {
     exports io.github.tomusin.voyager.viewer;
+    exports io.github.tomusin.voyager.viewer.render;
 
     requires io.github.tomusin.voyager.core;
     requires java.desktop;
