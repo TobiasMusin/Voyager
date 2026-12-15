@@ -1,8 +1,8 @@
 package io.github.tomusin.voyager.viewer.render;
 
-import io.github.tomusin.voyager.viewer.RenderMesh;
-import io.github.tomusin.voyager.viewer.RenderScene;
-import io.github.tomusin.voyager.viewer.RenderSceneNode;
+import io.github.tomusin.voyager.core.hub.RenderMesh;
+import io.github.tomusin.voyager.core.hub.RenderScene;
+import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 
 import java.util.ArrayList;
 import java.util.Collections;

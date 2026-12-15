@@ -1,7 +1,7 @@
-package io.github.tomusin.voyager.viewer;
+package io.github.tomusin.voyager.core.hub;
 
 /**
- * Immutable decoded mesh data ready for upload to OpenGL.
+ * Decoded mesh data ready to upload to a graphics driver.
  *
  * <p>The arrays belong to the scene and are handed out as-is: the upload path reads them straight
  * into the driver, and copying a tessellation on every access would re-allocate the largest object

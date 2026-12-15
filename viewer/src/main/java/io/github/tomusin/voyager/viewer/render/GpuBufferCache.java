@@ -1,6 +1,6 @@
 package io.github.tomusin.voyager.viewer.render;
 
-import io.github.tomusin.voyager.viewer.RenderMesh;
+import io.github.tomusin.voyager.core.hub.RenderMesh;
 
 import java.util.IdentityHashMap;
 import java.util.Set;

@@ -23,6 +23,8 @@ import io.github.tomusin.voyager.core.JtSnapshot;
 import io.github.tomusin.voyager.core.JtWriter;
 import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.export.GltfExporter;
+import io.github.tomusin.voyager.core.hub.RenderScene;
+import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.hub.SceneSession;
 
 /**

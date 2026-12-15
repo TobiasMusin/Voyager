@@ -1,4 +1,4 @@
-package io.github.tomusin.voyager.viewer;
+package io.github.tomusin.voyager.core.hub;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -6,17 +6,19 @@ import java.util.Objects;
 
 import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.NodeId;
-import io.github.tomusin.voyager.core.hub.SceneSession;
-import io.github.tomusin.voyager.core.hub.SceneSession.SceneNode;
 import io.github.tomusin.voyager.core.geometry.MeshView;
+import io.github.tomusin.voyager.core.hub.SceneSession.SceneNode;
 
 /**
- * The viewer's scene: a projection of a {@link SceneSession} plus the state the viewer owns.
+ * A scene ready to draw: a projection of a {@link SceneSession} plus the state a viewer owns.
  *
  * <p>The hub supplies structure, visibility and geometry. This class mirrors the hub's node tree so
- * the scene-graph window and the camera have something stable to hold on to, and it keeps each
- * node's tessellation next to the node that owns it, so the draw list never has to search for a
- * mesh.</p>
+ * a scene-graph panel and a camera have something stable to hold on to, and it keeps each node's
+ * tessellation next to the node that owns it, so a draw list never has to search for a mesh.</p>
+ *
+ * <p>It lives in Core rather than in a viewer module because both the Swing tree and an embedded
+ * toolkit's tree show the same thing, and neither should have to depend on a windowing toolkit to
+ * read a scene.</p>
  */
 public final class RenderScene {
     private final List<SceneSession> sessions;

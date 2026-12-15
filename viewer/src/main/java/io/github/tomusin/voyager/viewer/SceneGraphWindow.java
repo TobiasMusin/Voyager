@@ -33,6 +33,8 @@ import io.github.tomusin.voyager.core.Attributes;
 import io.github.tomusin.voyager.core.JtSceneWriter;
 import io.github.tomusin.voyager.core.JtWriter;
 import io.github.tomusin.voyager.core.export.GltfExporter;
+import io.github.tomusin.voyager.core.hub.RenderScene;
+import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.hub.SceneSession;
 
 /** Swing control surface for inspecting and controlling the retained render scene. */

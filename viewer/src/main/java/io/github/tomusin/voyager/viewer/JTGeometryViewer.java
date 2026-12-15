@@ -1,6 +1,9 @@
 package io.github.tomusin.voyager.viewer;
 
 import io.github.tomusin.voyager.core.Matrix4x4f;
+import io.github.tomusin.voyager.core.hub.RenderMesh;
+import io.github.tomusin.voyager.core.hub.RenderScene;
+import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.hub.SceneSession;
 import io.github.tomusin.voyager.viewer.render.Camera;
 import io.github.tomusin.voyager.viewer.render.DrawList;

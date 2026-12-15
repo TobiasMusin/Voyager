@@ -1,15 +1,14 @@
-package io.github.tomusin.voyager.viewer;
+package io.github.tomusin.voyager.core.hub;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
 import io.github.tomusin.voyager.core.Matrix4x4f;
-import io.github.tomusin.voyager.core.hub.SceneSession;
 import io.github.tomusin.voyager.core.hub.SceneSession.SceneNode;
 
 /**
- * A viewer-owned node: the hub's node, plus the render state the viewer decides at runtime.
+ * A drawable node: the hub's node, plus the render state a viewer decides at runtime.
  *
  * <p>Structure and geometry come from the hub {@link SceneNode}, and the two edits a viewer makes —
  * hiding a node and moving it — are stored on the {@link SceneSession} rather than here, so what is

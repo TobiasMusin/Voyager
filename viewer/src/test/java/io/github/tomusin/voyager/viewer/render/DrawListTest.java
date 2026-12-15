@@ -17,9 +17,9 @@ import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.JtSnapshot;
 import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.hub.SceneSession;
-import io.github.tomusin.voyager.viewer.RenderMesh;
-import io.github.tomusin.voyager.viewer.RenderScene;
-import io.github.tomusin.voyager.viewer.RenderSceneNode;
+import io.github.tomusin.voyager.core.hub.RenderMesh;
+import io.github.tomusin.voyager.core.hub.RenderScene;
+import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 
 /**
  * The draw list is the seam between the scene model and OpenGL, so it is exercised with no context

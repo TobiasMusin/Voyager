@@ -47,7 +47,7 @@ import static org.lwjgl.opengl.GL30.glBindVertexArray;
 import static org.lwjgl.opengl.GL32.GL_PROGRAM_POINT_SIZE;
 
 /**
- * Draws a {@link RenderScene} into a {@link GraphicsSurface}.
+ * Draws a {@link DrawList} into a {@link GraphicsSurface}.
  *
  * <p>Everything about the picture lives here: the shader program, the uniform locations, the model
  * matrices, the highlight pass. The surface decides where pixels go and the {@link Camera} decides
@@ -58,7 +58,7 @@ import static org.lwjgl.opengl.GL32.GL_PROGRAM_POINT_SIZE;
  *
  * <ol>
  *   <li>Construct with the shaders to use. Nothing reaches the driver yet.</li>
- *   <li>Call {@link #render(RenderScene, Camera, DrawOptions, GraphicsSurface)} once per frame. The
+ *   <li>Call {@link #render(DrawList, Camera, DrawOptions, GraphicsSurface)} once per frame. The
  *       program is compiled on the first call, when a context is known to be current.</li>
  *   <li>Call {@link #close()} before the context is destroyed, on the thread that owns it.</li>
  * </ol>
