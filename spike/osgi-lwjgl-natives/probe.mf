@@ -1,0 +1,8 @@
+Manifest-Version: 1.0
+Bundle-ManifestVersion: 2
+Bundle-SymbolicName: spike.probe
+Bundle-Version: 1.0.0
+Bundle-Name: LWJGL inside OSGi probe
+Bundle-Activator: spike.LwjglProbe
+Bundle-ActivationPolicy: eager
+Import-Package: org.osgi.framework,org.lwjgl,org.lwjgl.system,org.lwjgl.system.windows,org.lwjgl.opengl
