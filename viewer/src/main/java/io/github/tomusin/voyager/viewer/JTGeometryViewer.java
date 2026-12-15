@@ -9,7 +9,7 @@ import io.github.tomusin.voyager.viewer.render.Camera;
 import io.github.tomusin.voyager.viewer.render.DrawList;
 import io.github.tomusin.voyager.viewer.render.DrawOptions;
 import io.github.tomusin.voyager.viewer.render.GlfwSurface;
-import io.github.tomusin.voyager.viewer.render.GraphicsSurface;
+import io.github.tomusin.voyager.core.render.GraphicsSurface;
 import io.github.tomusin.voyager.viewer.render.Renderer;
 import io.github.tomusin.voyager.viewer.render.Shaders;
 

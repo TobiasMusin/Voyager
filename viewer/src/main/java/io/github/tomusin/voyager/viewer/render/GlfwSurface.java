@@ -6,6 +6,8 @@ import org.lwjgl.system.MemoryStack;
 
 import java.nio.IntBuffer;
 
+import io.github.tomusin.voyager.core.render.GraphicsSurface;
+
 import static org.lwjgl.glfw.GLFW.glfwDestroyWindow;
 import static org.lwjgl.glfw.GLFW.glfwGetFramebufferSize;
 import static org.lwjgl.glfw.GLFW.glfwSwapBuffers;

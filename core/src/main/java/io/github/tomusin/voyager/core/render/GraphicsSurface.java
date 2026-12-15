@@ -1,17 +1,21 @@
-package io.github.tomusin.voyager.viewer.render;
+package io.github.tomusin.voyager.core.render;
 
 /**
- * The window an OpenGL frame is drawn into.
+ * The widget an OpenGL frame is drawn into.
  *
- * <p>This is the only thing the renderer needs to know about the toolkit. A GLFW window, an SWT
- * canvas or an offscreen framebuffer each implement it by making their context current before any
- * call and presenting the finished frame on {@link #present()}.</p>
+ * <p>This is the only thing a renderer needs to know about the toolkit. A GLFW window, an SWT canvas
+ * or an offscreen framebuffer each implement it by making their context current before any call and
+ * presenting the finished frame on {@link #present()}.</p>
+ *
+ * <p>It is an interface in Core, with no rendering dependency behind it, so that an application can
+ * supply its own window without compiling against a renderer, and a renderer can draw into a window
+ * it has never heard of.</p>
  *
  * <h2>Contract</h2>
  *
  * <ul>
  *   <li>Every method runs on the surface's UI thread, with that surface's OpenGL context current.
- *       The renderer never calls {@code wglMakeCurrent}, {@code glfwMakeContextCurrent} or anything
+ *       A renderer never calls {@code wglMakeCurrent}, {@code glfwMakeContextCurrent} or anything
  *       else that moves a context.</li>
  *   <li>{@link #present()} performs whatever swap, blit or damage the toolkit requires. GLFW swaps
  *       its own buffers; an embedded surface blits an offscreen framebuffer onto the widget.</li>

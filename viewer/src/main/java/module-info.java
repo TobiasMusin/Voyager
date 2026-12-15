@@ -18,4 +18,6 @@ module io.github.tomusin.voyager.viewer {
 
     provides io.github.tomusin.voyager.core.RendererService
             with io.github.tomusin.voyager.viewer.ViewerRendererService;
+    provides io.github.tomusin.voyager.core.render.RendererFactory
+            with io.github.tomusin.voyager.viewer.render.ViewerRendererFactory;
 }
