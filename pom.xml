@@ -26,6 +26,7 @@
     <modules>
         <module>core</module>
         <module>viewer</module>
+        <module>voyager-swt</module>
         <module>cli</module>
     </modules>
 
@@ -39,6 +40,11 @@
             <dependency>
                 <groupId>io.github.tomusin</groupId>
                 <artifactId>voyager-viewer</artifactId>
+                <version>${revision}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.tomusin</groupId>
+                <artifactId>voyager-swt</artifactId>
                 <version>${revision}</version>
             </dependency>
 

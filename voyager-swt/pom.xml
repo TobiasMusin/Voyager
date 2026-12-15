@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.tomusin</groupId>
+        <artifactId>voyager-parent</artifactId>
+        <version>${revision}</version>
+    </parent>
+
+    <artifactId>voyager-swt</artifactId>
+    <name>Voyager SWT</name>
+    <description>SWT widgets that embed the Voyager renderer and scene graph in an SWT or RCP application.</description>
+
+    <properties>
+        <!--
+          The SWT version here is only what this module compiles against. At runtime the
+          host application always supplies its own SWT (RCP ships one in its target
+          platform), so the dependency is provided and never travels in a fat jar.
+        -->
+        <swt.version>3.125.0</swt.version>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>io.github.tomusin</groupId>
+            <artifactId>voyager-core</artifactId>
+        </dependency>
+        <!--
+          The renderer is discovered with ServiceLoader, so core alone would be enough to
+          *run*; the dependency is compile scope because the panel is compiled against the
+          viewer's renderer and camera types.
+        -->
+        <dependency>
+            <groupId>io.github.tomusin</groupId>
+            <artifactId>voyager-viewer</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.lwjgl</groupId>
+            <artifactId>lwjgl</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.lwjgl</groupId>
+            <artifactId>lwjgl-opengl</artifactId>
+        </dependency>
+        <!--
+          No lwjgl-glfw: an embedded widget owns its window, GLFW never gets one.
+          The natives-* runtime jars arrive transitively from voyager-viewer.
+        -->
+
+        <!--
+          SWT on Maven Central comes in two pieces: org.eclipse.swt, an API stub whose jar
+          carries no classes and whose POM names the platform fragment through the
+          ${osgi.platform} property Maven cannot interpolate, and one fragment per platform
+          that holds every class. Only the fragment is declared here — depending on the stub
+          would print a model error for no benefit. The profiles below pick the fragment.
+        -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <profiles>
+        <!--
+          One fragment per platform. The default build only needs the fragment of the
+          machine it runs on; a host that cross-compiles picks the fragment for its own
+          target platform. win32.aarch64 has no published fragment for this SWT version.
+        -->
+        <profile>
+            <id>swt-win32-x86_64</id>
+            <activation>
+                <os>
+                    <family>windows</family>
+                    <arch>amd64</arch>
+                </os>
+            </activation>
+            <dependencies>
+                <dependency>
+                    <groupId>org.eclipse.platform</groupId>
+                    <artifactId>org.eclipse.swt.win32.win32.x86_64</artifactId>
+                    <version>${swt.version}</version>
+                    <scope>provided</scope>
+                </dependency>
+            </dependencies>
+        </profile>
+        <profile>
+            <id>swt-gtk-linux-x86_64</id>
+            <activation>
+                <os>
+                    <family>unix</family>
+                    <arch>amd64</arch>
+                </os>
+            </activation>
+            <dependencies>
+                <dependency>
+                    <groupId>org.eclipse.platform</groupId>
+                    <artifactId>org.eclipse.swt.gtk.linux.x86_64</artifactId>
+                    <version>${swt.version}</version>
+                    <scope>provided</scope>
+                </dependency>
+            </dependencies>
+        </profile>
+        <profile>
+            <id>swt-gtk-linux-aarch64</id>
+            <activation>
+                <os>
+                    <family>unix</family>
+                    <arch>aarch64</arch>
+                </os>
+            </activation>
+            <dependencies>
+                <dependency>
+                    <groupId>org.eclipse.platform</groupId>
+                    <artifactId>org.eclipse.swt.gtk.linux.aarch64</artifactId>
+                    <version>${swt.version}</version>
+                    <scope>provided</scope>
+                </dependency>
+            </dependencies>
+        </profile>
+    </profiles>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <configuration>
+                    <!--
+                      Deliberately no module-info.java. SWT from Maven Central is an
+                      automatic module whose name contains the platform
+                      (org.eclipse.swt.win32.win32.x86_64), so an explicit module here
+                      could not require it portably. The automatic module name lets the
+                      jar sit on the module path when a host wants modules and on the
+                      classpath when it does not.
+                    -->
+                    <archive>
+                        <manifestEntries>
+                            <Automatic-Module-Name>io.github.tomusin.voyager.swt</Automatic-Module-Name>
+                        </manifestEntries>
+                    </archive>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

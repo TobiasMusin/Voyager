@@ -1,0 +1,368 @@
+package io.github.tomusin.voyager.swt;
+
+import java.util.ServiceLoader;
+
+import org.eclipse.swt.SWT;
+import org.eclipse.swt.events.MouseEvent;
+import org.eclipse.swt.events.MouseListener;
+import org.eclipse.swt.events.MouseMoveListener;
+import org.eclipse.swt.events.MouseWheelListener;
+import org.eclipse.swt.events.PaintEvent;
+import org.eclipse.swt.graphics.Rectangle;
+import org.eclipse.swt.widgets.Canvas;
+import org.eclipse.swt.widgets.Composite;
+import org.eclipse.swt.widgets.Event;
+
+import io.github.tomusin.voyager.core.hub.RenderScene;
+import io.github.tomusin.voyager.core.hub.RenderSceneNode;
+import io.github.tomusin.voyager.core.render.RendererFactory;
+import io.github.tomusin.voyager.core.render.RendererHandle;
+
+/**
+ * The Voyager 3D view as an SWT widget.
+ *
+ * <p>Drop it into any composite — an RCP view, a dialog, a plain SWT shell — and it draws the scene
+ * it was given, orbiting and zooming under the mouse and highlighting what is selected in the scene.
+ * It is an ordinary {@link Canvas}, so it participates in layouts, tabs and splitting exactly like
+ * every other SWT control.</p>
+ *
+ * <h2>Who owns what</h2>
+ *
+ * <p>The scene is never copied. The panel reads it on every frame, so a host that hides a node, moves
+ * one or swaps the selection sees it on the next frame without telling the panel anything. Selection
+ * works in both directions: clicking geometry selects the node under the cursor, and
+ * {@link RenderScene#select(RenderSceneNode)} from anywhere else lights up the same node here.</p>
+ *
+ * <p>The panel owns its OpenGL context and destroys it when the widget is disposed. It never touches
+ * a context that is not its own, and it never opens a window.</p>
+ *
+ * <h2>Threading</h2>
+ *
+ * <p>Like every SWT widget, it may only be used from the display's UI thread. Scene changes arriving
+ * from another thread are safe: they only queue a repaint, which is marshalled onto the UI thread.</p>
+ */
+public final class Viewer3DPanel extends Canvas
+        implements MouseListener, MouseMoveListener, MouseWheelListener {
+
+    /**
+     * How far the mouse may travel between press and release and still count as a click. The same
+     * tolerance the standalone viewer uses: below it, a press was meant to pick something; above it,
+     * the drag was meant to orbit.
+     */
+    private static final double CLICK_TOLERANCE_PX = 3.0;
+
+    /** Orbit radians per device pixel of drag, matching the standalone viewer. */
+    private static final float ROTATE_PER_PIXEL = 0.4f;
+
+    /** Zoom factor per wheel notch. */
+    private static final float ZOOM_PER_NOTCH = 0.1f;
+
+    private final RenderScene scene;
+    private final RendererFactory factory;
+
+    private GlContext context;
+    private CanvasSurface surface;
+    private RendererHandle renderer;
+    private boolean contextFailed;
+    private String failureReason;
+
+    private double pressX;
+    private double pressY;
+    private double lastX;
+    private double lastY;
+    private boolean dragging;
+
+    // The panel mirrors the draw options so a key press can flip them; the handle keeps no readable
+    // copy of them.
+    private boolean faces = true;
+    private boolean edges = true;
+    private boolean vertices = true;
+    private boolean coordinateColors;
+
+    /**
+     * Creates the view over {@code scene}.
+     *
+     * @param parent the composite to build the widget in
+     * @param style  SWT style bits; {@code SWT.NONE} is what the renderer wants
+     * @param scene  the scene to draw, which must outlive the widget
+     */
+    public Viewer3DPanel(Composite parent, int style, RenderScene scene) {
+        super(parent, style);
+        this.scene = java.util.Objects.requireNonNull(scene, "scene");
+        this.factory = ServiceLoader.load(RendererFactory.class).findFirst().orElseThrow(() ->
+                new IllegalStateException("No Voyager renderer on the classpath: add voyager-viewer "
+                        + "so a " + RendererFactory.class.getName() + " can be found"));
+        addMouseListener(this);
+        addMouseMoveListener(this);
+        addMouseWheelListener(this);
+        addPaintListener(this::onPaint);
+        addListener(SWT.Resize, this::onResize);
+        addListener(SWT.KeyDown, this::onKeyDown);
+        addListener(SWT.Dispose, this::onDispose);
+    }
+
+    /** Creates the view over {@code scene} with the default style. */
+    public Viewer3DPanel(Composite parent, RenderScene scene) {
+        this(parent, SWT.NONE, scene);
+    }
+
+    /** The scene being drawn. */
+    public RenderScene scene() {
+        return scene;
+    }
+
+    /**
+     * The renderer behind this widget, or null until the widget has been shown and has a context.
+     * A host rarely needs it; the convenience methods below cover the common cases.
+     */
+    public RendererHandle renderer() {
+        return renderer;
+    }
+
+    /** Whether the widget has an OpenGL context and can draw. */
+    public boolean isRealized() {
+        return renderer != null;
+    }
+
+    /** Why the widget could not start rendering, or null when it has no problem to report. */
+    public String failureReason() {
+        return failureReason;
+    }
+
+    /** Asks for another frame. Safe from any thread. */
+    public void requestRedraw() {
+        if (isDisposed()) {
+            return;
+        }
+        getDisplay().asyncExec(() -> {
+            if (!isDisposed()) {
+                redraw();
+            }
+        });
+    }
+
+    public void setFaces(boolean enabled) {
+        if (renderer != null) {
+            renderer.setFaces(enabled);
+            requestRedraw();
+        }
+    }
+
+    public void setEdges(boolean enabled) {
+        if (renderer != null) {
+            renderer.setEdges(enabled);
+            requestRedraw();
+        }
+    }
+
+    public void setVertices(boolean enabled) {
+        if (renderer != null) {
+            renderer.setVertices(enabled);
+            requestRedraw();
+        }
+    }
+
+    /** Colours geometry by its coordinates instead of shading it. */
+    public void setCoordinateColors(boolean enabled) {
+        if (renderer != null) {
+            renderer.setCoordinateColors(enabled);
+            requestRedraw();
+        }
+    }
+
+    /** Frames the whole scene again, undoing every orbit and zoom. */
+    public void resetView() {
+        if (renderer != null) {
+            renderer.resetView();
+            requestRedraw();
+        }
+    }
+
+    // ---------------------------------------------------------------- painting
+
+    private void onPaint(PaintEvent event) {
+        drawFrame();
+    }
+
+    private void onResize(Event event) {
+        requestRedraw();
+    }
+
+    /**
+     * Draws one frame if the widget can. Called from the paint listener and from the frame pump, so
+     * it has to survive being called before any context exists and after a failed attempt to make
+     * one.
+     */
+    private void drawFrame() {
+        if (contextFailed || isDisposed()) {
+            return;
+        }
+        if (context == null && !createContext()) {
+            return;
+        }
+        context.makeCurrent();
+        context.installCapabilities();
+        int[] pixels = deviceSize();
+        surface.resize(pixels[0], pixels[1]);
+        renderer.draw();
+    }
+
+    private boolean createContext() {
+        GlContext created = GlContext.create(handle);
+        if (created == null) {
+            contextFailed = true;
+            failureReason = "The platform refused to create an OpenGL "
+                    + GlContext.REQUIRED_MAJOR + "." + GlContext.REQUIRED_MINOR
+                    + " core context for this canvas";
+            return false;
+        }
+        context = created;
+        surface = new CanvasSurface(context);
+        renderer = factory.create(scene, surface);
+        return true;
+    }
+
+    /**
+     * The widget's size in device pixels, which is what a viewport and a pick are measured in.
+     *
+     * <p>SWT's client area is in logical points; on a scaled display the two disagree, and a viewport
+     * built from the logical size renders a blurry, mis-picking picture. When the platform cannot
+     * report the true size, the logical size is scaled by the display zoom instead.</p>
+     */
+    private int[] deviceSize() {
+        int[] pixels = context.clientSizeInPixels();
+        if (pixels != null && pixels[0] > 0 && pixels[1] > 0) {
+            return pixels;
+        }
+        Rectangle area = getClientArea();
+        return new int[] {Math.max(0, area.width), Math.max(0, area.height)};
+    }
+
+    // ---------------------------------------------------------------- the mouse
+
+    @Override
+    public void mouseDown(MouseEvent event) {
+        pressX = event.x;
+        pressY = event.y;
+        lastX = event.x;
+        lastY = event.y;
+        dragging = true;
+    }
+
+    @Override
+    public void mouseUp(MouseEvent event) {
+        dragging = false;
+        if (renderer == null) {
+            return;
+        }
+        if (Math.hypot(event.x - pressX, event.y - pressY) > CLICK_TOLERANCE_PX) {
+            return; // the drag was an orbit, not a click
+        }
+        int[] pixel = toDevicePixels(event.x, event.y);
+        RenderSceneNode picked = renderer.pickAt(pixel[0], pixel[1]);
+        scene.select(picked);
+    }
+
+    @Override
+    public void mouseDoubleClick(MouseEvent event) {
+        // Nothing to do: a double click is two clicks, and each one already selected.
+    }
+
+    @Override
+    public void mouseMove(MouseEvent event) {
+        if (!dragging || renderer == null) {
+            return;
+        }
+        renderer.rotateBy((float) (event.y - lastY) * ROTATE_PER_PIXEL,
+                (float) (event.x - lastX) * ROTATE_PER_PIXEL);
+        lastX = event.x;
+        lastY = event.y;
+        requestRedraw();
+    }
+
+    @Override
+    public void mouseScrolled(MouseEvent event) {
+        if (renderer == null) {
+            return;
+        }
+        renderer.zoomBy(1.0f - event.count * ZOOM_PER_NOTCH);
+        requestRedraw();
+    }
+
+    /**
+     * A mouse position in the pixels of the frame that was drawn.
+     *
+     * <p>SWT reports the cursor in logical points while the viewport is in device pixels, so the
+     * position is scaled by the ratio between the client area and the viewport. This is the same
+     * conversion the standalone viewer applies to a GLFW cursor.</p>
+     */
+    private int[] toDevicePixels(double pointX, double pointY) {
+        Rectangle area = getClientArea();
+        if (area.width <= 0 || area.height <= 0) {
+            return new int[] {-1, -1};
+        }
+        return new int[] {(int) Math.round(pointX * surface.width() / area.width),
+                (int) Math.round(pointY * surface.height() / area.height)};
+    }
+
+    // ---------------------------------------------------------------- the keys
+
+    private void onKeyDown(Event event) {
+        if (renderer == null) {
+            return;
+        }
+        switch (event.character) {
+            case 'c' -> {
+                renderer.setCoordinateColors(!coordinateColors);
+                coordinateColors = !coordinateColors;
+                requestRedraw();
+            }
+            case 'f' -> {
+                faces = !faces;
+                renderer.setFaces(faces);
+                requestRedraw();
+            }
+            case 'e' -> {
+                edges = !edges;
+                renderer.setEdges(edges);
+                requestRedraw();
+            }
+            case 'v' -> {
+                vertices = !vertices;
+                renderer.setVertices(vertices);
+                requestRedraw();
+            }
+            case 'r' -> resetView();
+            case ' ' -> scene.toggleSelectedVisibility();
+            default -> {
+                switch (event.keyCode) {
+                    case SWT.ARROW_UP -> scene.selectNext(-1);
+                    case SWT.ARROW_DOWN -> scene.selectNext(1);
+                    default -> { }
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- disposal
+
+    private void onDispose(Event event) {
+        if (renderer == null) {
+            return;
+        }
+        // The renderer frees GPU objects, so it has to run while its context is still current.
+        // Closing the surface and the renderer after the context is gone leaks VRAM.
+        try {
+            context.makeCurrent();
+            renderer.close();
+            surface.close();
+        } catch (RuntimeException ignored) {
+            // A dead context cannot be reasoned with; the OS reclaims it with the window.
+        } finally {
+            context.close();
+            renderer = null;
+            surface = null;
+            context = null;
+        }
+    }
+}
