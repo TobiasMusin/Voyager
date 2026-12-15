@@ -27,6 +27,7 @@ this repository is being published as an honest snapshot of the current state. i
 - provides a simple opengl viewer with a retained JT scene graph, per-node visibility, filled faces, triangle edges, and vertices for decoded meshes
 - supports parsing one file, multiple files, or a directory of `.jt` files
 - supports `parse`, `render`, `export`, and `import` modes
+- embeds the 3d view and the scene graph as two SWT widgets, or as one split-pane widget, in any SWT or RCP application (see [embedding the viewer](#embedding-the-viewer))
 
 ## what does not work yet
 
@@ -45,6 +46,7 @@ this repository is being published as an honest snapshot of the current state. i
 - jdk 25
 - apache maven 3.9 or newer
 - parsing and export work on any platform with jdk 25 and maven; the lwjgl viewer downloads matching windows, linux, or macos x64 and arm64 natives automatically
+- embedding the viewer in an application needs `org.eclipse.swt` 3.125 or newer from the host, and the embedded renderer is windows-only for now (see [embedding the viewer](#embedding-the-viewer))
 - for native image builds: a GraalVM for JDK 24 and a platform-native toolchain are required. the `native` profile compiles to release 24, so the plain jdk 25 toolchain is not used there
 
 ## build
@@ -93,6 +95,8 @@ that produces the module jars only, which are not runnable on their own. to buil
 ```cmd
 mvn clean package -Prelease-jar
 ```
+
+the `voyager-swt` jar is platform-neutral, but the SWT artifact on maven central is not, so the build picks a platform fragment from a profile: `swt-win32-x86_64` (the default), `swt-gtk-linux-x86_64`, or `swt-gtk-linux-aarch64`. the fragment is `provided`, so it never ends up in any jar, and an rcp application that supplies its own swt can ignore all three.
 
 ## releases
 
@@ -227,6 +231,59 @@ default mode is parse.
   (`.glb` or `.gltf`), falling back to `glb`. Both containers stream the vertex bytes straight to
   disk, so neither holds the payload in memory; the binary container is still about a quarter
   smaller, because base64 expands the data by a third.
+
+## embedding the viewer
+
+the `voyager-swt` module turns the 3d view and the scene graph into ordinary SWT widgets, so an SWT or
+RCP application can show them in its own views instead of launching the standalone viewer. the
+standalone viewer is unaffected: nothing in `core` or `viewer` knows the module exists, and `voyager-swt`
+is never a dependency of either.
+
+the two halves are one split pane:
+
+```java
+RenderScene scene = RenderScene.fromSession(SceneSession.of(JtFile.open(path)));
+VoyagerView view = new VoyagerView(parentComposite, SWT.NONE, scene);
+```
+
+that is the whole integration. the tree on the left and the renderer on the right already agree with
+each other: clicking geometry selects the row, selecting the row highlights the geometry, and the
+panel's `Reset camera` button reframes the view's camera.
+
+to arrange them differently — a tree in one view and the 3d view in another, or the renderer in a
+dialog — build the two panels over the same scene:
+
+```java
+SceneGraphPanel graph = new SceneGraphPanel(treeSite, SWT.NONE, scene);
+Viewer3DPanel viewer = new Viewer3DPanel(editorSite, SWT.NONE, scene);
+graph.setCameraReset(viewer::resetView);
+```
+
+the scene is what keeps them in step, not the widgets, so only the camera reset has to be wired by
+hand. a host that changes the scene itself is heard by both panels automatically; if it edits the
+`SceneSession` directly instead of going through `RenderScene`, it announces that with
+`scene.announce(new RenderScene.Change(...))`.
+
+saving and exporting stay the host's business — it has its own dialogs and commands — but the rules
+behind them are in `core` so a host does not have to re-derive them: `SceneFiles.write(session, target)`
+picks the writer from the extension, and `SceneFiles.suggestedTarget(session)` says where a save would
+go without overwriting the file that is open.
+
+what embedding needs to know:
+
+- `org.eclipse.swt` is a `provided` dependency. an RCP application already supplies its own SWT through
+  its target platform, and the version this module compiles against is only what it was built with.
+- the module ships no `module-info.java`, because the SWT artifact on maven central is an automatic
+  module whose name carries the platform. it has an `Automatic-Module-Name`, so it works on the module
+  path and on the classpath.
+- the renderer is found with `ServiceLoader`, so `voyager-viewer` has to be on the classpath for the
+  widgets to draw. without it the panel fails with a message naming the missing service rather than
+  an obscure error.
+- the embedded renderer needs an opengl 3.3 core context. on windows it is created on the widget's own
+  window handle; there is no linux/glx implementation yet, and no window is ever opened, so glfw is
+  not involved. the standalone glfw viewer still runs on windows, linux and macos.
+- like every SWT widget the panels are ui-thread only. scene changes from another thread are fine —
+  they only queue a repaint.
 
 ## limitations
 
