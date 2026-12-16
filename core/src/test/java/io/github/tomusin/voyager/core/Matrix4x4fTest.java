@@ -73,6 +73,28 @@ class Matrix4x4fTest {
         assertEquals(Matrix4x4f.IDENTITY, Matrix4x4f.translation(0, 0, 0));
     }
 
+    /**
+     * The rotation factories are what a viewer uses to turn a file whose model stands on another
+     * axis: turning -90 about x has to bring the file's +Z onto the screen's +Y, and turning 180
+     * about x has to hand the model over.
+     */
+    @Test
+    void rotationFactoriesTurnAPointTheRightWayRound() {
+        assertArrayEquals(new float[] { 0, 1, 0 }, apply(Matrix4x4f.rotationX(-90.0f), new float[] { 0, 0, 1 }), 1e-6f);
+        assertArrayEquals(new float[] { 0, -1, 0 }, apply(Matrix4x4f.rotationX(90.0f), new float[] { 0, 0, 1 }), 1e-6f);
+        assertArrayEquals(new float[] { 0, -1, 0 }, apply(Matrix4x4f.rotationX(180.0f), new float[] { 0, 1, 0 }), 1e-6f);
+        assertArrayEquals(new float[] { -1, 0, 0 }, apply(Matrix4x4f.rotationY(180.0f), new float[] { 1, 0, 0 }), 1e-6f);
+        assertArrayEquals(new float[] { -1, 0, 0 }, apply(Matrix4x4f.rotationZ(90.0f), new float[] { 0, 1, 0 }), 1e-6f);
+
+        // A full turn brings a point back where it started. It is not exactly the identity - the
+        // sine of 360 degrees leaves a residue of 1e-16 - which is why the scene holds its own
+        // identity constant rather than deriving "no turn" from an angle.
+        assertArrayEquals(new float[] { 1, 2, 3 }, apply(Matrix4x4f.rotationX(360.0f), new float[] { 1, 2, 3 }), 1e-6f);
+        assertEquals(Matrix4x4f.IDENTITY, Matrix4x4f.rotationX(0.0f));
+        assertEquals(Matrix4x4f.IDENTITY, Matrix4x4f.rotationY(0.0f));
+        assertEquals(Matrix4x4f.IDENTITY, Matrix4x4f.rotationZ(0.0f));
+    }
+
     @Test
     void storageRoundTrips() {
         Matrix4x4f m = translation(-1.5f, 2.25f, 3.125f).multiply(rotationZ90());

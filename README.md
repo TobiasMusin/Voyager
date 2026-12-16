@@ -152,6 +152,7 @@ Viewer controls:
 - `V`: toggle vertices
 - `R`: reset the camera
 - `A`: fit the whole model into the window
+- `U`: flip the model upside down
 - Up/Down: select the previous/next scene node in tree order
 - Space: toggle visibility of the selected node and its rendered descendants
 - Escape: close the viewer
@@ -163,9 +164,9 @@ embedded route without an rcp workbench. it opens the scene graph and the 3d vie
 java --enable-native-access=ALL-UNNAMED -jar target\Voyager-0.0.1-swt-all.jar C:\path\to\file.jt
 ```
 
-its keys are the ones listed above plus `A` for fit all, and the `View` menu has `Fit all` and
-`Reset camera`. the jar carries the swt fragment of the platform it was built on, so build it with
-the matching swt profile.
+its keys are the ones listed above plus `A` for fit all and `U` to flip the model upside down, and
+the `View` menu has `Fit all`, `Reset camera`, `Up axis` and `Flip upside down`. the jar carries the
+swt fragment of the platform it was built on, so build it with the matching swt profile.
 
 export one file to a specific glb path:
 
@@ -284,6 +285,19 @@ the scene is what keeps them in step, not the widgets, so only the two camera ca
 by hand. a host that changes the scene itself is heard by both panels automatically; if it edits the
 `SceneSession` directly instead of going through `RenderScene`, it announces that with
 `scene.announce(new RenderScene.Change(...))`.
+
+some cad files are modelled upside down for a y-up viewer: they carry no upright matrix and no origin
+tree, so the geometry is only correct once it is turned. that is a statement about the model, not the
+camera, so it lives on the scene and survives orbiting:
+
+```java
+scene.setUpAxis(RenderScene.UpAxis.NEGATIVE_Y); // or scene.flipUpsideDown()
+```
+
+the orientation is composed into the transform used for drawing, bounds and picking, so the tree, the
+highlight and `Fit all` all follow it. `fileDisplayTransform()` and the saved session stay faithful to
+the file, so a flip never leaks into an export. both panels and the `View` menu expose the choice, and
+they stay in step because they read it back from the scene.
 
 saving and exporting stay the host's business — it has its own dialogs and commands — but the rules
 behind them are in `core` so a host does not have to re-derive them: `SceneFiles.write(session, target)`

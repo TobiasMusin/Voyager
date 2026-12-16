@@ -99,9 +99,8 @@ public final class RenderSceneNode {
     }
 
     /**
-     * The matrix the mesh is drawn with. Mesh vertices are stored in the node's own space, so this
-     * is what places them in the scene; it folds the viewer's move on top of the transform the file
-     * stores.
+     * The matrix the mesh is drawn with: the scene's {@link RenderScene#orientation()} on top of the
+     * transform this node is displayed under, on top of the viewer's move.
      *
      * <p>The transform is composed along the path this node is displayed under rather than read from
      * the file, because the file stores one world matrix per node while a part reached through several
@@ -109,10 +108,12 @@ public final class RenderSceneNode {
      */
     public Matrix4x4f modelTransform() {
         Matrix4x4f delta = session.editTransform(sourceNode.id());
-        return delta == null ? displayWorldTransform : displayWorldTransform.multiply(delta);
+        Matrix4x4f world = delta == null ? displayWorldTransform : displayWorldTransform.multiply(delta);
+        Matrix4x4f orientation = scene.orientation();
+        return orientation.isIdentity() ? world : orientation.multiply(world);
     }
 
-    /** The transform composed from the file alone, without the viewer's move. */
+    /** The transform composed from the file alone, without the viewer's move or the scene's orientation. */
     public Matrix4x4f fileDisplayTransform() {
         return displayWorldTransform;
     }

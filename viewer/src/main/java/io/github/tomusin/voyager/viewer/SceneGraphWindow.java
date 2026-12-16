@@ -16,6 +16,7 @@ import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
+import javax.swing.JComboBox;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
@@ -149,12 +150,41 @@ final class SceneGraphWindow {
         edges.addActionListener(event -> setEdges.accept(edges.isSelected()));
         JCheckBox vertices = new JCheckBox("Vertices");
         vertices.addActionListener(event -> setVertices.accept(vertices.isSelected()));
+
+        // A file says how its parts sit relative to each other, not which way the thing stands, so the
+        // viewer needs a way to be told. Both controls change the scene rather than the camera, so the
+        // tree and any other view of the same scene follow along.
+        JComboBox<RenderScene.UpAxis> upAxis = new JComboBox<>(RenderScene.UpAxis.values());
+        upAxis.setToolTipText("Which axis of the file points up in the world it was modelled in");
+        RenderScene.UpAxis current = scene.upAxis();
+        upAxis.setSelectedItem(current == null ? RenderScene.UpAxis.Y : current);
+        upAxis.addActionListener(event -> {
+            Object chosen = upAxis.getSelectedItem();
+            if (chosen instanceof RenderScene.UpAxis axis) {
+                scene.setUpAxis(axis);
+                fitAllCamera.run();
+            }
+        });
+        JButton flip = new JButton("Flip Upside Down");
+        flip.setToolTipText("Turn the model over, whichever way up it was set");
+        flip.addActionListener(event -> {
+            scene.flipUpsideDown();
+            // Selecting in the combo re-announces the same axis, which the scene ignores, so the two
+            // controls cannot disagree with each other.
+            RenderScene.UpAxis now = scene.upAxis();
+            if (now != null) {
+                upAxis.setSelectedItem(now);
+            }
+            fitAllCamera.run();
+        });
         controls.add(reset);
         controls.add(fit);
         controls.add(coordinateColors);
         controls.add(faces);
         controls.add(edges);
         controls.add(vertices);
+        controls.add(upAxis);
+        controls.add(flip);
         controls.add(visibility);
 
         JPanel editRow = new JPanel();

@@ -31,6 +31,7 @@ import static org.lwjgl.glfw.GLFW.GLFW_KEY_E;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_F;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_R;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_SPACE;
+import static org.lwjgl.glfw.GLFW.GLFW_KEY_U;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_UP;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_V;
 import static org.lwjgl.glfw.GLFW.GLFW_MOUSE_BUTTON_LEFT;
@@ -160,6 +161,11 @@ public class JTGeometryViewer {
                 bounds);
     }
 
+    private static String upAxisName(RenderScene scene) {
+        RenderScene.UpAxis axis = scene.upAxis();
+        return axis == null ? "custom" : axis.label();
+    }
+
     private static float finite(float value) {
         return Float.isFinite(value) ? value : 0.0f;
     }
@@ -247,6 +253,12 @@ public class JTGeometryViewer {
                 case GLFW_KEY_V -> options = options.withVertices(!options.vertices());
                 case GLFW_KEY_R -> camera.reset();
                 case GLFW_KEY_A -> renderer.fitAll(camera);
+                case GLFW_KEY_U -> {
+                    if (renderScene != null) {
+                        renderScene.flipUpsideDown();
+                        System.out.println("Flipped: " + upAxisName(renderScene));
+                    }
+                }
                 case GLFW_KEY_UP -> {
                     if (renderScene != null) {
                         renderScene.selectNext(-1);

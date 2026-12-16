@@ -59,6 +59,7 @@ public final class SwtViewer {
     private final Label status;
 
     private final List<JtSnapshot> open = new ArrayList<>();
+    private final List<MenuItem> upAxisItems = new ArrayList<>();
     private VoyagerView view;
 
     public static void main(String[] args) {
@@ -135,6 +136,30 @@ public final class SwtViewer {
                 view.viewer().resetView();
             }
         });
+        Menu upAxisMenu = new Menu(shell, SWT.DROP_DOWN);
+        MenuItem upAxisCascade = new MenuItem(viewMenu, SWT.CASCADE);
+        upAxisCascade.setText("&Up axis");
+        upAxisCascade.setMenu(upAxisMenu);
+        for (RenderScene.UpAxis axis : RenderScene.UpAxis.values()) {
+            MenuItem item = new MenuItem(upAxisMenu, SWT.RADIO);
+            item.setText(axis.label());
+            item.setData(axis);
+            item.addListener(SWT.Selection, event -> {
+                if (view != null && item.getSelection()) {
+                    view.scene().setUpAxis(axis);
+                    view.viewer().fitAll();
+                }
+            });
+            upAxisItems.add(item);
+        }
+        new MenuItem(viewMenu, SWT.SEPARATOR);
+        menuItem(viewMenu, "&Flip upside down", 0, event -> {
+            if (view != null) {
+                view.scene().flipUpsideDown();
+                view.viewer().fitAll();
+                syncUpAxisMenu();
+            }
+        });
         Menu help = new Menu(shell, SWT.DROP_DOWN);
         MenuItem helpCascade = new MenuItem(bar, SWT.CASCADE);
         helpCascade.setText("&Help");
@@ -206,6 +231,7 @@ public final class SwtViewer {
                 C           colour by coordinates
                 R           reset the camera
                 A           fit the scene to the window
+                U           flip the model upside down
                 space       toggle the selected node
                 up/down     select the next node""");
         box.open();
@@ -231,6 +257,7 @@ public final class SwtViewer {
             }
             view = new VoyagerView(content, SWT.NONE, scene);
             content.layout(true, true);
+            syncUpAxisMenu();
             shell.setText("Voyager (SWT) - " + file.getFileName());
             status.setText(snapshot.nodes().size() + " nodes from " + file.getFileName());
             return null;
@@ -239,6 +266,17 @@ public final class SwtViewer {
             String reason = failure.getMessage() == null ? failure.toString() : failure.getMessage();
             report("Could not open " + file + ": " + reason);
             return reason;
+        }
+    }
+
+    /**
+     * Marks the menu item that matches the open scene. A new file starts with no orientation, and a
+     * flip from the 3D view's keyboard changes the scene without asking the menu.
+     */
+    private void syncUpAxisMenu() {
+        RenderScene.UpAxis axis = view == null ? null : view.scene().upAxis();
+        for (MenuItem item : upAxisItems) {
+            item.setSelection(item.getData() == axis);
         }
     }
 

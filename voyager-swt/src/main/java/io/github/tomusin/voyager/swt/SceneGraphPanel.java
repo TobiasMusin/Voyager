@@ -55,6 +55,7 @@ public final class SceneGraphPanel extends Composite {
     private Label detailsLabel;
     private Label statusLabel;
     private Combo moveStep;
+    private Combo upAxis;
 
     private boolean applyingSceneChange;
     private Color selectedColor;
@@ -330,7 +331,9 @@ public final class SceneGraphPanel extends Composite {
 
     private void createControls() {
         Composite actions = new Composite(this, SWT.NONE);
-        actions.setLayout(new GridLayout(5, true));
+        GridLayout actionsLayout = new GridLayout(7, true);
+        actionsLayout.marginWidth = 0;
+        actions.setLayout(actionsLayout);
         actions.setLayoutData(fillHorizontally());
 
         Button visibility = new Button(actions, SWT.PUSH);
@@ -361,6 +364,39 @@ public final class SceneGraphPanel extends Composite {
             }
         });
 
+        // A file says how its parts sit relative to each other, not which way the thing being modelled
+        // stands, so the viewer has to be told. Both controls turn the scene rather than the camera, so
+        // the 3D view, any other view of the scene, and the camera framing all follow along.
+        new Label(actions, SWT.NONE).setText("Up axis");
+        upAxis = new Combo(actions, SWT.READ_ONLY);
+        String[] axisLabels = new String[RenderScene.UpAxis.values().length];
+        for (int i = 0; i < axisLabels.length; i++) {
+            axisLabels[i] = RenderScene.UpAxis.values()[i].label();
+        }
+        upAxis.setItems(axisLabels);
+        upAxis.setToolTipText("Which axis of the file points up in the world it was modelled in");
+        selectUpAxis();
+        upAxis.addListener(SWT.Selection, event -> {
+            int chosen = upAxis.getSelectionIndex();
+            if (chosen >= 0) {
+                scene.setUpAxis(RenderScene.UpAxis.values()[chosen]);
+                if (cameraFit != null) {
+                    cameraFit.run();
+                }
+            }
+        });
+
+        Button flip = new Button(actions, SWT.PUSH);
+        flip.setText("Flip upside down");
+        flip.setToolTipText("Turn the model over, whichever way up it was set");
+        flip.addListener(SWT.Selection, event -> {
+            scene.flipUpsideDown();
+            selectUpAxis();
+            if (cameraFit != null) {
+                cameraFit.run();
+            }
+        });
+
         Composite move = new Composite(this, SWT.NONE);
         GridLayout moveLayout = new GridLayout(8, true);
         moveLayout.marginWidth = 0;
@@ -378,6 +414,12 @@ public final class SceneGraphPanel extends Composite {
             button.setText(axis[0]);
             button.addListener(SWT.Selection, event -> nudge(axis));
         }
+    }
+
+    /** Puts the combo in step with the scene, which matters after a flip or a host's own call. */
+    private void selectUpAxis() {
+        RenderScene.UpAxis axis = scene.upAxis();
+        upAxis.select(axis == null ? -1 : axis.ordinal());
     }
 
     private void nudge(String[] axis) {
@@ -424,6 +466,8 @@ public final class SceneGraphPanel extends Composite {
         detailsLabel.setText(selected == null ? " " : detailsFor(selected));
         int edits = scene.editCount();
         statusLabel.setText(edits == 0 ? "No edits" : edits + (edits == 1 ? " edited node" : " edited nodes"));
+        // A flip from the 3D view's keyboard, or a host calling setUpAxis itself, has to show here too.
+        selectUpAxis();
         for (TreeItem item : tree.getItems()) {
             applyToSubtree(item);
         }

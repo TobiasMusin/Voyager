@@ -34,6 +34,52 @@ public record Matrix4x4f(float m00, float m10, float m20, float m30,
     }
 
     /**
+     * A turn of {@code degrees} about the x axis, right-handed: looking down the axis towards the
+     * origin, a positive angle turns counter-clockwise.
+     */
+    public static Matrix4x4f rotationX(float degrees) {
+        float cosine = cosOf(Math.toRadians(degrees));
+        float sine = sinOf(Math.toRadians(degrees));
+        return new Matrix4x4f(1, 0, 0, 0, 0, cosine, sine, 0, 0, minus(sine), cosine, 0, 0, 0, 0, 1);
+    }
+
+    /** A turn of {@code degrees} about the y axis. See {@link #rotationX(float)}. */
+    public static Matrix4x4f rotationY(float degrees) {
+        float cosine = cosOf(Math.toRadians(degrees));
+        float sine = sinOf(Math.toRadians(degrees));
+        return new Matrix4x4f(cosine, 0, minus(sine), 0, 0, 1, 0, 0, sine, 0, cosine, 0, 0, 0, 0, 1);
+    }
+
+    /** A turn of {@code degrees} about the z axis. See {@link #rotationX(float)}. */
+    public static Matrix4x4f rotationZ(float degrees) {
+        float cosine = cosOf(Math.toRadians(degrees));
+        float sine = sinOf(Math.toRadians(degrees));
+        return new Matrix4x4f(cosine, sine, 0, 0, minus(sine), cosine, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
+    }
+
+    /**
+     * The cosine of a right angle is not zero but a residue of about 1e-16, and the sine of no turn
+     * is negative zero. Both would make a quarter turn compare unequal to the same turn written out
+     * by hand, so the residue is snapped away: a right angle means an exact 0, 1 or -1.
+     */
+    private static float cosOf(double radians) {
+        return snap((float) Math.cos(radians));
+    }
+
+    private static float sinOf(double radians) {
+        return snap((float) Math.sin(radians));
+    }
+
+    private static float snap(float value) {
+        return Math.abs(value) < 1.0e-7f ? 0.0f : value;
+    }
+
+    /** Negating zero gives negative zero, which a record of floats compares unequal to zero. */
+    private static float minus(float value) {
+        return value == 0.0f ? 0.0f : -value;
+    }
+
+    /**
      * Returns {@code this * other}: applying the result to a point applies {@code other} first,
      * then this matrix. Composing a node's transform with its parent's is therefore
      * {@code parent.localTransform().multiply(child.localTransform())}.

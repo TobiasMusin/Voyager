@@ -301,6 +301,34 @@ class RenderSceneTest {
         }
     }
 
+    /**
+     * The scene's orientation is a statement about the model, not about the file: it turns what is
+     * drawn while leaving everything the file said - and therefore any export - exactly as it was.
+     */
+    @Test
+    void turningTheSceneTurnsTheDrawTransformButNotTheFile() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = sceneOf(snapshot);
+            RenderSceneNode node = scene.nodes().stream()
+                    .filter(candidate -> candidate.mesh() != null)
+                    .findFirst()
+                    .orElseThrow(() -> new AssertionError("the fixture has no geometry"));
+
+            Matrix4x4f fileTransform = node.fileDisplayTransform();
+            assertEquals(fileTransform, scene.modelTransform(node),
+                    "with no orientation the scene draws what the file stores");
+
+            scene.setOrientation(RenderScene.UpAxis.Z.orientation());
+
+            assertEquals(RenderScene.UpAxis.Z.orientation().multiply(fileTransform), scene.modelTransform(node),
+                    "the orientation is not applied above the transform from the file");
+            assertEquals(fileTransform, node.fileDisplayTransform(),
+                    "turning the view must not rewrite what the file said");
+            assertEquals(fileTransform, node.sourceNode().fileWorldTransform(),
+                    "turning the view must not rewrite the session");
+        }
+    }
+
     @Test
     void resettingANodeAndDiscardingEditsRestoresTheFile() throws IOException {
         try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {

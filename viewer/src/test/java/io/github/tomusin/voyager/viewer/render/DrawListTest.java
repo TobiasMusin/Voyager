@@ -151,6 +151,33 @@ class DrawListTest {
         assertEquals(6.0f, list.sizeZ(), 1e-5f);
     }
 
+    /**
+     * The camera frames the draw list, so the scene's orientation has to reach the bounds or a turned
+     * model would be framed for the way it used to stand.
+     */
+    @Test
+    void theBoundsFollowTheScenesOrientation() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            DrawList upright = DrawList.from(scene);
+            assertTrue(upright.sizeY() > upright.sizeZ(),
+                    "the fixture is tall in y, which is what makes the test worth running");
+
+            scene.setOrientation(RenderScene.UpAxis.Z.orientation());
+            DrawList turned = DrawList.from(scene);
+
+            assertEquals(upright.sizeZ(), turned.sizeY(), 1e-3f,
+                    "turning Z up has to move the file's z extent onto the screen's y");
+            assertEquals(upright.sizeY(), turned.sizeZ(), 1e-3f);
+            assertEquals(upright.sizeX(), turned.sizeX(), 1e-3f);
+            assertEquals(upright.extent(), turned.extent(), 1e-3f, "the camera scale must not drift");
+
+            scene.setOrientation(RenderScene.UpAxis.NEGATIVE_Y.orientation());
+            DrawList flipped = DrawList.from(scene);
+            assertEquals(-upright.centerY(), flipped.centerY(), 1e-3f, "flipping moves the centre off the top");
+        }
+    }
+
     @Test
     void shaderConstantsAreBakedIntoTheSource() {
         DrawList list = new DrawList(List.of(), 1.5f, -2.5f, 3.0f, 40.0f);

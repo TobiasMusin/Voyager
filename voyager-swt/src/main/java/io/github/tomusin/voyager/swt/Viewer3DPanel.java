@@ -351,6 +351,10 @@ public final class Viewer3DPanel extends Canvas
             }
             case 'r' -> resetView();
             case 'a' -> fitAll();
+            case 'u' -> {
+                scene.flipUpsideDown();
+                fitAll();
+            }
             case ' ' -> scene.toggleSelectedVisibility();
             default -> {
                 switch (event.keyCode) {

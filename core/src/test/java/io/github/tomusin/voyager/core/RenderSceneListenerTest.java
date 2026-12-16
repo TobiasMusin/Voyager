@@ -3,6 +3,7 @@ package io.github.tomusin.voyager.core;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -114,6 +115,33 @@ class RenderSceneListenerTest {
             fixture.scene.discardAllEdits();
             assertEquals(List.of(Change.Kind.EDITS_DISCARDED), kinds(fixture.changes));
             assertNull(fixture.changes.getFirst().node(), "the change covers the whole scene");
+        } finally {
+            fixture.snapshot.close();
+        }
+    }
+
+    /**
+     * Turning the scene is a whole-scene change: a tree panel need not refresh, but the renderer and
+     * the camera do, so exactly one announcement with no node has to arrive - and none at all when
+     * the caller asks for the orientation the scene already has.
+     */
+    @Test
+    void turningTheSceneAnnouncesOnceAndIsSilentWhenNothingChanges() {
+        Fixture fixture = fixture(null);
+        try {
+            assertEquals(Matrix4x4f.IDENTITY, fixture.scene.orientation(), "a fresh scene draws the file as stored");
+
+            fixture.scene.setOrientation(RenderScene.UpAxis.Z.orientation());
+            fixture.scene.setOrientation(RenderScene.UpAxis.Z.orientation());
+            assertEquals(List.of(Change.Kind.ORIENTATION), kinds(fixture.changes));
+            assertNull(fixture.changes.getFirst().node(), "the change covers the whole scene");
+            assertEquals(RenderScene.UpAxis.Z.orientation(), fixture.scene.orientation());
+
+            fixture.changes.clear();
+            fixture.scene.setOrientation(Matrix4x4f.IDENTITY);
+            assertEquals(List.of(Change.Kind.ORIENTATION), kinds(fixture.changes));
+
+            assertThrows(NullPointerException.class, () -> fixture.scene.setOrientation(null));
         } finally {
             fixture.snapshot.close();
         }

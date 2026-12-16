@@ -49,7 +49,56 @@ public final class RenderScene {
             /** A node's draw transform changed, through an edit or through a change in the file. */
             TRANSFORM,
             /** Edits were dropped from every node of every session. */
-            EDITS_DISCARDED
+            EDITS_DISCARDED,
+            /** The whole scene draws differently: the {@link RenderScene#orientation()} changed. */
+            ORIENTATION
+        }
+    }
+
+    /**
+     * Which way the thing a file models stands in the world it was modelled in.
+     *
+     * <p>CAD authors disagree: a JT file written by a Z-up modeller stores the height of the part in
+     * z, and drawing it with world +Y up hangs it upside down. Choosing the axis here turns the scene
+     * by the matrix that brings that axis to +Y, which is the only thing a viewer can do about it —
+     * the file itself carries no answer unless it stores an upright matrix, which most do not.</p>
+     */
+    public enum UpAxis {
+        /** World +Y is up: what a viewer draws without turning anything. */
+        Y("Y up", Matrix4x4f.IDENTITY),
+        /** World -Y is up: the same part turned over. */
+        NEGATIVE_Y("Y down", Matrix4x4f.rotationX(180.0f)),
+        /** World +Z is up, the usual convention for a CAD model. */
+        Z("Z up", Matrix4x4f.rotationX(-90.0f)),
+        /** World -Z is up. */
+        NEGATIVE_Z("Z down", Matrix4x4f.rotationX(90.0f));
+
+        private final String label;
+        private final Matrix4x4f orientation;
+
+        UpAxis(String label, Matrix4x4f orientation) {
+            this.label = label;
+            this.orientation = orientation;
+        }
+
+        /** Human-readable name for a picker. */
+        public String label() {
+            return label;
+        }
+
+        /** The matrix that brings this axis to world +Y. */
+        public Matrix4x4f orientation() {
+            return orientation;
+        }
+
+        /** The same axis taken the other way round, which is what "flip upside down" means. */
+        public UpAxis opposite() {
+            return switch (this) {
+                case Y -> NEGATIVE_Y;
+                case NEGATIVE_Y -> Y;
+                case Z -> NEGATIVE_Z;
+                case NEGATIVE_Z -> Z;
+            };
         }
     }
 
@@ -57,6 +106,7 @@ public final class RenderScene {
     private final List<RenderSceneNode> roots;
     private final List<Consumer<Change>> listeners = new CopyOnWriteArrayList<>();
     private RenderSceneNode selectedNode;
+    private Matrix4x4f orientation = Matrix4x4f.IDENTITY;
 
     private RenderScene(List<SceneSession> sessions) {
         this.sessions = List.copyOf(sessions);
@@ -85,6 +135,8 @@ public final class RenderScene {
                 if (!isSceneGraphNode(sourceRoot) || instanced.contains(sourceRoot.objectId())) {
                     continue;
                 }
+                // The scene's own orientation is folded in where a node is read rather than here, so
+                // changing it never has to rebuild the tree or disturb the selection.
                 scene.roots.add(buildNode(scene, source, sourceRoot, meshes, new HashSet<>(),
                         Matrix4x4f.IDENTITY, null));
             }
@@ -259,6 +311,69 @@ public final class RenderScene {
      */
     public synchronized Matrix4x4f modelTransform(RenderSceneNode node) {
         return node.modelTransform();
+    }
+
+    /**
+     * How the whole scene is turned on the way to the screen: {@link Matrix4x4f#IDENTITY} unless
+     * someone says otherwise.
+     *
+     * <p>A JT file says where its parts sit relative to each other; it does not say which way the
+     * thing being modelled stands in the world. The file's own up axis is a convention of whoever
+     * modelled it, and a viewer that draws world +Y up will hang an assembly modelled Z-up upside
+     * down. This matrix is where that convention is settled: it is applied to every node, above the
+     * transforms the file stores and below nothing else.</p>
+     *
+     * <p>It belongs to the scene rather than to the camera because it is a statement about the model,
+     * not about where the eye is: orbiting afterwards still orbits the turned model, and a host that
+     * knows its files are Z-up can set it once per file. It is deliberately not applied to what an
+     * export writes out — {@link RenderSceneNode#fileDisplayTransform()} and the session's transforms
+     * stay exactly as the file has them.</p>
+     */
+    public synchronized Matrix4x4f orientation() {
+        return orientation;
+    }
+
+    /**
+     * Turns the whole scene, and tells the listeners. Passing {@link Matrix4x4f#IDENTITY} draws the
+     * file exactly as it stores itself.
+     */
+    public synchronized void setOrientation(Matrix4x4f orientation) {
+        Matrix4x4f wanted = Objects.requireNonNull(orientation, "orientation");
+        if (wanted.equals(this.orientation)) {
+            return;
+        }
+        this.orientation = wanted;
+        notifyListeners(new Change(Change.Kind.ORIENTATION, null));
+    }
+
+    /**
+     * The {@link UpAxis} the scene is drawn with, or null when the orientation is a turn the picker
+     * does not offer.
+     */
+    public synchronized UpAxis upAxis() {
+        for (UpAxis axis : UpAxis.values()) {
+            if (axis.orientation().equals(orientation)) {
+                return axis;
+            }
+        }
+        return null;
+    }
+
+    /** Chooses one of the four offered axes. Equivalent to {@code setOrientation(axis.orientation())}. */
+    public synchronized void setUpAxis(UpAxis axis) {
+        setOrientation(Objects.requireNonNull(axis, "axis").orientation());
+    }
+
+    /**
+     * Hands the model over: the top becomes the bottom. For any of the four offered axes this is
+     * exactly that axis taken the other way round; for an orientation a host set by hand it is a turn
+     * of 180 degrees about the world x axis.
+     */
+    public synchronized void flipUpsideDown() {
+        UpAxis axis = upAxis();
+        setOrientation(axis == null
+                ? Matrix4x4f.rotationX(180.0f).multiply(orientation)
+                : axis.opposite().orientation());
     }
 
     /**
