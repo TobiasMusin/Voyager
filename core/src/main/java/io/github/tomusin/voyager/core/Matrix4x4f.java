@@ -58,6 +58,16 @@ public record Matrix4x4f(float m00, float m10, float m20, float m30,
     }
 
     /**
+     * A uniform enlargement by {@code factor}: every coordinate is multiplied by it, so a length of
+     * one unit becomes a length of {@code factor} units. Used to interpret a file written in one unit
+     * as a scene measured in another; see
+     * {@link io.github.tomusin.voyager.core.hub.RenderScene#setModelScale(float)}.
+     */
+    public static Matrix4x4f scale(float factor) {
+        return new Matrix4x4f(factor, 0, 0, 0, 0, factor, 0, 0, 0, 0, factor, 0, 0, 0, 0, 1);
+    }
+
+    /**
      * The cosine of a right angle is not zero but a residue of about 1e-16, and the sine of no turn
      * is negative zero. Both would make a quarter turn compare unequal to the same turn written out
      * by hand, so the residue is snapped away: a right angle means an exact 0, 1 or -1.

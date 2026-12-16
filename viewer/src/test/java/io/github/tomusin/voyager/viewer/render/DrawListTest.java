@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.JtSnapshot;
 import io.github.tomusin.voyager.core.Matrix4x4f;
+import io.github.tomusin.voyager.core.Units;
 import io.github.tomusin.voyager.core.hub.SceneSession;
 import io.github.tomusin.voyager.core.hub.RenderMesh;
 import io.github.tomusin.voyager.core.hub.RenderScene;
@@ -175,6 +176,26 @@ class DrawListTest {
             scene.setOrientation(RenderScene.UpAxis.NEGATIVE_Y.orientation());
             DrawList flipped = DrawList.from(scene);
             assertEquals(-upright.centerY(), flipped.centerY(), 1e-3f, "flipping moves the centre off the top");
+        }
+    }
+
+    /**
+     * The camera frames the draw list, so the scene's scale has to reach the bounds or a model shown
+     * in metres would be framed as if it were millimetres.
+     */
+    @Test
+    void theBoundsFollowTheScenesScale() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            DrawList asFile = DrawList.from(scene);
+
+            scene.setModelScale(Units.METRE.factorTo(Units.MILLIMETRE));
+            DrawList scaled = DrawList.from(scene);
+
+            assertEquals(1000.0f * asFile.extent(), scaled.extent(), 1e-2f,
+                    "the camera scale must follow the unit the model is shown in");
+            assertEquals(1000.0f * asFile.centerX(), scaled.centerX(), 1e-2f);
+            assertEquals(1000.0f * asFile.sizeY(), scaled.sizeY(), 1e-2f);
         }
     }
 

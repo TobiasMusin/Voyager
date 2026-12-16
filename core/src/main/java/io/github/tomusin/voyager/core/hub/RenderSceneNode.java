@@ -158,18 +158,25 @@ public final class RenderSceneNode {
     }
 
     /**
-     * The matrix the mesh is drawn with: the scene's {@link RenderScene#orientation()} on top of the
-     * transform this node is displayed under, on top of the viewer's move.
+     * The matrix the mesh is drawn with: the scene's {@link RenderScene#modelScale()} on top of its
+     * {@link RenderScene#orientation()}, on top of the transform this node is displayed under, on top
+     * of the viewer's move.
      *
      * <p>The transform is composed along the path this node is displayed under rather than read from
      * the file, because the file stores one world matrix per node while a part reached through several
      * instances draws in several places at once.</p>
+     *
+     * <p>The scale is a uniform multiplier above everything, so it costs one matrix per node per frame
+     * and nothing per vertex, and everything that reads this matrix - bounds, framing, picking - is in
+     * scene units automatically.</p>
      */
     public Matrix4x4f modelTransform() {
         Matrix4x4f delta = session.editTransform(sourceNode.id());
         Matrix4x4f world = delta == null ? displayWorldTransform : displayWorldTransform.multiply(delta);
         Matrix4x4f orientation = scene.orientation();
-        return orientation.isIdentity() ? world : orientation.multiply(world);
+        Matrix4x4f turned = orientation.isIdentity() ? world : orientation.multiply(world);
+        float scale = scene.modelScale();
+        return scale == 1.0f ? turned : Matrix4x4f.scale(scale).multiply(turned);
     }
 
     /** The transform composed from the file alone, without the viewer's move or the scene's orientation. */

@@ -24,6 +24,7 @@ import org.eclipse.swt.widgets.Tree;
 import org.eclipse.swt.widgets.TreeItem;
 
 import io.github.tomusin.voyager.core.Attributes;
+import io.github.tomusin.voyager.core.Units;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 
@@ -56,6 +57,7 @@ public final class SceneGraphPanel extends Composite {
     private Label statusLabel;
     private Combo moveStep;
     private Combo upAxis;
+    private Combo fileUnit;
 
     private boolean applyingSceneChange;
     private Color selectedColor;
@@ -331,7 +333,7 @@ public final class SceneGraphPanel extends Composite {
 
     private void createControls() {
         Composite actions = new Composite(this, SWT.NONE);
-        GridLayout actionsLayout = new GridLayout(7, true);
+        GridLayout actionsLayout = new GridLayout(9, true);
         actionsLayout.marginWidth = 0;
         actions.setLayout(actionsLayout);
         actions.setLayoutData(fillHorizontally());
@@ -397,6 +399,27 @@ public final class SceneGraphPanel extends Composite {
             }
         });
 
+        // A file carries bare numbers and does not reliably say what they mean, so the viewer has to be
+        // told. The scale is a display setting only: what the file said, and any export, stay as they are.
+        new Label(actions, SWT.NONE).setText("File unit");
+        fileUnit = new Combo(actions, SWT.READ_ONLY);
+        String[] unitLabels = new String[UNITS.length];
+        for (int i = 0; i < unitLabels.length; i++) {
+            unitLabels[i] = UNITS[i].label();
+        }
+        fileUnit.setItems(unitLabels);
+        fileUnit.setToolTipText("What one number in the file means. Scaling the view does not change what an export writes");
+        selectFileUnit();
+        fileUnit.addListener(SWT.Selection, event -> {
+            int chosen = fileUnit.getSelectionIndex();
+            if (chosen >= 0) {
+                scene.setModelScale(UNITS[chosen].factorTo(Units.MILLIMETRE));
+                if (cameraFit != null) {
+                    cameraFit.run();
+                }
+            }
+        });
+
         Composite move = new Composite(this, SWT.NONE);
         GridLayout moveLayout = new GridLayout(8, true);
         moveLayout.marginWidth = 0;
@@ -420,6 +443,26 @@ public final class SceneGraphPanel extends Composite {
     private void selectUpAxis() {
         RenderScene.UpAxis axis = scene.upAxis();
         upAxis.select(axis == null ? -1 : axis.ordinal());
+    }
+
+    /**
+     * The units offered in the picker: the metric ones a CAD file is likely to use, plus the inch
+     * family. A file in any other unit is served by leaving this on millimetre and having the host set
+     * the scale itself.
+     */
+    private static final Units[] UNITS = {Units.MICROMETRE, Units.MILLIMETRE, Units.CENTIMETRE,
+            Units.METRE, Units.THOU, Units.INCH, Units.FOOT};
+
+    /** Puts the combo in step with the scene, which matters after a host's own call. */
+    private void selectFileUnit() {
+        float scale = scene.modelScale();
+        for (int i = 0; i < UNITS.length; i++) {
+            if (UNITS[i].factorTo(Units.MILLIMETRE) == scale) {
+                fileUnit.select(i);
+                return;
+            }
+        }
+        fileUnit.select(-1);
     }
 
     private void nudge(String[] axis) {
@@ -468,6 +511,7 @@ public final class SceneGraphPanel extends Composite {
         statusLabel.setText(edits == 0 ? "No edits" : edits + (edits == 1 ? " edited node" : " edited nodes"));
         // A flip from the 3D view's keyboard, or a host calling setUpAxis itself, has to show here too.
         selectUpAxis();
+        selectFileUnit();
         for (TreeItem item : tree.getItems()) {
             applyToSubtree(item);
         }

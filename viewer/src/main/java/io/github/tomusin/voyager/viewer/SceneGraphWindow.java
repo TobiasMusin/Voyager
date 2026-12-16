@@ -8,6 +8,7 @@ import java.awt.event.WindowEvent;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.function.Consumer;
 
@@ -33,6 +34,7 @@ import javax.swing.tree.DefaultMutableTreeNode;
 import javax.swing.tree.DefaultTreeCellRenderer;
 
 import io.github.tomusin.voyager.core.Attributes;
+import io.github.tomusin.voyager.core.Units;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.hub.SceneFiles;
@@ -40,6 +42,17 @@ import io.github.tomusin.voyager.core.hub.SceneSession;
 
 /** Swing control surface for inspecting and controlling the retained render scene. */
 final class SceneGraphWindow {
+    /**
+     * The units offered in the picker: the metric ones a CAD file is likely to use, plus the inch
+     * family. A file in any other unit is served by leaving this on millimetre and setting the scale
+     * on the scene directly.
+     */
+    private static final Units[] FILE_UNITS = {Units.MICROMETRE, Units.MILLIMETRE, Units.CENTIMETRE,
+            Units.METRE, Units.THOU, Units.INCH, Units.FOOT};
+    private static final String[] FILE_UNIT_LABELS = Arrays.stream(FILE_UNITS)
+            .map(Units::label)
+            .toArray(String[]::new);
+
     private volatile JFrame frame;
     private Consumer<RenderScene.Change> sceneListener;
 
@@ -92,6 +105,20 @@ final class SceneGraphWindow {
             scene.select(node);
         });
 
+        // A file carries bare numbers and does not reliably say what they mean, so the viewer has to be
+        // told. The scale is a display setting only: what the file said, and any export, stay as they are.
+        // Built here rather than with the other controls because the refresh below keeps it in step with
+        // a scale set elsewhere.
+        JComboBox<String> fileUnit = new JComboBox<>(FILE_UNIT_LABELS);
+        fileUnit.setToolTipText("What one number in the file means. Scaling the view does not change what an export writes");
+        fileUnit.addActionListener(event -> {
+            int chosen = fileUnit.getSelectedIndex();
+            if (chosen >= 0 && FILE_UNITS[chosen].factorTo(Units.MILLIMETRE) != scene.modelScale()) {
+                scene.setModelScale(FILE_UNITS[chosen].factorTo(Units.MILLIMETRE));
+                fitAllCamera.run();
+            }
+        });
+
         // Everything that changes the hub has to refresh the tree, the labels and the status line,
         // because the drawing is now driven by the same edits an export writes. The scene reports the
         // changes, so no button has to remember to refresh anything, and a change made elsewhere -
@@ -101,11 +128,13 @@ final class SceneGraphWindow {
             selection.setText(selected == null ? "No node selected" : selected.label());
             int edits = scene.editCount();
             status.setText(edits == 0 ? "No edits" : edits + (edits == 1 ? " edited node" : " edited nodes"));
+            selectFileUnit(scene, fileUnit);
             tree.repaint();
         };
         // A change can arrive from the viewer's window thread, so hop onto the Swing thread.
         sceneListener = change -> SwingUtilities.invokeLater(refresh);
         scene.addListener(sceneListener);
+        selectFileUnit(scene, fileUnit);
         frame.addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosed(WindowEvent event) {
@@ -186,6 +215,7 @@ final class SceneGraphWindow {
         controls.add(upAxis);
         controls.add(flip);
         controls.add(visibility);
+        controls.add(fileUnit);
 
         JPanel editRow = new JPanel();
         editRow.add(move);
@@ -263,6 +293,21 @@ final class SceneGraphWindow {
      */
     private static Path suggestedTarget(SceneSession session) {
         return SceneFiles.suggestedTarget(session);
+    }
+
+    /**
+     * Puts the unit combo in step with the scene, which matters after a host set the scale itself. A
+     * scale the picker does not offer leaves nothing selected rather than showing a wrong unit.
+     */
+    private static void selectFileUnit(RenderScene scene, JComboBox<String> fileUnit) {
+        float scale = scene.modelScale();
+        for (int i = 0; i < FILE_UNITS.length; i++) {
+            if (FILE_UNITS[i].factorTo(Units.MILLIMETRE) == scale) {
+                fileUnit.setSelectedIndex(i);
+                return;
+            }
+        }
+        fileUnit.setSelectedIndex(-1);
     }
 
     private static DefaultMutableTreeNode createTreeNode(RenderSceneNode sceneNode) {

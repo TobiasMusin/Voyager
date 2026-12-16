@@ -53,7 +53,9 @@ public final class RenderScene {
             /** Edits were dropped from every node of every session. */
             EDITS_DISCARDED,
             /** The whole scene draws differently: the {@link RenderScene#orientation()} changed. */
-            ORIENTATION
+            ORIENTATION,
+            /** The whole scene draws differently: the {@link RenderScene#modelScale()} changed. */
+            SCALE
         }
     }
 
@@ -109,6 +111,7 @@ public final class RenderScene {
     private final List<Consumer<Change>> listeners = new CopyOnWriteArrayList<>();
     private RenderSceneNode selectedNode;
     private Matrix4x4f orientation = Matrix4x4f.IDENTITY;
+    private float modelScale = 1.0f;
 
     /**
      * Next node id to hand out. Monotonic for the life of the scene and never reused, so an id kept by
@@ -583,6 +586,47 @@ public final class RenderScene {
         setOrientation(axis == null
                 ? Matrix4x4f.rotationX(180.0f).multiply(orientation)
                 : axis.opposite().orientation());
+    }
+
+    /**
+     * How file coordinates become scene coordinates: 1.0 unless someone says otherwise.
+     *
+     * <p>A JT file carries bare numbers and does not reliably declare what they mean, so Voyager does
+     * not guess: it draws in <em>millimetres</em> and interprets a file's numbers through this one
+     * multiplier. A host that knows its files are metres sets {@code 1000.0f} - or writes
+     * {@link io.github.tomusin.voyager.core.Units#METRE}{@code .factorTo(Units.MILLIMETRE)} - once per
+     * file, and every length afterwards means millimetres.</p>
+     *
+     * <p>Every coordinate that crosses to or from a host is in <em>scene units</em>, meaning file units
+     * multiplied by this scale: camera pose, light positions, pick results, bounds, and the framing of
+     * {@link #modelTransform(RenderSceneNode)}. The scale is a transform, never a data edit:
+     * {@link RenderSceneNode#fileDisplayTransform()} and what a session exports stay exactly as the
+     * file has them, so a file imported at {@code 1000.0f} exports byte for byte as one imported at
+     * {@code 1.0f}.</p>
+     *
+     * <p>Float32 vertex and depth precision is comfortable while a model's extent sits roughly between
+     * 1e-3 and 1e6. A scale that pushes it outside that range brings back z-fighting and vertex wobble;
+     * the camera's near and far planes track the extent, so they cannot rescue a badly chosen scale.</p>
+     */
+    public synchronized float modelScale() {
+        return modelScale;
+    }
+
+    /**
+     * Says what a file's numbers mean, and tells the listeners. Passing 1.0 draws the file's numbers
+     * as millimetres.
+     *
+     * @throws IllegalArgumentException if {@code scale} is not a positive finite number
+     */
+    public synchronized void setModelScale(float scale) {
+        if (!(scale > 0.0f) || Float.isInfinite(scale)) {
+            throw new IllegalArgumentException("model scale must be a positive finite number, was " + scale);
+        }
+        if (scale == this.modelScale) {
+            return;
+        }
+        this.modelScale = scale;
+        notifyListeners(new Change(Change.Kind.SCALE, null));
     }
 
     /**
