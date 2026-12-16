@@ -22,6 +22,7 @@ import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.JtSnapshot;
 import io.github.tomusin.voyager.core.JtWriter;
 import io.github.tomusin.voyager.core.Matrix4x4f;
+import io.github.tomusin.voyager.core.NodeKind;
 import io.github.tomusin.voyager.core.export.GltfExporter;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
@@ -67,9 +68,68 @@ class RenderSceneTest {
     private static void assertSubtreeMirrorsTheHub(RenderSceneNode node) {
         assertEquals(node.sourceNode().objectId(), node.objectId());
         assertEquals(node.sourceNode().nodeType(), node.nodeType());
-        assertEquals(node.sourceNode().children().size(), node.children().size());
+        // The display tree drops the attribute records hanging off a node and hangs an instanced
+        // node's target under each instance, so the counts only agree once both rules are applied.
+        int expected = 0;
+        for (SceneSession.SceneNode sourceChild : node.sourceNode().children()) {
+            if (sourceChild.kind() != NodeKind.ATTRIBUTE) {
+                expected++;
+            }
+        }
+        if (node.sourceNode().instanceTarget() != null) {
+            expected++;
+        }
+        assertEquals(expected, node.children().size(), node.label() + " does not mirror the hub subtree");
         for (RenderSceneNode child : node.children()) {
             assertSubtreeMirrorsTheHub(child);
+        }
+    }
+
+    @Test
+    void theTreeHoldsTheAssemblyRatherThanEveryElementRecord() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = sceneOf(snapshot);
+            // The reader makes a node out of every element record, which is thousands of property
+            // atoms, materials and transform attributes beside the assembly. A tree shows the graph.
+            assertEquals(1, scene.roots().size(), "the fixture is one assembly");
+            assertTrue(scene.nodes().stream().noneMatch(node -> node.sourceNode().kind() == NodeKind.ATTRIBUTE),
+                    "an attribute record was listed as a graph node");
+            assertTrue(scene.nodes().size() < snapshot.nodeCount(),
+                    "the tree lists as many rows as the file has elements");
+        }
+    }
+
+    @Test
+    void anInstancedPartDrawsUnderEveryInstanceThatPlacesIt() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = sceneOf(snapshot);
+            List<RenderSceneNode> instances = scene.nodes().stream()
+                    .filter(node -> node.sourceNode().isInstance())
+                    .toList();
+            assertFalse(instances.isEmpty(), "the fixture has no instances");
+
+            boolean placed = false;
+            for (RenderSceneNode instance : instances) {
+                SceneSession.SceneNode target = instance.sourceNode().instanceTarget();
+                assertNotNull(target, instance.label() + " is an instance with no target");
+                RenderSceneNode shown = instance.children().stream()
+                        .filter(child -> child.objectId() == target.objectId())
+                        .findFirst()
+                        .orElseThrow(() -> new AssertionError(instance.label() + " does not show its target"));
+                assertEquals(instance.fileDisplayTransform(), shown.fileDisplayTransform(),
+                        "the target does not inherit the instance's placement");
+                if (!instance.fileDisplayTransform().isIdentity()) {
+                    placed = true;
+                }
+            }
+            assertTrue(placed, "no instance carries a placement, so the test proves nothing");
+
+            // The part definition itself is not a second, unplaced copy of the part.
+            List<Integer> instancedIds = instances.stream()
+                    .map(node -> node.sourceNode().instanceTarget().objectId())
+                    .toList();
+            assertTrue(scene.roots().stream().noneMatch(root -> instancedIds.contains(root.objectId())),
+                    "an instanced part definition is also shown as a root");
         }
     }
 
@@ -251,12 +311,14 @@ class RenderSceneTest {
                 RenderScene scene = sceneOf(snapshot);
                 RenderSceneNode moved = scene.nodes().stream().filter(RenderSceneNode::hasGeometry).findFirst()
                         .orElseThrow(() -> new AssertionError("the fixture has no geometry"));
-                RenderSceneNode hidden = scene.roots().stream()
-                        .filter(root -> !root.children().isEmpty())
-                        .filter(root -> !drawnIn(subtreeOf(root), scene.visibleGeometryNodes()).isEmpty())
-                        .filter(root -> !subtreeOf(root).contains(moved))
+                // A JT assembly is one root, so the node to hide has to be found deeper in the tree:
+                // any subtree that draws something and does not hold the moved node will do.
+                RenderSceneNode hidden = scene.nodes().stream()
+                        .filter(node -> !node.children().isEmpty())
+                        .filter(node -> !drawnIn(subtreeOf(node), scene.visibleGeometryNodes()).isEmpty())
+                        .filter(node -> !subtreeOf(node).contains(moved))
                         .findFirst()
-                        .orElseThrow(() -> new AssertionError("no root whose subtree holds a mesh"));
+                        .orElseThrow(() -> new AssertionError("no subtree that holds a mesh and not the moved node"));
 
                 expectedWorld = moved.sourceNode().worldTransform().multiply(Matrix4x4f.translation(10.0f, 0.0f,
                         0.0f));

@@ -22,14 +22,18 @@ public final class RenderSceneNode {
     private final String label;
     private final List<RenderSceneNode> children = new ArrayList<>();
     private final RenderMesh mesh;
+    private final Matrix4x4f displayWorldTransform;
+    private RenderSceneNode parent;
     private volatile boolean selected;
 
-    RenderSceneNode(RenderScene scene, SceneSession session, SceneNode sourceNode, RenderMesh mesh) {
+    RenderSceneNode(RenderScene scene, SceneSession session, SceneNode sourceNode, RenderMesh mesh,
+            Matrix4x4f displayWorldTransform) {
         this.scene = Objects.requireNonNull(scene, "scene");
         this.session = Objects.requireNonNull(session, "session");
         this.sourceNode = Objects.requireNonNull(sourceNode, "sourceNode");
         this.label = createLabel(sourceNode);
         this.mesh = mesh;
+        this.displayWorldTransform = Objects.requireNonNull(displayWorldTransform, "displayWorldTransform");
     }
 
     public SceneNode sourceNode() {
@@ -67,7 +71,14 @@ public final class RenderSceneNode {
 
     /** True unless the user hid this node or the file hid it (or either of them hid an ancestor). */
     public boolean visible() {
-        return sourceNode.visible();
+        // The display path, not the file's parent chain: a part definition sits outside the assembly
+        // in a JT file, so hiding the instance that places it has to hide the copy being drawn.
+        return sourceNode.visible() && (parent == null || parent.visible());
+    }
+
+    /** The node this one is displayed under, or {@code null} for a root of the forest. */
+    public RenderSceneNode parent() {
+        return parent;
     }
 
     /**
@@ -88,9 +99,19 @@ public final class RenderSceneNode {
      * The matrix the mesh is drawn with. Mesh vertices are stored in the node's own space, so this
      * is what places them in the scene; it folds the viewer's move on top of the transform the file
      * stores.
+     *
+     * <p>The transform is composed along the path this node is displayed under rather than read from
+     * the file, because the file stores one world matrix per node while a part reached through several
+     * instances draws in several places at once.</p>
      */
     public Matrix4x4f modelTransform() {
-        return sourceNode.worldTransform();
+        Matrix4x4f delta = session.editTransform(sourceNode.id());
+        return delta == null ? displayWorldTransform : displayWorldTransform.multiply(delta);
+    }
+
+    /** The transform composed from the file alone, without the viewer's move. */
+    public Matrix4x4f fileDisplayTransform() {
+        return displayWorldTransform;
     }
 
     public boolean selected() {
@@ -103,6 +124,7 @@ public final class RenderSceneNode {
 
     void addChild(RenderSceneNode child) {
         children.add(Objects.requireNonNull(child, "child"));
+        child.parent = this;
     }
 
     private static String createLabel(SceneNode node) {

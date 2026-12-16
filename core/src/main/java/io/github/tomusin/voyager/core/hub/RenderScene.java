@@ -1,13 +1,18 @@
 package io.github.tomusin.voyager.core.hub;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
 import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.NodeId;
+import io.github.tomusin.voyager.core.NodeKind;
 import io.github.tomusin.voyager.core.geometry.MeshView;
 import io.github.tomusin.voyager.core.hub.SceneSession.SceneNode;
 
@@ -71,11 +76,52 @@ public final class RenderScene {
         // to in order to report a change to it.
         RenderScene scene = new RenderScene(sources);
         for (SceneSession source : sources) {
+            Set<Integer> instanced = instanceTargetIds(source);
+            // One tessellation per hub node, shared by every place the tree reaches it, so a part
+            // instanced forty times uploads once.
+            Map<NodeId, RenderMesh> meshes = new HashMap<>();
             for (SceneNode sourceRoot : source.roots()) {
-                scene.roots.add(buildNode(scene, source, sourceRoot));
+                if (!isSceneGraphNode(sourceRoot) || instanced.contains(sourceRoot.objectId())) {
+                    continue;
+                }
+                scene.roots.add(buildNode(scene, source, sourceRoot, meshes, new HashSet<>(),
+                        Matrix4x4f.IDENTITY));
             }
         }
         return scene;
+    }
+
+    /**
+     * Whether a hub node belongs to the graph a person reads.
+     *
+     * <p>The reader makes a node out of every element record it parses, so a hub read from a JT file
+     * also holds the property atoms, materials and transform attributes attached to that graph. They
+     * answer questions about a node; they are not nodes of it, and a tree that listed them would show
+     * thousands of rows of metadata beside the assembly. {@code JtSceneWriter} applies the same rule
+     * when it writes a file back out.</p>
+     */
+    private static boolean isSceneGraphNode(SceneNode node) {
+        return node.kind() != NodeKind.ATTRIBUTE;
+    }
+
+    /**
+     * The object ids that at least one instance of this session points at.
+     *
+     * <p>A JT file keeps a part definition outside the assembly and hangs an instance off the
+     * assembly for each copy. The reader has no edge to follow from the instance to the part, so the
+     * part is left with no parent and appears as a root of its own. Showing it there would draw an
+     * unplaced copy of every part at the origin next to the copies the instances place, so a part that
+     * is instanced is shown only through its instances.</p>
+     */
+    private static Set<Integer> instanceTargetIds(SceneSession session) {
+        Set<Integer> targets = new HashSet<>();
+        for (SceneNode node : session.nodes()) {
+            SceneNode target = node.instanceTarget();
+            if (target != null) {
+                targets.add(target.objectId());
+            }
+        }
+        return targets;
     }
 
     /** The sessions this scene was projected from, in the order their trees appear in {@link #roots()}. */
@@ -231,11 +277,34 @@ public final class RenderScene {
         }
     }
 
-    private static RenderSceneNode buildNode(RenderScene scene, SceneSession session, SceneNode sourceNode) {
-        RenderSceneNode renderNode = new RenderSceneNode(scene, session, sourceNode, decodeMesh(sourceNode));
+    /**
+     * Builds one node of the display tree, its subtree, and the transform its mesh draws with.
+     *
+     * <p>{@code path} holds the object ids already on the way down. The reader links whatever a file
+     * claims, so a corrupt or self-referencing file can point an instance at its own ancestor; the
+     * guard stops the walk there instead of recursing until the stack runs out.</p>
+     */
+    private static RenderSceneNode buildNode(RenderScene scene, SceneSession session, SceneNode sourceNode,
+            Map<NodeId, RenderMesh> meshes, Set<Integer> path, Matrix4x4f parentWorld) {
+        path.add(sourceNode.objectId());
+        // Composed along the path this node is reached by, not read from the snapshot: the snapshot
+        // stores one world matrix per node, and a part instanced in forty places needs forty.
+        Matrix4x4f world = parentWorld.multiply(sourceNode.localTransform());
+        RenderMesh mesh = meshes.computeIfAbsent(sourceNode.id(), id -> decodeMesh(sourceNode));
+        RenderSceneNode renderNode = new RenderSceneNode(scene, session, sourceNode, mesh, world);
+
         for (SceneNode sourceChild : sourceNode.children()) {
-            renderNode.addChild(buildNode(scene, session, sourceChild));
+            if (isSceneGraphNode(sourceChild) && !path.contains(sourceChild.objectId())) {
+                renderNode.addChild(buildNode(scene, session, sourceChild, meshes, path, world));
+            }
         }
+        // The instance's own placement is the transform just composed, so hanging the target's
+        // subtree here is what puts a repeated part where the file says it sits.
+        SceneNode target = sourceNode.instanceTarget();
+        if (target != null && !path.contains(target.objectId())) {
+            renderNode.addChild(buildNode(scene, session, target, meshes, path, world));
+        }
+        path.remove(sourceNode.objectId());
         return renderNode;
     }
 

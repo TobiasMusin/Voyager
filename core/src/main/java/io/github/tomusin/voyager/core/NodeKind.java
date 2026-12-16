@@ -68,7 +68,10 @@ public enum NodeKind {
             case "META_DATA_NODE_ELEMENT" -> {
                 return METADATA;
             }
-            case "MATERIAL_ATTRIBUTE_ELEMENT", "PROPERTY_PROXY_META_DATA_ELEMENT",
+            // A transform attribute is an attached value like the rest: the reader copies its matrix
+            // onto the node that references it, so the element record itself is never a graph node.
+            case "MATERIAL_ATTRIBUTE_ELEMENT", "GEOMETRIC_TRANSFORM_ATTRIBUTE_ELEMENT",
+                    "PROPERTY_PROXY_META_DATA_ELEMENT",
                     "STRING_PROPERTY_ATOM_ELEMENT", "STRING_ATOM_PROPERTY_ELEMENT",
                     "INTEGER_PROPERTY_ATOM_ELEMENT", "INTEGER_ATOM_PROPERTY_ELEMENT",
                     "FLOATING_POINT_PROPERTY_ATOM_ELEMENT", "FLOATING_POINT_ATOM_PROPERTY_ELEMENT",
