@@ -206,6 +206,98 @@ class DrawListTest {
         assertEquals("1.5 -2.5 3.0 40.0", substituted);
     }
 
+    /**
+     * A zoom-to-selection measures one subtree, so the union has to stop at its edges. Measuring the
+     * whole scene instead would leave the picture unchanged, which is the failure a user notices as
+     * "nothing happened".
+     */
+    @Test
+    void boundsOfASubtreeExcludeEverythingAboveAndBesideIt() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            DrawList whole = DrawList.from(scene);
+            RenderSceneNode root = scene.roots().get(0);
+            List<RenderSceneNode> withGeometry = subtreeOf(root).stream()
+                    .filter(node -> node.mesh() != null)
+                    .toList();
+            assertTrue(withGeometry.size() > 1, "the fixture has no subtree worth selecting");
+
+            DrawList.BoundingBox all = DrawList.boundsOf(root);
+            assertFalse(all.isEmpty());
+            assertEquals(whole.extent(), all.extent(), 1e-3f, "the root's box is not the scene's box");
+
+            RenderSceneNode leaf = withGeometry.get(withGeometry.size() - 1);
+            DrawList.BoundingBox small = DrawList.boundsOf(leaf);
+            assertTrue(small.extent() < all.extent(), "a leaf's box is as large as the assembly's");
+            assertTrue(small.extent() > 0.0f, "a node with geometry measured as nothing");
+        }
+    }
+
+    /**
+     * Hiding a bolt should not change how much of the assembly a fit shows, so the subtree box counts
+     * hidden descendants exactly as {@link DrawList#from(RenderScene)} does.
+     */
+    @Test
+    void boundsOfASubtreeStillCountHiddenDescendants() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            RenderSceneNode root = scene.roots().get(0);
+            DrawList.BoundingBox before = DrawList.boundsOf(root);
+
+            root.setVisible(false);
+            DrawList.BoundingBox after = DrawList.boundsOf(root);
+
+            assertEquals(before.extent(), after.extent(), 1e-5f);
+            assertEquals(before.centerX(), after.centerX(), 1e-5f);
+            assertTrue(DrawList.from(scene).entries().stream()
+                    .noneMatch(entry -> subtreeOf(root).contains(entry.node())),
+                    "hiding the root left its geometry on the draw list");
+        }
+    }
+
+    /**
+     * A fit frames where a part actually draws, so a move the user made has to reach the box. If the
+     * file's matrix were used instead, the camera would look at where the part used to be.
+     *
+     * <p>A nudge is stated in the part's own axes, so the expected shift is the nudge vector pushed
+     * through the transform the part had before it moved.</p>
+     */
+    @Test
+    void boundsOfASubtreeFollowTheViewersMove() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            RenderSceneNode root = scene.roots().get(0);
+            List<RenderSceneNode> withGeometry = subtreeOf(root).stream()
+                    .filter(node -> node.mesh() != null)
+                    .toList();
+            RenderSceneNode leaf = withGeometry.get(withGeometry.size() - 1);
+
+            DrawList.BoundingBox before = DrawList.boundsOf(leaf);
+            float[] whereItStands = leaf.modelTransform().storage();
+
+            scene.select(leaf);
+            scene.nudgeSelected(25.0f, -10.0f, 4.0f);
+            DrawList.BoundingBox moved = DrawList.boundsOf(leaf);
+
+            // Column-major, and the translation column is dropped: a nudge is a direction, not a point.
+            float shiftX = whereItStands[0] * 25.0f + whereItStands[4] * -10.0f + whereItStands[8] * 4.0f;
+            float shiftY = whereItStands[1] * 25.0f + whereItStands[5] * -10.0f + whereItStands[9] * 4.0f;
+            float shiftZ = whereItStands[2] * 25.0f + whereItStands[6] * -10.0f + whereItStands[10] * 4.0f;
+            assertTrue(Math.abs(shiftX) + Math.abs(shiftY) + Math.abs(shiftZ) > 1.0f,
+                    "the chosen part is not moved by this nudge, so the test proves nothing");
+
+            assertEquals(before.centerX() + shiftX, moved.centerX(), 1e-3f);
+            assertEquals(before.centerY() + shiftY, moved.centerY(), 1e-3f);
+            assertEquals(before.centerZ() + shiftZ, moved.centerZ(), 1e-3f);
+            assertEquals(before.extent(), moved.extent(), 1e-3f, "a slide must not resize the box");
+        }
+    }
+
+    @Test
+    void boundsOfNothingAreEmptyRatherThanZeroSizedAtTheOrigin() {
+        assertTrue(DrawList.boundsOf(null).isEmpty());
+    }
+
     private static List<RenderSceneNode> subtreeOf(RenderSceneNode node) {
         List<RenderSceneNode> out = new ArrayList<>();
         collect(node, out);

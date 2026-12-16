@@ -275,7 +275,35 @@ public final class Renderer implements AutoCloseable {
      * than guessing at one.</p>
      */
     public void fitAll(Camera camera) {
-        camera.fitAll(lastHeight > 0 ? (float) lastWidth / lastHeight : 0.0f);
+        camera.fitAll(viewportAspect());
+    }
+
+    /**
+     * Pull the camera in until one node and its subtree fill the viewport of the frame last drawn.
+     *
+     * <p>The pivot stays put, so the view keeps turning about the point it was already turning about
+     * and only the distance changes. That is the difference from a fit of the whole scene, and it is
+     * what makes this usable as a "zoom to selection": the part grows without the rest of the assembly
+     * sliding out of the picture.</p>
+     *
+     * <p>A null node, or one whose subtree holds no usable geometry, falls back to framing the whole
+     * scene, which is what a user who clicked empty space expects. As with {@link #fitAll(Camera)},
+     * before the first {@link #render} there is no viewport, so nothing moves.</p>
+     */
+    public void fitSelection(Camera camera, RenderSceneNode node) {
+        float aspect = viewportAspect();
+        DrawList.BoundingBox bounds = DrawList.boundsOf(node);
+        if (bounds.isEmpty()) {
+            camera.fitAll(aspect);
+            return;
+        }
+        camera.fitAround(bounds.centerX(), bounds.centerY(), bounds.centerZ(),
+                bounds.sizeX(), bounds.sizeY(), bounds.sizeZ(), aspect);
+    }
+
+    /** The width over the height of the frame last drawn, or zero when nothing has been drawn yet. */
+    public float viewportAspect() {
+        return lastHeight > 0 ? (float) lastWidth / lastHeight : 0.0f;
     }
 
     /**

@@ -134,6 +134,54 @@ public final class Camera {
      *               alone, because there is no window to fit into
      */
     public void fitAll(float aspect) {
+        fit(pivotX, pivotY, pivotZ, pivotX, pivotY, pivotZ, sizeX, sizeY, sizeZ, aspect);
+    }
+
+    /**
+     * Frames one box — usually a selection — without moving the pivot it is being viewed around.
+     *
+     * <p>This is the answer to "zoom in on what I picked". The pivot stays where it is, so the orbit
+     * keeps turning the part about the same point and the rest of the scene does not slide away; the
+     * zoom alone brings the box to the size the window allows. {@link #fitBox(float, float, float,
+     * float, float, float, float)} is the version for a host that wants the camera to look at the box
+     * instead.</p>
+     *
+     * @param aspect viewport width divided by its height; at or below zero leaves the camera alone
+     */
+    public void fitAround(float boxX, float boxY, float boxZ, float sizeX, float sizeY, float sizeZ,
+            float aspect) {
+        fit(pivotX, pivotY, pivotZ, boxX, boxY, boxZ, sizeX, sizeY, sizeZ, aspect);
+    }
+
+    /**
+     * Move in until one box — usually a selection — fills the viewport, and look at that box rather
+     * than at the scene's centre.
+     *
+     * <p>The box is measured in world axes, but the fit works in the camera's own axes, so an orbit
+     * between the fit and the next draw cannot let a corner escape. The zoom that results is still a
+     * multiple of the {@linkplain #extent() scene's} extent rather than the box's, which is what keeps
+     * the camera's distance, depth range and any pose the host set on one consistent scale.</p>
+     *
+     * @param aspect viewport width divided by its height; at or below zero leaves the camera alone
+     */
+    public void fitBox(float cx, float cy, float cz, float sizeX, float sizeY, float sizeZ, float aspect) {
+        fit(cx, cy, cz, cx, cy, cz, sizeX, sizeY, sizeZ, aspect);
+    }
+
+    /**
+     * @param cx    what to look at
+     * @param cy    what to look at
+     * @param cz    what to look at
+     * @param boxX  centre of the box to fit
+     * @param boxY  centre of the box to fit
+     * @param boxZ  centre of the box to fit
+     * @param sizeX the box's size along x
+     * @param sizeY the box's size along y
+     * @param sizeZ the box's size along z
+     * @param aspect viewport width divided by its height
+     */
+    private void fit(float cx, float cy, float cz, float boxX, float boxY, float boxZ,
+            float sizeX, float sizeY, float sizeZ, float aspect) {
         if (aspect <= 0.0f || extent <= 0.0f) {
             return; // nothing framed, or no viewport to fit against
         }
@@ -147,21 +195,25 @@ public final class Camera {
                 .rotateX((float) Math.toRadians(rotationX))
                 .rotateY((float) Math.toRadians(rotationY));
 
+        // What the camera is already looking at, in world units. A box elsewhere in the scene still has
+        // to fit inside the window, so its distance from the pivot counts just as much as its own size.
+        float offX = boxX - cx, offY = boxY - cy, offZ = boxZ - cz;
+
         if (projection instanceof Projection.Orthographic) {
             // There is no eye to move, so the fit grows or shrinks the visible world instead. Only the
-            // two axes the window clips matter: depth is unbounded in a parallel projection. The box is
-            // measured in the camera's axes rather than the world's, because an orbit turns the part
-            // without changing its world bounding box.
+            // two axes the window clips matter: depth is unbounded in a parallel projection. Each corner
+            // is measured in the camera's own axes rather than the world's, because an orbit turns the
+            // part without changing its world bounding box.
             float halfWidth = 0.0f;
             float halfHeight = 0.0f;
             for (int corner = 0; corner < 8; corner++) {
-                float x = ((corner & 1) == 0 ? -0.5f : 0.5f) * sizeX;
-                float y = ((corner & 2) == 0 ? -0.5f : 0.5f) * sizeY;
-                float z = ((corner & 4) == 0 ? -0.5f : 0.5f) * sizeZ;
-                halfWidth = Math.max(halfWidth, Math.abs(rotation.m00() * x + rotation.m10() * y
-                        + rotation.m20() * z));
-                halfHeight = Math.max(halfHeight, Math.abs(rotation.m01() * x + rotation.m11() * y
-                        + rotation.m21() * z));
+                float wx = offX + ((corner & 1) == 0 ? -0.5f : 0.5f) * sizeX;
+                float wy = offY + ((corner & 2) == 0 ? -0.5f : 0.5f) * sizeY;
+                float wz = offZ + ((corner & 4) == 0 ? -0.5f : 0.5f) * sizeZ;
+                halfWidth = Math.max(halfWidth, Math.abs(rotation.m00() * wx + rotation.m10() * wy
+                        + rotation.m20() * wz));
+                halfHeight = Math.max(halfHeight, Math.abs(rotation.m01() * wx + rotation.m11() * wy
+                        + rotation.m21() * wz));
             }
             float viewHeight = Math.max(2.0f * halfHeight, 2.0f * halfWidth / aspect) * FIT_MARGIN;
             projection = new Projection.Orthographic(Math.max(viewHeight, DrawList.MINIMUM_EXTENT));
@@ -175,16 +227,17 @@ public final class Camera {
         // usually different corners.
         float required = 0.0f;
         for (int corner = 0; corner < 8; corner++) {
-            float x = ((corner & 1) == 0 ? -0.5f : 0.5f) * sizeX;
-            float y = ((corner & 2) == 0 ? -0.5f : 0.5f) * sizeY;
-            float z = ((corner & 4) == 0 ? -0.5f : 0.5f) * sizeZ;
-            float viewX = rotation.m00() * x + rotation.m10() * y + rotation.m20() * z;
-            float viewY = rotation.m01() * x + rotation.m11() * y + rotation.m21() * z;
-            // Positive means the corner leans towards the eye, which both widens its projection and
-            // brings it closer to the near plane.
-            float towards = rotation.m02() * x + rotation.m12() * y + rotation.m22() * z;
-            required = Math.max(required, Math.max(Math.abs(viewX) / (aspect * tanVertical),
-                    Math.abs(viewY) / tanVertical) * FIT_MARGIN + towards);
+            float wx = offX + ((corner & 1) == 0 ? -0.5f : 0.5f) * sizeX;
+            float wy = offY + ((corner & 2) == 0 ? -0.5f : 0.5f) * sizeY;
+            // Depth is measured from the pivot, so a corner of an off-centre box is nearer or further
+            // than the pivot itself. Positive means it leans towards the eye, which both widens its
+            // projection and brings it closer to the near plane.
+            float wz = offZ + ((corner & 4) == 0 ? -0.5f : 0.5f) * sizeZ;
+            float x = rotation.m00() * wx + rotation.m10() * wy + rotation.m20() * wz;
+            float y = rotation.m01() * wx + rotation.m11() * wy + rotation.m21() * wz;
+            float towards = rotation.m02() * wx + rotation.m12() * wy + rotation.m22() * wz;
+            required = Math.max(required, Math.max(Math.abs(x) / (aspect * tanVertical),
+                    Math.abs(y) / tanVertical) * FIT_MARGIN + towards);
             // The near plane sits at one hundredth of the distance, so a corner leaning towards the
             // eye must still stay behind it.
             required = Math.max(required, towards / 0.99f);

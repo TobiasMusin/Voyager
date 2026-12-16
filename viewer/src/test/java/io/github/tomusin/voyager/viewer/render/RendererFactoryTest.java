@@ -1,5 +1,6 @@
 package io.github.tomusin.voyager.viewer.render;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -18,6 +19,7 @@ import io.github.tomusin.voyager.core.JtSnapshot;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.SceneSession;
 import io.github.tomusin.voyager.core.render.GraphicsSurface;
+import io.github.tomusin.voyager.core.render.OrbitPose;
 import io.github.tomusin.voyager.core.render.RendererFactory;
 import io.github.tomusin.voyager.core.render.RendererHandle;
 
@@ -96,7 +98,30 @@ class RendererFactoryTest {
             RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
             try (RendererHandle handle = new ViewerRendererFactory().create(scene, UNREALIZED)) {
                 handle.fitAll();
+                handle.fitSelection();
                 assertNull(handle.pickAt(10, 10));
+            }
+        }
+    }
+
+    /**
+     * A host wires its "zoom to selection" button before its first paint, and the user may press it
+     * with nothing selected. Neither case may throw or move the camera somewhere the host did not ask
+     * for; there is no viewport to measure against yet, so the pose has to survive untouched.
+     */
+    @Test
+    void fittingASelectionWithNothingSelectedIsHarmless() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            try (RendererHandle handle = new ViewerRendererFactory().create(scene, UNREALIZED)) {
+                OrbitPose before = handle.orbitPose();
+                handle.fitSelection();
+                scene.select(scene.nodes().get(0));
+                handle.fitSelection();
+
+                OrbitPose after = handle.orbitPose();
+                assertEquals(before.pivotX(), after.pivotX());
+                assertEquals(before.zoom(), after.zoom(), "a fit with no viewport moved the camera");
             }
         }
     }

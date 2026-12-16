@@ -58,6 +58,20 @@ public interface RendererHandle extends AutoCloseable {
     void fitAll();
 
     /**
+     * Move in until the selected node and everything below it fill the viewport, keeping the current
+     * orientation and the point the camera is orbiting.
+     *
+     * <p>The target is {@linkplain RenderScene#selectedNode() the scene's current selection}, which is
+     * what "zoom to selection" means to whoever is using the viewer: they pick something in the tree or
+     * in the picture, then ask for it large. When nothing is selected this fits the whole scene, so the
+     * call is never a no-op the user has to guess at.</p>
+     *
+     * <p>Like {@link #fitAll()}, it is measured against the frame last drawn and does nothing before
+     * the first {@link #draw()}.</p>
+     */
+    void fitSelection();
+
+    /**
      * Put the camera where the application asked and stop reframing it.
      *
      * <p>Setting a camera is an explicit act of ownership, so it switches {@link #framingMode()} to

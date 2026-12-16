@@ -176,6 +176,7 @@ public class JTGeometryViewer {
         init();
         if (renderScene != null && System.getProperty("org.graalvm.nativeimage.imagecode") == null) {
             sceneGraphWindow = SceneGraphWindow.show(renderScene, camera::reset, () -> renderer.fitAll(camera),
+                    () -> renderer.fitSelection(camera, renderScene.selectedNode()),
                     enabled -> options = options.withCoordinateColor(enabled),
                     enabled -> options = options.withFaces(enabled),
                     enabled -> options = options.withEdges(enabled),
@@ -253,6 +254,7 @@ public class JTGeometryViewer {
                 case GLFW_KEY_V -> options = options.withVertices(!options.vertices());
                 case GLFW_KEY_R -> camera.reset();
                 case GLFW_KEY_A -> renderer.fitAll(camera);
+                case GLFW_KEY_T -> renderer.fitSelection(camera, renderScene == null ? null : renderScene.selectedNode());
                 case GLFW_KEY_U -> {
                     if (renderScene != null) {
                         renderScene.flipUpsideDown();

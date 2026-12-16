@@ -16,8 +16,8 @@ public enum FramingMode {
     /**
      * The application owns the camera. Drawing never reframes it, so a pose the host set survives
      * every frame. Explicit requests — {@link RendererHandle#fitAll()},
-     * {@link RendererHandle#rotateBy(float, float)}, {@link RendererHandle#zoomBy(float)} — still
-     * apply, because the host asked for them.
+     * {@link RendererHandle#fitSelection()}, {@link RendererHandle#rotateBy(float, float)},
+     * {@link RendererHandle#zoomBy(float)} — still apply, because the host asked for them.
      */
     MANUAL
 }

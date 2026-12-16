@@ -334,4 +334,119 @@ class CameraTest {
             assertEquals(fromPivotToEye.z, towardsViewer.z, 1e-4f);
         }
     }
+
+    /**
+     * A zoom-to-selection has to leave the orbit alone. The user is looking at the assembly from an
+     * angle they chose; if the fit also moved the pivot or the angles, the part they just picked would
+     * end up somewhere else in the picture rather than larger in it.
+     */
+    @Test
+    void fittingASelectionChangesOnlyTheDistance() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 100.0f, 100.0f, 40.0f, 20.0f);
+        camera.rotateBy(18.0f, -64.0f);
+        float before = camera.zoom();
+
+        camera.fitAround(12.0f, -6.0f, 3.0f, 8.0f, 8.0f, 8.0f, 1.6f);
+
+        assertEquals(0.0f, camera.pivotX());
+        assertEquals(0.0f, camera.pivotY());
+        assertEquals(0.0f, camera.pivotZ());
+        assertEquals(Camera.DEFAULT_ROTATION_X + 18.0f, camera.rotationX());
+        assertEquals(Camera.DEFAULT_ROTATION_Y - 64.0f, camera.rotationY());
+        assertEquals(100.0f, camera.extent(), "a selection fit must not rescale the scene");
+        assertTrue(camera.zoom() < before, "a fit on a small box has to move in");
+    }
+
+    /**
+     * The box being framed is usually off to one side of the pivot, and the frustum narrows towards
+     * the eye, so the distance has to cover the box's offset from what the camera looks at as well as
+     * the box itself. Measuring only the box - which is the tempting shortcut - clips the far side of
+     * the assembly and is the bug this guards.
+     */
+    @Test
+    void aSelectionAwayFromThePivotStillFitsTheWindow() {
+        for (float[] pose : new float[][] {{0.0f, 0.0f}, {25.0f, -35.0f}, {70.0f, 130.0f}}) {
+            for (float aspect : new float[] {0.6f, 1.0f, 2.2f}) {
+                Camera camera = new Camera();
+                camera.frame(0.0f, 0.0f, 0.0f, 100.0f, 100.0f, 40.0f, 20.0f);
+                camera.rotateBy(pose[0], pose[1]);
+                camera.fitAround(30.0f, 8.0f, -6.0f, 4.0f, 4.0f, 4.0f, aspect);
+
+                Matrix4f clip = camera.projectionMatrix(new Matrix4f(), aspect).mul(camera.viewMatrix(new Matrix4f()));
+                for (int corner = 0; corner < 8; corner++) {
+                    float x = 30.0f + ((corner & 1) == 0 ? -2.0f : 2.0f);
+                    float y = 8.0f + ((corner & 2) == 0 ? -2.0f : 2.0f);
+                    float z = -6.0f + ((corner & 4) == 0 ? -2.0f : 2.0f);
+                    org.joml.Vector4f p = clip.transform(new org.joml.Vector4f(x, y, z, 1.0f));
+                    assertTrue(p.w > 0.0f, "a fitted selection landed behind the near plane at pose "
+                            + pose[0] + "," + pose[1]);
+                    assertTrue(Math.abs(p.x) <= p.w && Math.abs(p.y) <= p.w,
+                            "corner " + corner + " of a selection fitted at aspect " + aspect + " pose "
+                                    + pose[0] + "," + pose[1] + " falls outside the viewport");
+                }
+            }
+        }
+    }
+
+    /**
+     * The point of the feature is that the picked part gets bigger. If the fit measured the scene
+     * instead of the selection, the zoom would come out the same as fitAll's and the button would
+     * appear to do nothing.
+     */
+    @Test
+    void fittingASelectionMovesInFurtherThanFittingTheWholeScene() {
+        Camera whole = new Camera();
+        whole.frame(0.0f, 0.0f, 0.0f, 100.0f, 100.0f, 40.0f, 20.0f);
+        whole.fitAll(1.6f);
+
+        Camera selected = new Camera();
+        selected.frame(0.0f, 0.0f, 0.0f, 100.0f, 100.0f, 40.0f, 20.0f);
+        selected.fitAround(0.0f, 0.0f, 0.0f, 8.0f, 8.0f, 8.0f, 1.6f);
+
+        assertTrue(selected.zoom() < whole.zoom(),
+                "fitting a small part left the camera no closer than fitting the whole assembly");
+    }
+
+    /**
+     * A parallel projection has no eye to pull in, so a selection fit shrinks the visible world to the
+     * box instead. The zoom clamps are stated in multiples of the scene's extent, which is why the
+     * result is checked against the window rather than against the box's own size.
+     */
+    @Test
+    void anOrthographicFitOfASelectionShowsJustEnoughWorld() {
+        for (float aspect : new float[] {0.6f, 1.0f, 2.2f}) {
+            Camera camera = new Camera();
+            camera.frame(0.0f, 0.0f, 0.0f, 100.0f, 100.0f, 40.0f, 20.0f);
+            camera.setProjection(Projection.orthographic(4000.0f));
+            camera.fitAround(30.0f, 8.0f, -6.0f, 4.0f, 4.0f, 4.0f, aspect);
+
+            if (!(camera.projection() instanceof Projection.Orthographic(float viewHeight))) {
+                throw new AssertionError("a fit must not change the kind of projection");
+            }
+            assertTrue(viewHeight < 4000.0f, "an orthographic selection fit did not change the view");
+            assertTrue(viewHeight > 0.0f);
+
+            Matrix4f clip = camera.projectionMatrix(new Matrix4f(), aspect).mul(camera.viewMatrix(new Matrix4f()));
+            for (int corner = 0; corner < 8; corner++) {
+                float x = 30.0f + ((corner & 1) == 0 ? -2.0f : 2.0f);
+                float y = 8.0f + ((corner & 2) == 0 ? -2.0f : 2.0f);
+                float z = -6.0f + ((corner & 4) == 0 ? -2.0f : 2.0f);
+                org.joml.Vector4f p = clip.transform(new org.joml.Vector4f(x, y, z, 1.0f));
+                assertEquals(1.0f, p.w, 1e-5f, "a parallel projection must not scale w");
+                assertTrue(Math.abs(p.x) <= 1.0f && Math.abs(p.y) <= 1.0f,
+                        "corner " + corner + " of a selection fitted to aspect " + aspect
+                                + " falls outside the viewport");
+            }
+        }
+    }
+
+    /** A fit against a window that does not exist yet must leave the camera alone, as fitAll's does. */
+    @Test
+    void fittingASelectionOnAnUnframedCameraLeavesItAlone() {
+        Camera camera = new Camera();
+        camera.fitAround(1.0f, 2.0f, 3.0f, 4.0f, 4.0f, 4.0f, 0.0f);
+        assertEquals(Camera.DEFAULT_ZOOM, camera.zoom());
+        assertTrue(camera.distance() > 0.0f);
+    }
 }

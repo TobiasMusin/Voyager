@@ -64,6 +64,7 @@ public final class SceneGraphPanel extends Composite {
     private Color hiddenColor;
     private Runnable cameraReset;
     private Runnable cameraFit;
+    private Runnable cameraFitSelection;
 
     /**
      * Creates the panel.
@@ -366,6 +367,15 @@ public final class SceneGraphPanel extends Composite {
             }
         });
 
+        Button fitSelection = new Button(actions, SWT.PUSH);
+        fitSelection.setText("Fit selection");
+        fitSelection.setToolTipText("Move in until the selected node fills the view (T)");
+        fitSelection.addListener(SWT.Selection, event -> {
+            if (cameraFitSelection != null) {
+                cameraFitSelection.run();
+            }
+        });
+
         // A file says how its parts sit relative to each other, not which way the thing being modelled
         // stands, so the viewer has to be told. Both controls turn the scene rather than the camera, so
         // the 3D view, any other view of the scene, and the camera framing all follow along.
@@ -496,6 +506,15 @@ public final class SceneGraphPanel extends Composite {
      */
     public void setCameraFit(Runnable fit) {
         this.cameraFit = fit;
+    }
+
+    /**
+     * Lets the panel move a 3D view in onto the node selected in the tree. {@link VoyagerView} wires
+     * this up; a host that builds the two halves itself can pass the same thing through
+     * {@link Viewer3DPanel#fitSelection()}.
+     */
+    public void setCameraFitSelection(Runnable fit) {
+        this.cameraFitSelection = fit;
     }
 
     // ---------------------------------------------------------------- keeping in step

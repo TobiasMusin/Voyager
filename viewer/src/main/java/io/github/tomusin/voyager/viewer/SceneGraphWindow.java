@@ -60,11 +60,12 @@ final class SceneGraphWindow {
     }
 
     static SceneGraphWindow show(RenderScene scene, Runnable resetCamera, Runnable fitAllCamera,
+            Runnable fitSelectionCamera,
             Consumer<Boolean> setCoordinateColors,
             Consumer<Boolean> setFaces, Consumer<Boolean> setEdges, Consumer<Boolean> setVertices) {
         SceneGraphWindow window = new SceneGraphWindow();
-        SwingUtilities.invokeLater(() -> window.createAndShow(scene, resetCamera, fitAllCamera, setCoordinateColors,
-                setFaces, setEdges, setVertices));
+        SwingUtilities.invokeLater(() -> window.createAndShow(scene, resetCamera, fitAllCamera, fitSelectionCamera,
+                setCoordinateColors, setFaces, setEdges, setVertices));
         return window;
     }
 
@@ -75,7 +76,7 @@ final class SceneGraphWindow {
     }
 
     private void createAndShow(RenderScene scene, Runnable resetCamera, Runnable fitAllCamera,
-            Consumer<Boolean> setCoordinateColors,
+            Runnable fitSelectionCamera, Consumer<Boolean> setCoordinateColors,
             Consumer<Boolean> setFaces, Consumer<Boolean> setEdges, Consumer<Boolean> setVertices) {
         frame = new JFrame("JT Scene Graph");
         frame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
@@ -171,6 +172,9 @@ final class SceneGraphWindow {
         reset.addActionListener(event -> resetCamera.run());
         JButton fit = new JButton("Fit All");
         fit.addActionListener(event -> fitAllCamera.run());
+        JButton fitSelection = new JButton("Fit Selection");
+        fitSelection.setToolTipText("Move in until the selected node fills the window (T)");
+        fitSelection.addActionListener(event -> fitSelectionCamera.run());
         JCheckBox coordinateColors = new JCheckBox("Coordinates");
         coordinateColors.addActionListener(event -> setCoordinateColors.accept(coordinateColors.isSelected()));
         JCheckBox faces = new JCheckBox("Faces", true);
@@ -208,6 +212,7 @@ final class SceneGraphWindow {
         });
         controls.add(reset);
         controls.add(fit);
+        controls.add(fitSelection);
         controls.add(coordinateColors);
         controls.add(faces);
         controls.add(edges);

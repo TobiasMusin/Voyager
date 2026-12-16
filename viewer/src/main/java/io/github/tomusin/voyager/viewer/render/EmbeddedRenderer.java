@@ -71,6 +71,11 @@ final class EmbeddedRenderer implements RendererHandle {
     }
 
     @Override
+    public void fitSelection() {
+        renderer.fitSelection(camera, scene.selectedNode());
+    }
+
+    @Override
     public void setCamera(CameraPose pose, Projection projection) {
         // Setting a camera is an act of ownership: without this the next draw would reframe and the
         // pose would be gone before it ever reached the screen.

@@ -195,6 +195,19 @@ public final class Viewer3DPanel extends Canvas
         }
     }
 
+    /**
+     * Moves in until the selected node fills the viewport, keeping the current orientation.
+     *
+     * <p>With nothing selected this behaves like {@link #fitAll()}. The orbit stays where it was, so
+     * the part grows in place rather than jumping to the middle of the widget.</p>
+     */
+    public void fitSelection() {
+        if (renderer != null) {
+            renderer.fitSelection();
+            requestRedraw();
+        }
+    }
+
     // ---------------------------------------------------------------- painting
 
     private void onPaint(PaintEvent event) {
@@ -351,6 +364,7 @@ public final class Viewer3DPanel extends Canvas
             }
             case 'r' -> resetView();
             case 'a' -> fitAll();
+            case 't' -> fitSelection();
             case 'u' -> {
                 scene.flipUpsideDown();
                 fitAll();

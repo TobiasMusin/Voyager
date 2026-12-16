@@ -111,6 +111,39 @@ public record DrawList(List<Entry> entries, float centerX, float centerY, float 
                 Math.max(bounds.extent(), MINIMUM_EXTENT), bounds.sizeX(), bounds.sizeY(), bounds.sizeZ());
     }
 
+    /**
+     * The box that encloses a node and everything hanging below it, in scene space.
+     *
+     * <p>This is what a "zoom to selection" measures. Each node contributes its own mesh through its
+     * own {@link RenderSceneNode#modelTransform()}, so a moved or scaled part frames where it actually
+     * draws rather than where the file put it.</p>
+     *
+     * <p>Hidden descendants count, exactly as they do in {@link #from(RenderScene)}: hiding a bolt
+     * should not change how much of the assembly a fit shows. A node with no geometry of its own still
+     * contributes whatever its children have, which is what makes fitting a picked group work.</p>
+     *
+     * @return an empty box when the subtree holds no usable geometry, which callers leave the camera alone
+     */
+    public static BoundingBox boundsOf(RenderSceneNode node) {
+        BoundingBox bounds = new BoundingBox();
+        if (node == null) {
+            return bounds;
+        }
+        // An explicit stack rather than recursion: an assembly can be thousands of instances deep,
+        // and a fit is not the place to discover the stack limit.
+        List<RenderSceneNode> pending = new ArrayList<>();
+        pending.add(node);
+        for (int i = 0; i < pending.size(); i++) {
+            RenderSceneNode current = pending.get(i);
+            RenderMesh mesh = current.mesh();
+            if (mesh != null) {
+                bounds.addAll(mesh.positions(), current.modelTransform().storage());
+            }
+            pending.addAll(current.children());
+        }
+        return bounds;
+    }
+
     /** The distinct meshes on the draw list, for the buffer cache's bookkeeping. */
     public Set<RenderMesh> meshes() {
         Set<RenderMesh> distinct = Collections.newSetFromMap(new IdentityHashMap<>());
