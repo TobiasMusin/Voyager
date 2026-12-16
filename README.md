@@ -108,6 +108,8 @@ mvn clean package -Prelease-swt-jar
 
 Each platform release contains a converter archive with one native executable for `parse` and `export`, plus a viewer archive that includes the LWJGL native libraries required by `render`. The release JAR embeds the Windows and Linux LWJGL libraries and can render on either platform with JDK 25.
 
+The release also carries `voyager-<version>-swt.jar`, the standalone SWT viewer built by `release-swt-jar`. It ships the SWT fragment of the platform that built it, so the Windows asset only runs on Windows.
+
 Run the release JAR directly:
 
 ```cmd

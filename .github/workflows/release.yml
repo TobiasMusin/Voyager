@@ -28,6 +28,31 @@ jobs:
           name: jar
           path: release/*
 
+  # The standalone SWT viewer has to be built on the platform whose SWT fragment it
+  # ships, because SWT on Maven Central is split into one fragment per platform.
+  swt-jar:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set release version
+        shell: bash
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - shell: bash
+        run: mvn --batch-mode clean verify -Prelease-swt-jar -Drevision=${VERSION} -Dgpg.skip=true
+      - shell: bash
+        run: mkdir -p release && cp target/Voyager-${VERSION}-swt-all.jar release/voyager-${VERSION}-swt.jar
+      - shell: bash
+        run: cd release && sha256sum voyager-${VERSION}-swt.jar > voyager-${VERSION}-swt.jar.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: swt-jar
+          path: release/*
+
   native:
     strategy:
       fail-fast: false
@@ -70,7 +95,7 @@ jobs:
           path: release/*
 
   publish:
-    needs: [jar, native]
+    needs: [jar, swt-jar, native]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4.1.3
