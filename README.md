@@ -98,6 +98,12 @@ mvn clean package -Prelease-jar
 
 the `voyager-swt` jar is platform-neutral, but the SWT artifact on maven central is not, so the build picks a platform fragment from a profile: `swt-win32-x86_64` (the default), `swt-gtk-linux-x86_64`, or `swt-gtk-linux-aarch64`. the fragment is `provided`, so it never ends up in any jar, and an rcp application that supplies its own swt can ignore all three.
 
+to run the swt widgets as their own application, build the `release-swt-jar` profile instead. it makes a second self-contained jar, `target\Voyager-<version>-swt-all.jar`, that carries the swt platform fragment and the lwjgl natives of the profiled platform:
+
+```cmd
+mvn clean package -Prelease-swt-jar
+```
+
 ## releases
 
 Each platform release contains a converter archive with one native executable for `parse` and `export`, plus a viewer archive that includes the LWJGL native libraries required by `render`. The release JAR embeds the Windows and Linux LWJGL libraries and can render on either platform with JDK 25.
@@ -147,6 +153,17 @@ Viewer controls:
 - Up/Down: select the previous/next scene node in tree order
 - Space: toggle visibility of the selected node and its rendered descendants
 - Escape: close the viewer
+
+the same two widgets can also run as a standalone swt application, which is useful for checking the
+embedded route without an rcp workbench. it opens the scene graph and the 3d view in one window:
+
+```cmd
+java --enable-native-access=ALL-UNNAMED -jar target\Voyager-0.0.1-swt-all.jar C:\path\to\file.jt
+```
+
+its keys are the ones listed above plus `A` for fit all, and the `View` menu has `Fit all` and
+`Reset camera`. the jar carries the swt fragment of the platform it was built on, so build it with
+the matching swt profile.
 
 export one file to a specific glb path:
 
