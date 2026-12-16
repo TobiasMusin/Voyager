@@ -19,6 +19,10 @@ package io.github.tomusin.voyager.core.render;
  *       else that moves a context.</li>
  *   <li>{@link #present()} performs whatever swap, blit or damage the toolkit requires. GLFW swaps
  *       its own buffers; an embedded surface blits an offscreen framebuffer onto the widget.</li>
+ *   <li>The surface decides what the renderer draws into. A renderer never binds a framebuffer, so
+ *       the surface has to leave its own draw target current - the window's back buffer, or the
+ *       offscreen framebuffer it intends to blit. Unbinding it sends the frames somewhere else and
+ *       the widget stays empty without an error.</li>
  *   <li>A surface may be resized between frames. {@link #width()} and {@link #height()} are read
  *       once per frame, so a resize is always applied to a whole frame.</li>
  * </ul>

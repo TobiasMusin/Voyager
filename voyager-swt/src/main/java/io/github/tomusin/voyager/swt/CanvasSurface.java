@@ -87,11 +87,14 @@ final class CanvasSurface implements GraphicsSurface {
                 GL30.GL_RENDERBUFFER, depthBuffer);
 
         int status = GL30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER);
-        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
         if (status != GL30.GL_FRAMEBUFFER_COMPLETE) {
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
             throw new IllegalStateException("Incomplete framebuffer " + width + "x" + height
                     + ": 0x" + Integer.toHexString(status));
         }
+        // Leave the framebuffer bound: the renderer draws into whatever is current, and a renderer
+        // has no idea an offscreen buffer exists. Binding the window's buffer here would have it
+        // draw straight into the back buffer, which present() then paints over with this empty one.
     }
 
     @Override
@@ -103,7 +106,9 @@ final class CanvasSurface implements GraphicsSurface {
         GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, 0);
         GL30.glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
                 GL11.GL_COLOR_BUFFER_BIT, GL11.GL_NEAREST);
-        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        // Back to the offscreen buffer, so the next frame lands in it too: resize() only rebinds
+        // when the size changed, and the renderer draws into whatever is current.
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, framebuffer);
         context.present();
     }
 
