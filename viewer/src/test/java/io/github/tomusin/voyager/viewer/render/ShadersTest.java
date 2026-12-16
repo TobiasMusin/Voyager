@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import io.github.tomusin.voyager.core.hub.RenderScene;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.lwjgl.system.MemoryUtil;
@@ -26,9 +27,16 @@ class ShadersTest {
 
     /** Every uniform {@link Renderer} looks up by name. */
     private static final List<String> UNIFORMS = List.of("uMVP", "uModel", "uCameraPosition",
-            "uViewDirection", "uParallelView", "uCoordinateColorMode", "uSelected", "uBaseColor");
+            "uViewDirection", "uParallelView", "uCoordinateColorMode", "uSelected", "uBaseColor",
+            "uLightCount", "uLightType", "uLightDir", "uLightColor", "uLightPos", "uLightSpot",
+            "uLightRange");
 
-    private static final Pattern UNIFORM_DECLARATION = Pattern.compile("\\buniform\\s+\\w+\\s+(\\w+)\\s*;");
+    /**
+     * Array uniforms count too: {@code uniform vec3 uLightDir[MAX_LIGHTS];} has no plain
+     * {@code name;} to match, and a regex blind to it would let a light uniform go unnoticed.
+     */
+    private static final Pattern UNIFORM_DECLARATION =
+            Pattern.compile("\\buniform\\s+\\w+\\s+(\\w+)\\s*(\\[[^]]*])?\\s*;");
 
     @Test
     void everyUniformTheRendererLooksUpIsDeclaredByTheShader() {
@@ -48,6 +56,36 @@ class ShadersTest {
             assertTrue(UNIFORMS.contains(name),
                     "the shader declares " + name + " but nothing ever uploads it, so it stays at zero");
         }
+    }
+
+    /**
+     * A placeholder the renderer forgets to replace is a shader compile error at run time, on the
+     * first frame, in whoever embedded us. The names are checked rather than the values because a
+     * wrong value is a wrong picture, while a left placeholder is a crash.
+     */
+    @Test
+    void everyPlaceholderInTheShaderSourceIsReplacedWhenTheProgramIsBuilt() {
+        DrawList bounds = new DrawList(List.of(), 1.0f, 2.0f, 3.0f, 40.0f);
+        for (String source : List.of(Shaders.DEFAULT.vertex(), Shaders.DEFAULT.fragment())) {
+            String substituted = Renderer.substituteShaderConstants(source, bounds);
+            Matcher placeholders = Pattern.compile("%\\w+%").matcher(substituted);
+            String left = placeholders.find() ? placeholders.group() : null;
+            assertTrue(left == null, "left unreplaced in the shader source: " + left);
+        }
+    }
+
+    /**
+     * The shader's light arrays and the renderer's upload buffers have to be the same length, or a
+     * frame with the cap raised writes past the array and the driver is free to do anything.
+     */
+    @Test
+    void theShaderSizesItsLightArraysByTheSameCapTheRendererUploads() {
+        String fragment = Renderer.substituteShaderConstants(Shaders.DEFAULT.fragment(),
+                new DrawList(List.of(), 0.0f, 0.0f, 0.0f, 1.0f));
+        Matcher declared = Pattern.compile("const int MAX_LIGHTS = (\\d+);").matcher(fragment);
+        assertTrue(declared.find(), "the fragment shader no longer declares MAX_LIGHTS");
+        assertEquals(RenderScene.MAX_EVALUATED_LIGHTS, Integer.parseInt(declared.group(1)),
+                "the shader's arrays and the renderer's buffers disagree");
     }
 
     /**

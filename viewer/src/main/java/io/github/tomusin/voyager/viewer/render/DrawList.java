@@ -1,5 +1,7 @@
 package io.github.tomusin.voyager.viewer.render;
 
+import io.github.tomusin.voyager.core.Light;
+import io.github.tomusin.voyager.core.LightKind;
 import io.github.tomusin.voyager.core.hub.RenderMesh;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
@@ -11,12 +13,20 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * What a scene contributes to the next frame: the meshes to draw, in scene order, and the volume
- * that encloses them.
+ * What a scene contributes to the next frame: the meshes to draw, in scene order, the volume that
+ * encloses them, and the lights that reach them.
  *
  * <p>Building this touches no OpenGL, which is what lets the viewer decide what to draw with no
  * context available — the case the headless tests cover, and the case an embedding host hits before
  * its widget is realized.</p>
+ *
+ * <h2>Why the lights are chosen here</h2>
+ *
+ * <p>A scene may register more lights than the shader can evaluate, so someone has to decide which
+ * ones a given frame uses. That happens here, once per frame, rather than inside the renderer: this
+ * is the only place the centre of what is being drawn is known, and deciding it without a driver is
+ * what makes the rule testable. {@link #lights()} is already trimmed to what the frame will
+ * evaluate, in the order the shader should see them.</p>
  *
  * @param entries one entry per visible mesh, in scene order
  * @param centerX scene centre x
@@ -26,16 +36,28 @@ import java.util.Set;
  * @param sizeX   the box's size along x
  * @param sizeY   the box's size along y
  * @param sizeZ   the box's size along z
+ * @param lights  the lights this frame evaluates, at most {@code RenderScene.maxLights()} of them;
+ *                empty means the renderer's built-in studio look
  */
 public record DrawList(List<Entry> entries, float centerX, float centerY, float centerZ, float extent,
-        float sizeX, float sizeY, float sizeZ) {
+        float sizeX, float sizeY, float sizeZ, List<Light> lights) {
 
     /**
      * A list framed on a box as wide as it is tall, for callers that measured only the longest side.
      * {@link Camera#fitAll} then fits a sphere rather than the part, which is safe but leaves margin.
      */
     public DrawList(List<Entry> entries, float centerX, float centerY, float centerZ, float extent) {
-        this(entries, centerX, centerY, centerZ, extent, extent, extent, extent);
+        this(entries, centerX, centerY, centerZ, extent, extent, extent, extent, List.of());
+    }
+
+    /** A list with no registered lights, which is what a scene that defines none asks for. */
+    public DrawList(List<Entry> entries, float centerX, float centerY, float centerZ, float extent,
+            float sizeX, float sizeY, float sizeZ) {
+        this(entries, centerX, centerY, centerZ, extent, sizeX, sizeY, sizeZ, List.of());
+    }
+
+    public DrawList {
+        lights = lights == null ? List.of() : List.copyOf(lights);
     }
 
     /**
@@ -82,6 +104,9 @@ public record DrawList(List<Entry> entries, float centerX, float centerY, float 
      * <p>Hidden nodes and nodes with unusable geometry are left out of {@code entries}, but the
      * bounding box covers every node that has geometry, hidden or not, so hiding something never
      * jumps the camera.</p>
+     *
+     * <p>The lights are the scene's, trimmed to {@code maxLights()} by distance from the centre of
+     * that box — see {@link #chooseLights(List, int, float, float, float)}.</p>
      */
     public static DrawList from(RenderScene scene) {
         List<Entry> entries = new ArrayList<>();
@@ -99,7 +124,11 @@ public record DrawList(List<Entry> entries, float centerX, float centerY, float 
             }
         }
 
-        return of(entries, bounds);
+        DrawList frame = of(entries, bounds);
+        return new DrawList(frame.entries(), frame.centerX(), frame.centerY(), frame.centerZ(),
+                frame.extent(), frame.sizeX(), frame.sizeY(), frame.sizeZ(),
+                chooseLights(scene.lights(), scene.maxLights(), frame.centerX(), frame.centerY(),
+                        frame.centerZ()));
     }
 
     /** Assembles a draw list from entries the caller assembled by hand. */
@@ -109,6 +138,82 @@ public record DrawList(List<Entry> entries, float centerX, float centerY, float 
         }
         return new DrawList(entries, bounds.centerX(), bounds.centerY(), bounds.centerZ(),
                 Math.max(bounds.extent(), MINIMUM_EXTENT), bounds.sizeX(), bounds.sizeY(), bounds.sizeZ());
+    }
+
+    /**
+     * Trims {@code registered} to the lights one frame evaluates.
+     *
+     * <p>Every {@link LightKind#DIRECTIONAL} light is kept: it has no position, so it is equally near
+     * whatever is being drawn, and dropping one because a lamp elsewhere happened to be closer would
+     * be arbitrary. The remaining slots go to the nearest local lights, measured from the centre of
+     * what is on screen. A local light at a non-finite position cannot be measured, so it is never
+     * chosen while a usable one is registered.</p>
+     *
+     * <p>Registration order breaks ties, which keeps a frame stable: the same scene drawn twice is
+     * lit the same way instead of flickering between two equally distant lamps.</p>
+     *
+     * @param maxLights slots available; 0 returns an empty list, which is the built-in look
+     * @return at most {@code maxLights} lights — the directional ones in registration order, then the
+     *         local ones nearest first
+     */
+    public static List<Light> chooseLights(List<Light> registered, int maxLights, float centerX,
+            float centerY, float centerZ) {
+        if (registered == null || registered.isEmpty() || maxLights <= 0) {
+            return List.of();
+        }
+        int count = registered.size();
+        boolean[] taken = new boolean[count];
+        int[] rank = new int[count];
+        float[] distance = new float[count];
+        for (int i = 0; i < count; i++) {
+            Light light = registered.get(i);
+            rank[i] = rank(light);
+            distance[i] = rank[i] == 1 ? distanceSquared(light, centerX, centerY, centerZ) : 0.0f;
+        }
+        List<Light> chosen = new ArrayList<>(Math.min(maxLights, count));
+        // One scan per slot rather than a sort: the registered list can be long, but the number of
+        // slots is capped at the shader's array size, so this is count * 8 cheap comparisons and it
+        // allocates nothing beyond the result.
+        while (chosen.size() < maxLights) {
+            int best = -1;
+            for (int i = 0; i < count; i++) {
+                if (taken[i] || rank[i] < 0) {
+                    continue;
+                }
+                if (best < 0 || rank[i] < rank[best]
+                        || (rank[i] == rank[best] && Float.compare(distance[i], distance[best]) < 0)) {
+                    best = i;
+                }
+            }
+            if (best < 0) {
+                break;
+            }
+            taken[best] = true;
+            chosen.add(registered.get(best));
+        }
+        return chosen;
+    }
+
+    /**
+     * Which kind of slot a light competes for: 0 for a directional light, which is always kept, 1 for
+     * a local one, which competes on distance, and -1 for a local light that cannot be measured.
+     */
+    private static int rank(Light light) {
+        if (light.kind() == LightKind.DIRECTIONAL) {
+            return 0;
+        }
+        if (!Float.isFinite(light.positionX()) || !Float.isFinite(light.positionY())
+                || !Float.isFinite(light.positionZ())) {
+            return -1;
+        }
+        return 1;
+    }
+
+    private static float distanceSquared(Light light, float centerX, float centerY, float centerZ) {
+        float dx = light.positionX() - centerX;
+        float dy = light.positionY() - centerY;
+        float dz = light.positionZ() - centerZ;
+        return dx * dx + dy * dy + dz * dz;
     }
 
     /**

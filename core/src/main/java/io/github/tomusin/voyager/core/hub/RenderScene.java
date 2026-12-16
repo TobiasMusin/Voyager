@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
+import io.github.tomusin.voyager.core.Light;
 import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.NodeId;
 import io.github.tomusin.voyager.core.NodeKind;
@@ -55,9 +56,25 @@ public final class RenderScene {
             /** The whole scene draws differently: the {@link RenderScene#orientation()} changed. */
             ORIENTATION,
             /** The whole scene draws differently: the {@link RenderScene#modelScale()} changed. */
-            SCALE
+            SCALE,
+            /** The scene's {@link RenderScene#lights()} changed, or how many of them are evaluated. */
+            LIGHTS
         }
     }
+
+    /**
+     * How many lights a frame evaluates unless the host says otherwise.
+     *
+     * <p>Eight is the number the shader's uniform arrays are sized for; {@link #setMaxLights(int)} can
+     * lower it to zero (no registered light contributes, and the built-in look comes back) or raise it
+     * to {@link #MAX_EVALUATED_LIGHTS}. Anything above that is refused rather than silently clamped,
+     * because a host that asked for twenty and got eight would spend a long time hunting for the
+     * missing twelve.</p>
+     */
+    public static final int DEFAULT_MAX_LIGHTS = 8;
+
+    /** The largest {@link #setMaxLights(int)} accepts. The shader's arrays are this size. */
+    public static final int MAX_EVALUATED_LIGHTS = 16;
 
     /**
      * Which way the thing a file models stands in the world it was modelled in.
@@ -112,6 +129,15 @@ public final class RenderScene {
     private RenderSceneNode selectedNode;
     private Matrix4x4f orientation = Matrix4x4f.IDENTITY;
     private float modelScale = 1.0f;
+
+    /**
+     * Every light the scene knows about. Unlimited: the renderer decides per frame which of them
+     * reach the picture. Empty by default, which is what keeps the built-in two-light look.
+     */
+    private List<Light> lights = List.of();
+
+    /** How many of {@link #lights} a frame may evaluate. Between 0 and {@link #MAX_EVALUATED_LIGHTS}. */
+    private int maxLights = DEFAULT_MAX_LIGHTS;
 
     /**
      * Next node id to hand out. Monotonic for the life of the scene and never reused, so an id kept by
@@ -627,6 +653,67 @@ public final class RenderScene {
         }
         this.modelScale = scale;
         notifyListeners(new Change(Change.Kind.SCALE, null));
+    }
+
+    /**
+     * Every light the scene knows about, in the order they were registered.
+     *
+     * <p>Empty by default. An empty list is not "no light": the renderer keeps the two-light studio
+     * look it has always had, which is what makes a scene without lights render exactly as it did
+     * before lights existed. See {@link #setLights(List)}.</p>
+     */
+    public synchronized List<Light> lights() {
+        return lights;
+    }
+
+    /**
+     * Replaces the scene's lights and tells the listeners.
+     *
+     * <p>Any number of lights may be registered — a file with five hundred lamps reads in fine. At most
+     * {@link #maxLights()} of them contribute to a frame, and <b>which</b> ones is decided every frame
+     * by distance from the middle of what is being drawn, with every directional light always
+     * included. A host that expects all five hundred to be visibly present is asking something a
+     * per-fragment forward renderer cannot do, and needs baked ambient light or light probes instead.</p>
+     *
+     * <p>Passing an empty list goes back to the built-in look rather than to a black scene.</p>
+     *
+     * @throws NullPointerException if {@code lights} or any element of it is null
+     */
+    public synchronized void setLights(List<Light> lights) {
+        Objects.requireNonNull(lights, "lights");
+        Light[] copy = lights.toArray(new Light[0]);
+        for (Light light : copy) {
+            Objects.requireNonNull(light, "a null light in the list");
+        }
+        this.lights = List.of(copy);
+        notifyListeners(new Change(Change.Kind.LIGHTS, null));
+    }
+
+    /** How many of {@link #lights()} a frame evaluates. Between 0 and {@link #MAX_EVALUATED_LIGHTS}. */
+    public synchronized int maxLights() {
+        return maxLights;
+    }
+
+    /**
+     * Says how many lights a frame evaluates, and tells the listeners.
+     *
+     * <p>Zero means no registered light contributes and the built-in two-light look comes back. The
+     * shader's arrays are sized for {@link #MAX_EVALUATED_LIGHTS}, so raising the cap to that number
+     * costs shader work per fragment, not a recompile.</p>
+     *
+     * @throws IllegalArgumentException if {@code maxLights} is negative or above
+     *                                  {@link #MAX_EVALUATED_LIGHTS}
+     */
+    public synchronized void setMaxLights(int maxLights) {
+        if (maxLights < 0 || maxLights > MAX_EVALUATED_LIGHTS) {
+            throw new IllegalArgumentException("max lights must be between 0 and " + MAX_EVALUATED_LIGHTS
+                    + ", was " + maxLights);
+        }
+        if (maxLights == this.maxLights) {
+            return;
+        }
+        this.maxLights = maxLights;
+        notifyListeners(new Change(Change.Kind.LIGHTS, null));
     }
 
     /**

@@ -6,10 +6,14 @@ import org.joml.Vector3f;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
+import io.github.tomusin.voyager.core.Light;
+import io.github.tomusin.voyager.core.LightKind;
+import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.render.GraphicsSurface;
 import io.github.tomusin.voyager.core.render.Projection;
@@ -53,8 +57,12 @@ import static org.lwjgl.opengl.GL20.glGetShaderInfoLog;
 import static org.lwjgl.opengl.GL20.glGetUniformLocation;
 import static org.lwjgl.opengl.GL20.glLinkProgram;
 import static org.lwjgl.opengl.GL20.glShaderSource;
+import static org.lwjgl.opengl.GL20.glUniform1fv;
 import static org.lwjgl.opengl.GL20.glUniform1i;
+import static org.lwjgl.opengl.GL20.glUniform1iv;
+import static org.lwjgl.opengl.GL20.glUniform2fv;
 import static org.lwjgl.opengl.GL20.glUniform3f;
+import static org.lwjgl.opengl.GL20.glUniform3fv;
 import static org.lwjgl.opengl.GL20.glUniform4f;
 import static org.lwjgl.opengl.GL20.glUniformMatrix4fv;
 import static org.lwjgl.opengl.GL20.glUseProgram;
@@ -128,6 +136,30 @@ public final class Renderer implements AutoCloseable {
     private int uCoordinateColorMode;
     private int uSelected;
     private int uBaseColor;
+    private int uLightCount;
+    private int uLightType;
+    private int uLightDir;
+    private int uLightColor;
+    private int uLightPos;
+    private int uLightSpot;
+    private int uLightRange;
+
+    /**
+     * The light arrays, sized by the same constant the shader's arrays are sized by, so the two can
+     * never disagree. Allocated once: a frame uploads at most sixteen lights, and allocating per frame
+     * would be the kind of garbage the render loop is meant to avoid.
+     */
+    private final IntBuffer lightTypeBuffer = MemoryUtil.memAllocInt(RenderScene.MAX_EVALUATED_LIGHTS);
+    private final FloatBuffer lightDirBuffer =
+            MemoryUtil.memAllocFloat(RenderScene.MAX_EVALUATED_LIGHTS * 3);
+    private final FloatBuffer lightColorBuffer =
+            MemoryUtil.memAllocFloat(RenderScene.MAX_EVALUATED_LIGHTS * 3);
+    private final FloatBuffer lightPosBuffer =
+            MemoryUtil.memAllocFloat(RenderScene.MAX_EVALUATED_LIGHTS * 3);
+    private final FloatBuffer lightSpotBuffer =
+            MemoryUtil.memAllocFloat(RenderScene.MAX_EVALUATED_LIGHTS * 2);
+    private final FloatBuffer lightRangeBuffer =
+            MemoryUtil.memAllocFloat(RenderScene.MAX_EVALUATED_LIGHTS);
 
     /**
      * @param shaders the GLSL to compile; see {@link Shaders#DEFAULT}
@@ -214,6 +246,7 @@ public final class Renderer implements AutoCloseable {
         glUniform3f(uViewDirection, viewDirection.x, viewDirection.y, viewDirection.z);
         glUniform1i(uParallelView, parallel ? 1 : 0);
         glUniform1i(uCoordinateColorMode, options.coordinateColor() ? 1 : 0);
+        uploadLights(draw.lights());
 
         for (DrawList.Entry entry : draw.entries()) {
             if (!entry.translucent()) {
@@ -386,6 +419,50 @@ public final class Renderer implements AutoCloseable {
     }
 
     /**
+     * Upload the lights this frame evaluates.
+     *
+     * <p>A count of zero is what the shader's built-in studio look keys off, so a scene with no
+     * registered lights draws exactly as it did before the scene model knew about lights. The arrays
+     * are filled from index 0 and only the first {@code count} entries are read by the shader, so
+     * whatever a previous frame left in the rest is never looked at.</p>
+     */
+    private void uploadLights(List<Light> lights) {
+        int count = Math.min(lights.size(), RenderScene.MAX_EVALUATED_LIGHTS);
+        lightTypeBuffer.clear();
+        lightDirBuffer.clear();
+        lightColorBuffer.clear();
+        lightPosBuffer.clear();
+        lightSpotBuffer.clear();
+        lightRangeBuffer.clear();
+        for (int i = 0; i < count; i++) {
+            Light light = lights.get(i);
+            lightTypeBuffer.put(light.kind() == LightKind.DIRECTIONAL ? 0 : light.kind() == LightKind.POINT ? 1 : 2);
+            lightDirBuffer.put(light.directionX()).put(light.directionY()).put(light.directionZ());
+            lightColorBuffer.put(light.red()).put(light.green()).put(light.blue());
+            lightPosBuffer.put(light.positionX()).put(light.positionY()).put(light.positionZ());
+            // The cone goes up as cosines: the shader compares a dot product against them, and a
+            // per-fragment cos() of an angle in degrees is work nobody asked for.
+            lightSpotBuffer.put((float) Math.cos(Math.toRadians(light.innerAngleDegrees())))
+                    .put((float) Math.cos(Math.toRadians(light.outerAngleDegrees())));
+            lightRangeBuffer.put(light.range());
+        }
+        lightTypeBuffer.flip();
+        lightDirBuffer.flip();
+        lightColorBuffer.flip();
+        lightPosBuffer.flip();
+        lightSpotBuffer.flip();
+        lightRangeBuffer.flip();
+
+        glUniform1i(uLightCount, count);
+        glUniform1iv(uLightType, lightTypeBuffer);
+        glUniform3fv(uLightDir, lightDirBuffer);
+        glUniform3fv(uLightColor, lightColorBuffer);
+        glUniform3fv(uLightPos, lightPosBuffer);
+        glUniform2fv(uLightSpot, lightSpotBuffer);
+        glUniform1fv(uLightRange, lightRangeBuffer);
+    }
+
+    /**
      * Copy a matrix into the reusable off-heap buffer.
      *
      * <p>Do not {@code flip()} afterwards. joml copies through the buffer's address without
@@ -441,13 +518,24 @@ public final class Renderer implements AutoCloseable {
         uCoordinateColorMode = glGetUniformLocation(program, "uCoordinateColorMode");
         uSelected = glGetUniformLocation(program, "uSelected");
         uBaseColor = glGetUniformLocation(program, "uBaseColor");
+        uLightCount = glGetUniformLocation(program, "uLightCount");
+        // An array uniform is looked up by its bare name; "[0]" also works, but the bare name is what
+        // the spec describes and what every driver accepts.
+        uLightType = glGetUniformLocation(program, "uLightType");
+        uLightDir = glGetUniformLocation(program, "uLightDir");
+        uLightColor = glGetUniformLocation(program, "uLightColor");
+        uLightPos = glGetUniformLocation(program, "uLightPos");
+        uLightSpot = glGetUniformLocation(program, "uLightSpot");
+        uLightRange = glGetUniformLocation(program, "uLightRange");
     }
 
     static String substituteShaderConstants(String source, DrawList bounds) {
         return source.replace("%CX%", Float.toString(bounds.centerX()))
                 .replace("%CY%", Float.toString(bounds.centerY()))
                 .replace("%CZ%", Float.toString(bounds.centerZ()))
-                .replace("%EXT%", Float.toString(bounds.extent()));
+                .replace("%EXT%", Float.toString(bounds.extent()))
+                // The shader's arrays and the renderer's upload buffers are sized by this one number.
+                .replace("%MAX_LIGHTS%", Integer.toString(RenderScene.MAX_EVALUATED_LIGHTS));
     }
 
     private static int compileShader(int type, String source) {
@@ -470,5 +558,11 @@ public final class Renderer implements AutoCloseable {
             program = 0;
         }
         MemoryUtil.memFree(matrixBuffer);
+        MemoryUtil.memFree(lightTypeBuffer);
+        MemoryUtil.memFree(lightDirBuffer);
+        MemoryUtil.memFree(lightColorBuffer);
+        MemoryUtil.memFree(lightPosBuffer);
+        MemoryUtil.memFree(lightSpotBuffer);
+        MemoryUtil.memFree(lightRangeBuffer);
     }
 }

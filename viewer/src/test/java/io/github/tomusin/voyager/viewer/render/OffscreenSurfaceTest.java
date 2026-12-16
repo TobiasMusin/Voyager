@@ -10,6 +10,7 @@ import java.awt.image.BufferedImage;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import javax.imageio.ImageIO;
 
@@ -21,6 +22,7 @@ import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL30;
 
 import io.github.tomusin.voyager.core.JtFile;
+import io.github.tomusin.voyager.core.Light;
 import io.github.tomusin.voyager.core.JtSnapshot;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.SceneSession;
@@ -250,6 +252,158 @@ class OffscreenSurfaceTest {
                         + Integer.toHexString(background));
             }
         }
+    }
+
+    /**
+     * The acceptance for the lights phase: lamps carried in the scene model reach the pixels. A scene
+     * that registers none draws the studio look it always drew; a scene that registers one does not,
+     * and the difference has to be visible in the frame rather than only in the uniform upload.
+     */
+    @Test
+    void aRegisteredLightChangesThePicture() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface surface = new OffscreenSurface()) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            surface.resize(64, 64);
+            try (Renderer renderer = new Renderer(Shaders.DEFAULT);
+                    RenderFrame unlit = new RenderFrame();
+                    RenderFrame lit = new RenderFrame()) {
+                renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 1.0f);
+
+                scene.setLights(List.of());
+                renderer.render(DrawList.from(scene), new Camera(), DrawOptions.DEFAULT, surface);
+                surface.readInto(unlit);
+
+                scene.setLights(List.of(Light.directional(0.1f, 0.2f, 0.97f, 1.0f, 1.0f, 1.0f)));
+                renderer.render(DrawList.from(scene), new Camera(), DrawOptions.DEFAULT, surface);
+                surface.readInto(lit);
+
+                int differing = 0;
+                for (int y = 0; y < 64; y++) {
+                    for (int x = 0; x < 64; x++) {
+                        if (unlit.rgbaAt(x, y) != lit.rgbaAt(x, y)) {
+                            differing++;
+                        }
+                    }
+                }
+                assertTrue(differing > 100,
+                        "registering a light changed " + differing + " pixels of " + (64 * 64));
+            } finally {
+                scene.setLights(List.of());
+            }
+        }
+    }
+
+    /**
+     * A light's colour has to arrive with it. The ambient floor is identical in both frames, so any
+     * difference between a red lamp and a green one is the lamp's own colour doing the work.
+     */
+    @Test
+    void aLightCarriesItsColourIntoTheShading() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface surface = new OffscreenSurface()) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            surface.resize(64, 64);
+            try (Renderer renderer = new Renderer(Shaders.DEFAULT);
+                    RenderFrame frame = new RenderFrame()) {
+                renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 1.0f);
+
+                scene.setLights(List.of(Light.directional(0.1f, 0.2f, 0.97f, 1.0f, 0.0f, 0.0f)));
+                renderer.render(DrawList.from(scene), new Camera(), DrawOptions.DEFAULT, surface);
+                surface.readInto(frame);
+                long[] redLamp = channelSums(frame);
+
+                scene.setLights(List.of(Light.directional(0.1f, 0.2f, 0.97f, 0.0f, 1.0f, 0.0f)));
+                renderer.render(DrawList.from(scene), new Camera(), DrawOptions.DEFAULT, surface);
+                surface.readInto(frame);
+                long[] greenLamp = channelSums(frame);
+
+                assertTrue(redLamp[0] > greenLamp[0],
+                        "a red lamp did not add red: " + redLamp[0] + " against " + greenLamp[0]);
+                assertTrue(greenLamp[1] > redLamp[1],
+                        "a green lamp did not add green: " + greenLamp[1] + " against " + redLamp[1]);
+            } finally {
+                scene.setLights(List.of());
+            }
+        }
+    }
+
+    /**
+     * A spot shines one way. Aimed at the part it lights it; aimed away, only the ambient floor is
+     * left. Both lamps sit in the same place with the same reach, so the cone is the only difference.
+     */
+    @Test
+    void aSpotOnlyLightsWhatItPointsAt() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface surface = new OffscreenSurface()) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            DrawList geometry = DrawList.from(scene);
+            // Hovered above the middle of the part, far enough back that the whole of it sits inside
+            // the cone. A range of zero means the light never fades, so distance cannot explain the
+            // difference either.
+            float standOff = geometry.extent() * 2.0f;
+            float x = geometry.centerX();
+            float y = geometry.centerY();
+            float z = geometry.centerZ() + standOff;
+
+            surface.resize(64, 64);
+            try (Renderer renderer = new Renderer(Shaders.DEFAULT);
+                    RenderFrame frame = new RenderFrame()) {
+                renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 1.0f);
+
+                scene.setLights(List.of(Light.spot(x, y, z, 0.0f, 0.0f, 1.0f,
+                        1.0f, 1.0f, 1.0f, 0.0f, 20.0f, 45.0f)));
+                renderer.render(DrawList.from(scene), new Camera(), DrawOptions.DEFAULT, surface);
+                surface.readInto(frame);
+                int aimed = countLit(frame, 64);
+
+                scene.setLights(List.of(Light.spot(x, y, z, 0.0f, 0.0f, -1.0f,
+                        1.0f, 1.0f, 1.0f, 0.0f, 20.0f, 45.0f)));
+                renderer.render(DrawList.from(scene), new Camera(), DrawOptions.DEFAULT, surface);
+                surface.readInto(frame);
+                int turnedAway = countLit(frame, 64);
+
+                assertTrue(aimed > turnedAway,
+                        "a spot aimed away from the part lit it as well as one aimed at it: "
+                                + aimed + " against " + turnedAway);
+            } finally {
+                scene.setLights(List.of());
+            }
+        }
+    }
+
+    private static long[] channelSums(RenderFrame frame) {
+        long red = 0;
+        long green = 0;
+        long blue = 0;
+        for (int y = 0; y < frame.height(); y++) {
+            for (int x = 0; x < frame.width(); x++) {
+                int rgba = frame.rgbaAt(x, y);
+                red += (rgba >>> 24) & 0xFF;
+                green += (rgba >>> 16) & 0xFF;
+                blue += (rgba >>> 8) & 0xFF;
+            }
+        }
+        return new long[] {red, green, blue};
+    }
+
+    /** Pixels bright enough to be lit rather than the ambient floor on a black background. */
+    private static int countLit(RenderFrame frame, int size) {
+        int lit = 0;
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                int rgba = frame.rgbaAt(x, y);
+                int brightest = Math.max((rgba >>> 24) & 0xFF,
+                        Math.max((rgba >>> 16) & 0xFF, (rgba >>> 8) & 0xFF));
+                if (brightest > 40) {
+                    lit++;
+                }
+            }
+        }
+        return lit;
     }
 
     @Test

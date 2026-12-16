@@ -28,7 +28,15 @@ import io.github.tomusin.voyager.core.hub.RenderSceneNode;
  */
 public interface RendererHandle extends AutoCloseable {
 
-    /** The scene being drawn. The application mutates it freely; the next {@link #draw()} sees it. */
+    /**
+     * The scene being drawn. The application mutates it freely; the next {@link #draw()} sees it.
+     *
+     * <p>Everything that is scene state rather than view state is set here, lights included:
+     * {@link RenderScene#setLights(java.util.List)} and {@link RenderScene#setMaxLights(int)} say how
+     * the part is lit. Any number of lights may be registered; at most {@code maxLights} of them
+     * contribute to an image, and which ones is decided every frame by distance from the middle of
+     * what is being drawn.</p>
+     */
     RenderScene scene();
 
     /** Draw one frame into the surface and present it. */
