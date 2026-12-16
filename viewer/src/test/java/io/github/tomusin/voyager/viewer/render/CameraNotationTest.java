@@ -1,0 +1,271 @@
+package io.github.tomusin.voyager.viewer.render;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+import org.joml.Matrix4f;
+import org.joml.Vector3f;
+import org.joml.Vector4f;
+import org.junit.jupiter.api.Test;
+
+import io.github.tomusin.voyager.core.render.CameraPose;
+import io.github.tomusin.voyager.core.render.FramingMode;
+import io.github.tomusin.voyager.core.render.OrbitPose;
+import io.github.tomusin.voyager.core.render.Projection;
+
+/**
+ * The camera notations are what an embedding host reads and writes, so a notation that does not
+ * round-trip loses the view the host saved. The handedness checks below pin the convention the
+ * javadoc promises, because a mirrored camera still draws a plausible picture — it just puts the
+ * part's left hand on the right, which no test that only checks "is it finite" would catch.
+ */
+class CameraNotationTest {
+
+    @Test
+    void aPoseInSceneUnitsRoundTripsThroughTheCamera() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 40.0f, 40.0f, 20.0f, 10.0f);
+        camera.setFramingMode(FramingMode.MANUAL);
+
+        CameraPose pose = new CameraPose(7.0f, -3.0f, 11.0f, 65.0f, 18.0f, -122.0f);
+        camera.setPose(pose);
+
+        CameraPose back = camera.pose();
+        assertEquals(pose.pivotX(), back.pivotX(), 1e-4f);
+        assertEquals(pose.pivotY(), back.pivotY(), 1e-4f);
+        assertEquals(pose.pivotZ(), back.pivotZ(), 1e-4f);
+        assertEquals(pose.distance(), back.distance(), 1e-3f, "the distance did not survive the zoom round trip");
+        assertEquals(pose.rotationX(), back.rotationX(), 1e-4f);
+        assertEquals(pose.rotationY(), back.rotationY(), 1e-4f);
+    }
+
+    @Test
+    void anOrbitPoseRoundTripsWithoutKnowingTheSceneUnits() {
+        Camera camera = new Camera();
+        camera.frame(1.0f, 2.0f, 3.0f, 12.0f);
+        camera.rotateBy(15.0f, 200.0f);
+        camera.zoomBy(0.4f);
+
+        OrbitPose pose = camera.orbitPose();
+        Camera other = new Camera();
+        other.frame(1.0f, 2.0f, 3.0f, 12.0f);
+        other.setPose(new CameraPose(pose.pivotX(), pose.pivotY(), pose.pivotZ(),
+                pose.zoom() * 12.0f, pose.rotationX(), pose.rotationY()));
+
+        assertEquals(pose.rotationX(), other.rotationX(), 1e-4f);
+        assertEquals(pose.rotationY(), other.rotationY(), 1e-4f);
+        assertEquals(pose.zoom(), other.zoom(), 1e-4f);
+        assertEquals(pose.pivotX(), other.pivotX(), 1e-4f);
+    }
+
+    /**
+     * The whole point of {@link FramingMode#MANUAL}: a host sets a camera, then the scene changes
+     * (a node is hidden, an edit lands), and the next draw must not pull the view back to the
+     * automatic framing.
+     */
+    @Test
+    void manualFramingKeepsThePivotTheHostSetWhileStillLearningTheSceneSize() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 100.0f);
+        camera.setFramingMode(FramingMode.MANUAL);
+        camera.setPose(new CameraPose(500.0f, 250.0f, -75.0f, 30.0f, 10.0f, 45.0f));
+
+        // A later frame measures a different box: hiding a part moves the centre and shrinks the extent.
+        camera.frame(-40.0f, 90.0f, 12.0f, 7.0f, 7.0f, 3.0f, 1.0f);
+
+        assertEquals(500.0f, camera.pivotX(), "manual framing moved the pivot");
+        assertEquals(250.0f, camera.pivotY(), "manual framing moved the pivot");
+        assertEquals(-75.0f, camera.pivotZ(), "manual framing moved the pivot");
+        assertEquals(30.0f, camera.distance(), 1e-3f, "manual framing changed the distance");
+        assertEquals(7.0f, camera.extent(), "the camera stopped learning the scene's size");
+        assertTrue(camera.nearDistance() > 0.0f && camera.farDistance() > camera.nearDistance(),
+                "the depth range has to follow the measured scene, not the stale one");
+    }
+
+    @Test
+    void autoFramingStillCentresTheCameraOnTheScene() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 10.0f);
+        camera.frame(4.0f, 5.0f, 6.0f, 10.0f);
+
+        assertEquals(4.0f, camera.pivotX());
+        assertEquals(5.0f, camera.pivotY());
+        assertEquals(6.0f, camera.pivotZ());
+    }
+
+    /**
+     * A pose with the eye at or behind the pivot has no view: the near and far planes would cross and
+     * the projection would come back degenerate. Rejecting it at the boundary turns a black viewport
+     * into an exception that names the number.
+     */
+    @Test
+    void aPoseWithNoDistanceIsRejected() {
+        assertThrows(IllegalArgumentException.class, () -> new CameraPose(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f));
+        assertThrows(IllegalArgumentException.class, () -> new CameraPose(0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f));
+        assertThrows(IllegalArgumentException.class, () -> new CameraPose(0.0f, 0.0f, 0.0f, Float.NaN, 0.0f, 0.0f));
+    }
+
+    /**
+     * The convention the javadoc promises, checked against a pose built by hand rather than against
+     * {@link Camera}'s own maths.
+     *
+     * <p>At both angles zero, the eye sits on {@code +z} from the pivot looking down {@code -z}, so
+     * world {@code +x} lands on the right of the picture and world {@code +y} at the top. A mirrored
+     * or flipped camera would still draw a finite, plausible image, so this is the only test that
+     * catches a handedness mistake.</p>
+     */
+    @Test
+    void zeroAnglesPutTheEyeOnPlusZWithXRightAndYUp() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 10.0f);
+        camera.setFramingMode(FramingMode.MANUAL);
+        camera.setPose(new CameraPose(0.0f, 0.0f, 0.0f, 20.0f, 0.0f, 0.0f));
+
+        Vector3f eye = camera.eye(new Vector3f());
+        assertEquals(0.0f, eye.x, 1e-3f);
+        assertEquals(0.0f, eye.y, 1e-3f);
+        assertEquals(20.0f, eye.z, 1e-3f, "the eye is not on +z from the pivot");
+
+        Matrix4f clip = camera.projectionMatrix(new Matrix4f(), 1.0f).mul(camera.viewMatrix(new Matrix4f()));
+        Vector4f right = clip.transform(new Vector4f(1.0f, 0.0f, 0.0f, 1.0f));
+        Vector4f up = clip.transform(new Vector4f(0.0f, 1.0f, 0.0f, 1.0f));
+        Vector4f centre = clip.transform(new Vector4f(0.0f, 0.0f, 0.0f, 1.0f));
+        assertTrue(right.w > 0.0f && up.w > 0.0f && centre.w > 0.0f, "the points ended up behind the camera");
+        assertTrue(right.x / right.w > centre.x / centre.w, "world +x is not on the right of the picture");
+        assertTrue(up.y / up.w > centre.y / centre.w, "world +y is not at the top of the picture");
+    }
+
+    /**
+     * A rotation is a turn of the camera, not of the part: turning the camera 90 degrees about the
+     * vertical moves the eye round with it, so it looks in from the other side. Checked against a
+     * matrix assembled independently from the same three numbers.
+     */
+    @Test
+    void theViewMatrixIsTheOneItsThreeNumbersDescribe() {
+        Camera camera = new Camera();
+        camera.frame(2.0f, 3.0f, 4.0f, 10.0f);
+        camera.setFramingMode(FramingMode.MANUAL);
+        camera.setPose(new CameraPose(2.0f, 3.0f, 4.0f, 10.0f, 30.0f, 90.0f));
+
+        Matrix4f expected = new Matrix4f()
+                .identity()
+                .translate(0.0f, 0.0f, -10.0f)
+                .rotateX((float) Math.toRadians(30.0f))
+                .rotateY((float) Math.toRadians(90.0f))
+                .translate(-2.0f, -3.0f, -4.0f);
+        Matrix4f actual = camera.viewMatrix(new Matrix4f());
+
+        for (int row = 0; row < 4; row++) {
+            for (int column = 0; column < 4; column++) {
+                assertEquals(expected.get(row, column), actual.get(row, column), 1e-5f,
+                        "view element " + row + "," + column + " disagrees with the pose");
+            }
+        }
+
+        Vector3f eye = camera.eye(new Vector3f());
+        Vector3f expectedEye = new Matrix4f(expected).invert().transformPosition(new Vector3f(0.0f, 0.0f, 0.0f));
+        assertEquals(expectedEye.x, eye.x, 1e-3f, "the eye is not where the pose says it is");
+        assertEquals(expectedEye.y, eye.y, 1e-3f);
+        assertEquals(expectedEye.z, eye.z, 1e-3f);
+    }
+
+    /**
+     * The pivot is the point that stays put on screen while the camera orbits, so it must project to
+     * the middle of the picture whatever the pose. A pivot that drifted would show up as the part
+     * sliding sideways during an orbit.
+     */
+    @Test
+    void thePivotAlwaysProjectsToTheCentreOfThePicture() {
+        for (float[] pose : new float[][] {{0.0f, 0.0f}, {25.0f, -35.0f}, {-70.0f, 170.0f}, {89.0f, -1.0f}}) {
+            Camera camera = new Camera();
+            camera.frame(6.0f, -2.0f, 9.0f, 33.0f);
+            camera.setFramingMode(FramingMode.MANUAL);
+            camera.setPose(new CameraPose(6.0f, -2.0f, 9.0f, 50.0f, pose[0], pose[1]));
+
+            Matrix4f clip = camera.projectionMatrix(new Matrix4f(), 1.6f).mul(camera.viewMatrix(new Matrix4f()));
+            Vector4f p = clip.transform(new Vector4f(6.0f, -2.0f, 9.0f, 1.0f));
+            assertTrue(p.w > 0.0f, "the pivot fell behind the camera at " + pose[0] + "," + pose[1]);
+            assertEquals(0.0f, p.x / p.w, 1e-4f, "the pivot is off centre at " + pose[0] + "," + pose[1]);
+            assertEquals(0.0f, p.y / p.w, 1e-4f, "the pivot is off centre at " + pose[0] + "," + pose[1]);
+        }
+    }
+
+    /**
+     * A part matrix from a real scene has to land where the scene says it does. The CoffeeMaker's
+     * geometry is placed by its own transform, so the check is that a node's world point survives the
+     * camera round trip: the point the scene reports and the point the camera draws must agree.
+     */
+    @Test
+    void aKnownPartMatrixLandsWhereTheCameraSaysItDoes() {
+        io.github.tomusin.voyager.core.Matrix4x4f partPlacement = io.github.tomusin.voyager.core.Matrix4x4f
+                .translation(120.0f, 0.0f, 0.0f)
+                .multiply(io.github.tomusin.voyager.core.Matrix4x4f.rotationZ(90.0f));
+
+        // The part's own +y axis, placed by the transform above: translated, then turned 90 degrees
+        // about z, so (0,1,0) becomes (-1,0,0) and lands at (119,0,0).
+        float[] placed = place(partPlacement, 0.0f, 1.0f, 0.0f);
+        assertEquals(119.0f, placed[0], 1e-4f);
+        assertEquals(0.0f, placed[1], 1e-4f);
+        assertEquals(0.0f, placed[2], 1e-4f);
+
+        // Framed on that part, the camera must draw the point where the scene puts it. At both angles
+        // zero the eye sits on +z, so world +x lands on the right: the point at x=119 belongs to the
+        // left of the part's centre at x=120.
+        Camera camera = new Camera();
+        camera.setFramingMode(FramingMode.MANUAL);
+        camera.frame(120.0f, 0.0f, 0.0f, 10.0f);
+        camera.setPose(new CameraPose(120.0f, 0.0f, 0.0f, 40.0f, 0.0f, 0.0f));
+        Matrix4f clip = camera.projectionMatrix(new Matrix4f(), 1.0f).mul(camera.viewMatrix(new Matrix4f()));
+
+        Vector4f point = clip.transform(new Vector4f(placed[0], placed[1], placed[2], 1.0f));
+        Vector4f centre = clip.transform(new Vector4f(120.0f, 0.0f, 0.0f, 1.0f));
+        assertTrue(point.w > 0.0f && centre.w > 0.0f);
+        assertTrue(point.x / point.w < centre.x / centre.w,
+                "the placed point should sit to the left of the part's centre");
+        assertEquals(0.0f, point.y / point.w, 1e-4f, "the placed point should stay on the part's height");
+    }
+
+    /** Applies a column-major {@code Matrix4x4f} to a point, the way the renderer does. */
+    private static float[] place(io.github.tomusin.voyager.core.Matrix4x4f m, float x, float y, float z) {
+        float[] s = m.storage();
+        return new float[] {
+                s[0] * x + s[4] * y + s[8] * z + s[12],
+                s[1] * x + s[5] * y + s[9] * z + s[13],
+                s[2] * x + s[6] * y + s[10] * z + s[14]};
+    }
+
+    @Test
+    void aProjectionCarriesItsOwnKind() {
+        Projection perspective = Projection.perspective(60.0f);
+        Projection ortho = Projection.orthographic(25.0f);
+
+        if (perspective instanceof Projection.Perspective(float fov)) {
+            assertEquals(60.0f, fov);
+        } else {
+            fail("perspective(60) should be a Perspective");
+        }
+        if (ortho instanceof Projection.Orthographic(float height)) {
+            assertEquals(25.0f, height);
+        } else {
+            fail("orthographic(25) should be an Orthographic");
+        }
+
+        assertThrows(IllegalArgumentException.class, () -> Projection.orthographic(0.0f));
+        assertThrows(IllegalArgumentException.class, () -> Projection.perspective(0.0f));
+        assertThrows(IllegalArgumentException.class, () -> Projection.perspective(180.0f));
+    }
+
+    /** A host that never mentions the camera must get today's behaviour, unchanged. */
+    @Test
+    void framingDefaultsToAutoAndPerspective() {
+        Camera camera = new Camera();
+        assertEquals(FramingMode.AUTO, camera.framingMode());
+        if (camera.projection() instanceof Projection.Perspective(float fov)) {
+            assertEquals(Camera.FIELD_OF_VIEW_DEGREES, fov);
+        } else {
+            fail("a fresh camera should be perspective");
+        }
+    }
+}

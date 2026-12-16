@@ -57,6 +57,34 @@ public interface RendererHandle extends AutoCloseable {
      */
     void fitAll();
 
+    /**
+     * Put the camera where the application asked and stop reframing it.
+     *
+     * <p>Setting a camera is an explicit act of ownership, so it switches {@link #framingMode()} to
+     * {@link FramingMode#MANUAL} on the caller's behalf; a host that wants the automatic framing
+     * back says so with {@link #setFramingMode(FramingMode)}.</p>
+     *
+     * <p>The distance and pivot are in scene units — the same units the geometry is in, which is why
+     * {@link io.github.tomusin.voyager.core.Units} has to be settled before a saved camera means
+     * anything.</p>
+     */
+    void setCamera(CameraPose pose, Projection projection);
+
+    /** The camera as an orbit: pivot, angles, and a zoom that is a multiple of the scene's size. */
+    OrbitPose orbitPose();
+
+    /** The pose the last frame was drawn from, in scene units. */
+    CameraPose cameraPose();
+
+    /** How the scene is being flattened: perspective or orthographic. */
+    Projection projection();
+
+    /** Who owns the camera. See {@link FramingMode}. */
+    FramingMode framingMode();
+
+    /** Say who owns the camera. {@link FramingMode#AUTO} reframes on every draw. */
+    void setFramingMode(FramingMode mode);
+
     /** Show or hide the shaded triangles. */
     void setFaces(boolean enabled);
 

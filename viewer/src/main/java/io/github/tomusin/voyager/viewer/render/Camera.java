@@ -3,6 +3,11 @@ package io.github.tomusin.voyager.viewer.render;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 
+import io.github.tomusin.voyager.core.render.CameraPose;
+import io.github.tomusin.voyager.core.render.FramingMode;
+import io.github.tomusin.voyager.core.render.OrbitPose;
+import io.github.tomusin.voyager.core.render.Projection;
+
 /**
  * The orbit camera: a pivot, two rotation angles and a distance.
  *
@@ -11,6 +16,10 @@ import org.joml.Vector3f;
  *
  * <p>Not thread-safe. Whoever owns the surface mutates the camera on that surface's UI thread, which
  * is the same thread that draws.</p>
+ *
+ * <p>The camera also carries the {@link Projection}, because a fit and a zoom mean different things
+ * in each: a perspective zoom moves the eye, an orthographic one grows the visible world. Keeping the
+ * two together is what stops a fit from sizing a view the projection then ignores.</p>
  */
 public final class Camera {
 
@@ -32,9 +41,9 @@ public final class Camera {
     private float pivotZ;
 
     /** The pose a camera starts in, and the pose {@link #reset()} returns it to. */
-    public static final float DEFAULT_ROTATION_X = 25.0f;
-    public static final float DEFAULT_ROTATION_Y = -35.0f;
-    public static final float DEFAULT_ZOOM = 2.5f;
+    public static final float DEFAULT_ROTATION_X = CameraPose.DEFAULT_ROTATION_X;
+    public static final float DEFAULT_ROTATION_Y = CameraPose.DEFAULT_ROTATION_Y;
+    public static final float DEFAULT_ZOOM = OrbitPose.DEFAULT_ZOOM;
 
     /** The vertical field of view, shared by {@link #projectionMatrix} and {@link #fitAll(float)}. */
     public static final float FIELD_OF_VIEW_DEGREES = 45.0f;
@@ -47,6 +56,9 @@ public final class Camera {
      * still making the part as large as the window allows.</p>
      */
     public static final float FIT_MARGIN = 1.06f;
+
+    private Projection projection = new Projection.Perspective(FIELD_OF_VIEW_DEGREES);
+    private FramingMode framingMode = FramingMode.AUTO;
 
     public Camera() {
         reset();
@@ -63,9 +75,13 @@ public final class Camera {
     }
 
     /**
-     * Frames a scene. Called for every frame by the renderer, so a pivot the user nudged is
-     * overwritten; {@link #movePivotBy(float, float, float)} is therefore only meaningful between
-     * the nudge and the next {@code render}, which is exactly how the viewer uses it.
+     * Frames a scene.
+     *
+     * <p>In {@link FramingMode#AUTO} the renderer calls this for every frame, so a pivot the user
+     * nudged is overwritten; {@link #movePivotBy(float, float, float)} is therefore only meaningful
+     * between the nudge and the next {@code render}, which is exactly how the viewer uses it. In
+     * {@link FramingMode#MANUAL} the application owns the pivot, so only the scene's size is learned
+     * and the distance the host set is kept.</p>
      *
      * @param cx     scene centre x
      * @param cy     scene centre y
@@ -76,10 +92,20 @@ public final class Camera {
      * @param sizeZ  enclosing box's size along z
      */
     public void frame(float cx, float cy, float cz, float extent, float sizeX, float sizeY, float sizeZ) {
+        float heldDistance = distance();
         this.extent = extent;
         this.sizeX = sizeX;
         this.sizeY = sizeY;
         this.sizeZ = sizeZ;
+        if (framingMode == FramingMode.MANUAL) {
+            // The scene's size is information, not a decision: the depth range and the conversion
+            // between a distance and a zoom both need it. Re-derive the stored zoom from the distance
+            // the host set, so a scene that changes size never drags the camera with it.
+            if (extent > 0.0f) {
+                zoom = heldDistance / extent;
+            }
+            return;
+        }
         pivotX = cx;
         pivotY = cy;
         pivotZ = cz;
@@ -111,6 +137,13 @@ public final class Camera {
         if (aspect <= 0.0f || extent <= 0.0f) {
             return; // nothing framed, or no viewport to fit against
         }
+        if (projection instanceof Projection.Orthographic) {
+            // There is no eye to move, so the fit grows or shrinks the visible world instead. Only the
+            // two axes the window clips matter: depth is unbounded in a parallel projection.
+            float viewHeight = Math.max(sizeY, sizeX / aspect) * FIT_MARGIN;
+            projection = new Projection.Orthographic(Math.max(viewHeight, DrawList.MINIMUM_EXTENT));
+            return;
+        }
 
         // The view matrix is the camera's orientation inverted, so its columns are the camera's own
         // axes expressed in world space. Projecting a world offset onto those axes is what turns the
@@ -121,7 +154,7 @@ public final class Camera {
                 .rotateX((float) Math.toRadians(rotationX))
                 .rotateY((float) Math.toRadians(rotationY));
 
-        float tanVertical = (float) Math.tan(Math.toRadians(FIELD_OF_VIEW_DEGREES) * 0.5);
+        float tanVertical = (float) Math.tan(fieldOfViewRadians() * 0.5);
         // The frustum narrows towards the eye, so the corner that overflows first is not the widest
         // one but the widest at its own depth. Each corner is therefore measured on its own: a single
         // worst-case-per-axis bound is too small, because the widest corner and the nearest one are
@@ -142,7 +175,7 @@ public final class Camera {
             // eye must still stay behind it.
             required = Math.max(required, towards / 0.99f);
         }
-        zoom = Math.min(100.0f, Math.max(0.05f, required / extent));
+        zoom = clampZoom(required / extent);
     }
 
     public void rotateBy(float dX, float dY) {
@@ -150,15 +183,98 @@ public final class Camera {
         rotationY += dY;
     }
 
-    /** Multiplies the distance by {@code factor}; clamped so the camera can neither reach the pivot nor fly off to infinity. */
+    /**
+     * Scales the view by {@code factor}.
+     *
+     * <p>Perspective moves the eye, clamped so it can neither reach the pivot nor fly off to
+     * infinity. Orthographic has no eye to move, so it grows the visible world by the same factor and
+     * clamps against the scene instead: a parallel projection could otherwise be zoomed to a height of
+     * zero, which collapses the matrix.</p>
+     */
     public void zoomBy(float factor) {
-        zoom = Math.min(100.0f, Math.max(0.05f, zoom * factor));
+        if (projection instanceof Projection.Orthographic(float viewHeight)) {
+            float smallest = Math.max(extent * OrbitPose.MINIMUM_ZOOM, DrawList.MINIMUM_EXTENT);
+            float largest = Math.max(extent * OrbitPose.MAXIMUM_ZOOM, smallest * 100.0f);
+            projection = new Projection.Orthographic(Math.min(largest, Math.max(smallest, viewHeight * factor)));
+            return;
+        }
+        zoom = clampZoom(zoom * factor);
+    }
+
+    private static float clampZoom(float value) {
+        return Math.min(OrbitPose.MAXIMUM_ZOOM, Math.max(OrbitPose.MINIMUM_ZOOM, value));
     }
 
     public void movePivotBy(float dx, float dy, float dz) {
         pivotX += dx;
         pivotY += dy;
         pivotZ += dz;
+    }
+
+    /**
+     * Adopts a pose the application supplied, in scene units.
+     *
+     * <p>The distance is converted into the zoom this camera stores, so a later
+     * {@link #fitAll(float)} or {@link #zoomBy(float)} keeps working in multipliers. That conversion
+     * needs an extent, which is why a camera whose scene has no geometry divides by a unit distance
+     * rather than by zero.</p>
+     */
+    public void setPose(CameraPose pose) {
+        pivotX = pose.pivotX();
+        pivotY = pose.pivotY();
+        pivotZ = pose.pivotZ();
+        rotationX = pose.rotationX();
+        rotationY = pose.rotationY();
+        float reference = extent > 0.0f ? extent : 1.0f;
+        zoom = pose.distance() / reference;
+    }
+
+    /** The pose in the orbit notation: pivot, angles, and a zoom that is a multiple of the extent. */
+    public OrbitPose orbitPose() {
+        return new OrbitPose(pivotX, pivotY, pivotZ, rotationX, rotationY, zoom);
+    }
+
+    /** The pose in scene units, which is what a host that knows its units wants back. */
+    public CameraPose pose() {
+        return new CameraPose(pivotX, pivotY, pivotZ, distance(), rotationX, rotationY);
+    }
+
+    public Projection projection() {
+        return projection;
+    }
+
+    public FramingMode framingMode() {
+        return framingMode;
+    }
+
+    public void setFramingMode(FramingMode framingMode) {
+        this.framingMode = framingMode;
+    }
+
+    /** Sets the projection. A parallel projection's view height is the visible world height. */
+    public void setProjection(Projection projection) {
+        this.projection = projection;
+    }
+
+    /**
+     * Switch to a parallel projection sized so that nothing on screen jumps.
+     *
+     * <p>The visible height is the one the current distance and field of view imply. A host that
+     * switches between a perspective and an orthographic view of the same part wants the part to stay
+     * put; a caller that has a real height to offer should use {@link #setProjection(Projection)}.</p>
+     */
+    public void useOrthographicKeepingScale() {
+        if (projection instanceof Projection.Orthographic) {
+            return;
+        }
+        projection = new Projection.Orthographic(
+                2.0f * distance() * (float) Math.tan(fieldOfViewRadians() * 0.5));
+    }
+
+    /** The vertical field of view of the current perspective projection, in radians. */
+    private float fieldOfViewRadians() {
+        float degrees = projection instanceof Projection.Perspective(float fov) ? fov : FIELD_OF_VIEW_DEGREES;
+        return (float) Math.toRadians(degrees);
     }
 
     public float rotationX() {
@@ -226,10 +342,24 @@ public final class Camera {
                 .translate(-pivotX, -pivotY, -pivotZ);
     }
 
-    /** Fill the perspective matrix for the current pose and the given viewport aspect ratio. */
+    /**
+     * Fill the projection matrix for the current projection and the given viewport aspect ratio.
+     *
+     * <p>The orthographic depth range is the one the perspective camera would use, so switching
+     * projections never clips geometry that was visible before.</p>
+     */
     public Matrix4f projectionMatrix(Matrix4f out, float aspect) {
         float near = nearDistance();
-        return out.setPerspective((float) Math.toRadians(FIELD_OF_VIEW_DEGREES), aspect, near, farDistance());
+        float far = farDistance();
+        if (projection instanceof Projection.Orthographic(float viewHeight)) {
+            // The visible height is the number the caller owns; the width follows from the window.
+            // The fit margin is applied by fitAll, not here, so a hand-set height means exactly what
+            // it says.
+            float halfHeight = Math.max(viewHeight, DrawList.MINIMUM_EXTENT) * 0.5f;
+            float halfWidth = halfHeight * (aspect > 0.0f ? aspect : 1.0f);
+            return out.setOrtho(-halfWidth, halfWidth, -halfHeight, halfHeight, near, far);
+        }
+        return out.setPerspective(fieldOfViewRadians(), aspect, near, far);
     }
 
     /** Where the eye is in world space, for the shader's camera position. */
@@ -238,5 +368,18 @@ public final class Camera {
         Matrix4f inv = view.invert();
         out.set(0.0f, 0.0f, 0.0f);
         return inv.transformPosition(out);
+    }
+
+    /**
+     * The direction the camera looks, for shading a parallel projection.
+     *
+     * <p>An orthographic view has no eye, so a view vector measured from a point is meaningless. Every
+     * ray is parallel to the view axis, which is what this returns.</p>
+     */
+    public Vector3f viewDirection(Vector3f out) {
+        // The view matrix maps world directions onto camera axes, so its third column is the camera's
+        // own z axis expressed in world space. The camera looks down negative z.
+        Matrix4f view = viewMatrix(new Matrix4f());
+        return out.set(-view.m02(), -view.m12(), -view.m22()).normalize();
     }
 }

@@ -2,7 +2,11 @@ package io.github.tomusin.voyager.viewer.render;
 
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
+import io.github.tomusin.voyager.core.render.CameraPose;
+import io.github.tomusin.voyager.core.render.FramingMode;
 import io.github.tomusin.voyager.core.render.GraphicsSurface;
+import io.github.tomusin.voyager.core.render.OrbitPose;
+import io.github.tomusin.voyager.core.render.Projection;
 import io.github.tomusin.voyager.core.render.RendererHandle;
 
 /**
@@ -64,6 +68,40 @@ final class EmbeddedRenderer implements RendererHandle {
     public void fitAll() {
         // The renderer knows the viewport the last frame went into, which is what decides the fit.
         renderer.fitAll(camera);
+    }
+
+    @Override
+    public void setCamera(CameraPose pose, Projection projection) {
+        // Setting a camera is an act of ownership: without this the next draw would reframe and the
+        // pose would be gone before it ever reached the screen.
+        camera.setFramingMode(FramingMode.MANUAL);
+        camera.setProjection(projection);
+        camera.setPose(pose);
+    }
+
+    @Override
+    public OrbitPose orbitPose() {
+        return camera.orbitPose();
+    }
+
+    @Override
+    public CameraPose cameraPose() {
+        return camera.pose();
+    }
+
+    @Override
+    public Projection projection() {
+        return camera.projection();
+    }
+
+    @Override
+    public FramingMode framingMode() {
+        return camera.framingMode();
+    }
+
+    @Override
+    public void setFramingMode(FramingMode mode) {
+        camera.setFramingMode(mode);
     }
 
     @Override
