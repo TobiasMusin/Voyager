@@ -128,7 +128,8 @@ public final class Renderer implements AutoCloseable {
             createProgram(draw);
         }
         buffers.sync(draw);
-        camera.frame(draw.centerX(), draw.centerY(), draw.centerZ(), draw.extent());
+        camera.frame(draw.centerX(), draw.centerY(), draw.centerZ(), draw.extent(),
+                draw.sizeX(), draw.sizeY(), draw.sizeZ());
 
         lastWidth = width;
         lastHeight = height;
@@ -165,6 +166,17 @@ public final class Renderer implements AutoCloseable {
     /** How many nodes currently hold buffers; useful to a host that wants to report load. */
     public int gpuMeshCount() {
         return buffers.size();
+    }
+
+    /**
+     * Pull the camera in until the part fills the viewport of the frame last drawn.
+     *
+     * <p>The aspect ratio comes from that frame because a fit is only meaningful against a window.
+     * Before the first {@link #render} there is no window, so this leaves the camera alone rather
+     * than guessing at one.</p>
+     */
+    public void fitAll(Camera camera) {
+        camera.fitAll(lastHeight > 0 ? (float) lastWidth / lastHeight : 0.0f);
     }
 
     /**

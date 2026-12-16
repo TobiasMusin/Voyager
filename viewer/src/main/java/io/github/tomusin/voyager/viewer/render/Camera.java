@@ -20,8 +20,12 @@ public final class Camera {
     private float rotationY;
     /** Distance as a multiple of the scene extent. */
     private float zoom;
-    /** Radius of the sphere that encloses the scene. */
+    /** Longest side of the box that encloses the scene. */
     private float extent;
+    /** The enclosing box's size along each axis, which is what makes a fit depend on the window. */
+    private float sizeX;
+    private float sizeY;
+    private float sizeZ;
     /** Point the camera looks at. */
     private float pivotX;
     private float pivotY;
@@ -32,8 +36,30 @@ public final class Camera {
     public static final float DEFAULT_ROTATION_Y = -35.0f;
     public static final float DEFAULT_ZOOM = 2.5f;
 
+    /** The vertical field of view, shared by {@link #projectionMatrix} and {@link #fitAll(float)}. */
+    public static final float FIELD_OF_VIEW_DEGREES = 45.0f;
+
+    /**
+     * The slack {@link #fitAll(float)} leaves around the part.
+     *
+     * <p>A fit that filled the window edge to edge would hide a sliver of the part, and the first
+     * orbit would push its corners out of the frustum. A few percent keeps everything visible while
+     * still making the part as large as the window allows.</p>
+     */
+    public static final float FIT_MARGIN = 1.06f;
+
     public Camera() {
         reset();
+    }
+
+    /**
+     * Frames a scene, treating it as a sphere.
+     *
+     * <p>Enough for drawing; a fit wants the box's own shape, so prefer
+     * {@link #frame(float, float, float, float, float, float, float)} when the sizes are known.</p>
+     */
+    public void frame(float cx, float cy, float cz, float extent) {
+        frame(cx, cy, cz, extent, extent, extent, extent);
     }
 
     /**
@@ -44,10 +70,16 @@ public final class Camera {
      * @param cx     scene centre x
      * @param cy     scene centre y
      * @param cz     scene centre z
-     * @param extent longest side of the enclosing box
+     * @param extent longest side of the enclosing box, which sets the scale everything else uses
+     * @param sizeX  enclosing box's size along x
+     * @param sizeY  enclosing box's size along y
+     * @param sizeZ  enclosing box's size along z
      */
-    public void frame(float cx, float cy, float cz, float extent) {
+    public void frame(float cx, float cy, float cz, float extent, float sizeX, float sizeY, float sizeZ) {
         this.extent = extent;
+        this.sizeX = sizeX;
+        this.sizeY = sizeY;
+        this.sizeZ = sizeZ;
         pivotX = cx;
         pivotY = cy;
         pivotZ = cz;
@@ -58,6 +90,59 @@ public final class Camera {
         rotationX = DEFAULT_ROTATION_X;
         rotationY = DEFAULT_ROTATION_Y;
         zoom = DEFAULT_ZOOM;
+    }
+
+    /**
+     * Moves in until the part fills the viewport, keeping the current orientation.
+     *
+     * <p>The difference from {@link #reset()} matters: reset answers "put the camera back", fitAll
+     * answers "show me all of it from here". A part that renders as a dot in the middle of the
+     * window is invisible either way at the default zoom, and only a fit reveals it.</p>
+     *
+     * <p>The answer depends on the window, which is why the aspect ratio is a parameter: the same
+     * part that fills a wide window overflows a tall one. Each of the enclosing box's eight corners
+     * is fitted on its own, because the frustum narrows towards the eye and the corner that would be
+     * clipped is the widest one at its own depth, not simply the widest or the nearest.</p>
+     *
+     * @param aspect viewport width divided by its height; a value at or below zero leaves the camera
+     *               alone, because there is no window to fit into
+     */
+    public void fitAll(float aspect) {
+        if (aspect <= 0.0f || extent <= 0.0f) {
+            return; // nothing framed, or no viewport to fit against
+        }
+
+        // The view matrix is the camera's orientation inverted, so its columns are the camera's own
+        // axes expressed in world space. Projecting a world offset onto those axes is what turns the
+        // box's size into the width, height and depth the frustum has to hold.
+        // The angles are stored in degrees while joml works in radians, so they are converted here --
+        // the same conversion projectionMatrix applies to the field of view.
+        Matrix4f rotation = new Matrix4f().identity()
+                .rotateX((float) Math.toRadians(rotationX))
+                .rotateY((float) Math.toRadians(rotationY));
+
+        float tanVertical = (float) Math.tan(Math.toRadians(FIELD_OF_VIEW_DEGREES) * 0.5);
+        // The frustum narrows towards the eye, so the corner that overflows first is not the widest
+        // one but the widest at its own depth. Each corner is therefore measured on its own: a single
+        // worst-case-per-axis bound is too small, because the widest corner and the nearest one are
+        // usually different corners.
+        float required = 0.0f;
+        for (int corner = 0; corner < 8; corner++) {
+            float x = ((corner & 1) == 0 ? -0.5f : 0.5f) * sizeX;
+            float y = ((corner & 2) == 0 ? -0.5f : 0.5f) * sizeY;
+            float z = ((corner & 4) == 0 ? -0.5f : 0.5f) * sizeZ;
+            float viewX = rotation.m00() * x + rotation.m10() * y + rotation.m20() * z;
+            float viewY = rotation.m01() * x + rotation.m11() * y + rotation.m21() * z;
+            // Positive means the corner leans towards the eye, which both widens its projection and
+            // brings it closer to the near plane.
+            float towards = rotation.m02() * x + rotation.m12() * y + rotation.m22() * z;
+            required = Math.max(required, Math.max(Math.abs(viewX) / (aspect * tanVertical),
+                    Math.abs(viewY) / tanVertical) * FIT_MARGIN + towards);
+            // The near plane sits at one hundredth of the distance, so a corner leaning towards the
+            // eye must still stay behind it.
+            required = Math.max(required, towards / 0.99f);
+        }
+        zoom = Math.min(100.0f, Math.max(0.05f, required / extent));
     }
 
     public void rotateBy(float dX, float dY) {
@@ -92,6 +177,18 @@ public final class Camera {
         return extent;
     }
 
+    public float sizeX() {
+        return sizeX;
+    }
+
+    public float sizeY() {
+        return sizeY;
+    }
+
+    public float sizeZ() {
+        return sizeZ;
+    }
+
     public float pivotX() {
         return pivotX;
     }
@@ -124,15 +221,15 @@ public final class Camera {
     public Matrix4f viewMatrix(Matrix4f out) {
         return out.identity()
                 .translate(0.0f, 0.0f, -distance())
-                .rotateX(rotationX)
-                .rotateY(rotationY)
+                .rotateX((float) Math.toRadians(rotationX))
+                .rotateY((float) Math.toRadians(rotationY))
                 .translate(-pivotX, -pivotY, -pivotZ);
     }
 
     /** Fill the perspective matrix for the current pose and the given viewport aspect ratio. */
     public Matrix4f projectionMatrix(Matrix4f out, float aspect) {
         float near = nearDistance();
-        return out.setPerspective((float) Math.toRadians(45.0), aspect, near, farDistance());
+        return out.setPerspective((float) Math.toRadians(FIELD_OF_VIEW_DEGREES), aspect, near, farDistance());
     }
 
     /** Where the eye is in world space, for the shader's camera position. */

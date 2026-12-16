@@ -43,7 +43,8 @@ public final class Picker {
         }
 
         // Framing is part of drawing, and picking has to ask the same question the pixels answered.
-        camera.frame(draw.centerX(), draw.centerY(), draw.centerZ(), draw.extent());
+        camera.frame(draw.centerX(), draw.centerY(), draw.centerZ(), draw.extent(),
+                draw.sizeX(), draw.sizeY(), draw.sizeZ());
 
         Matrix4f view = camera.viewMatrix(new Matrix4f());
         Matrix4f projection = camera.projectionMatrix(new Matrix4f(), (float) width / height);

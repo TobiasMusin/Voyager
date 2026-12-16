@@ -41,6 +41,7 @@ public final class VoyagerView extends Composite {
         sceneGraph = new SceneGraphPanel(split, SWT.NONE, scene);
         viewer = new Viewer3DPanel(split, SWT.NONE, scene);
         sceneGraph.setCameraReset(viewer::resetView);
+        sceneGraph.setCameraFit(viewer::fitAll);
         split.setWeights(new int[] {35, 65});
     }
 

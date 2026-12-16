@@ -86,6 +86,21 @@ class RendererFactoryTest {
         }
     }
 
+    /**
+     * A host wires its buttons before its first paint, so a fit asked for too early must be ignored
+     * rather than guessed at or thrown. There is no viewport to measure against yet.
+     */
+    @Test
+    void fittingBeforeAnythingHasBeenDrawnIsHarmless() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            try (RendererHandle handle = new ViewerRendererFactory().create(scene, UNREALIZED)) {
+                handle.fitAll();
+                assertNull(handle.pickAt(10, 10));
+            }
+        }
+    }
+
     @Test
     void pickingBeforeAnythingHasBeenDrawnFindsNothing() throws IOException {
         try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {

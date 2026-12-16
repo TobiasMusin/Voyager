@@ -46,6 +46,17 @@ public interface RendererHandle extends AutoCloseable {
     /** Return the view to the pose it started in, keeping the current framing. */
     void resetView();
 
+    /**
+     * Move in until the scene fills the viewport, keeping the current orientation.
+     *
+     * <p>Distinct from {@link #resetView()}: reset answers "put the camera back where it started",
+     * this answers "show me all of the part from wherever I am now". A host usually offers both.</p>
+     *
+     * <p>The fit is measured against the surface's size in the frame last drawn, so calling this
+     * before the first {@link #draw()} does nothing - there is no window to fit into yet.</p>
+     */
+    void fitAll();
+
     /** Show or hide the shaded triangles. */
     void setFaces(boolean enabled);
 

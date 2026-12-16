@@ -95,10 +95,14 @@ class PickerTest {
                 boundsOf(squareAtOrigin(), Matrix4x4f.IDENTITY));
         Camera camera = framedOn(draw);
 
-        assertSame(node, Picker.pickAt(draw, camera, WIDTH, HEIGHT,
-                pixelOf(camera, 0.0f, 0.0f, 0.0f)[0], pixelOf(camera, 0.0f, 0.0f, 0.0f)[1]));
-        assertNull(Picker.pickAt(draw, camera, WIDTH, HEIGHT,
-                pixelOf(camera, 8.0f, 8.0f, 0.0f)[0], pixelOf(camera, 8.0f, 8.0f, 0.0f)[1]));
+        int[] here = pixelOf(camera, 0.0f, 0.0f, 0.0f);
+        assertSame(node, Picker.pickAt(draw, camera, WIDTH, HEIGHT, here[0], here[1]));
+
+        // Beside the square means a pixel clear of its own, not a far away world point: out there the
+        // point can sit behind the eye, where its pixel says nothing about the surface.
+        int[] beside = new int[] {here[0] + WIDTH / 4, here[1]};
+        assertTrue(beside[0] < WIDTH, "the beside pixel has to stay on the surface");
+        assertNull(Picker.pickAt(draw, camera, WIDTH, HEIGHT, beside[0], beside[1]));
     }
 
     @Test

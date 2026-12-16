@@ -143,6 +143,7 @@ Viewer controls:
 - `E`: toggle triangle edges
 - `V`: toggle vertices
 - `R`: reset the camera
+- `A`: fit the whole model into the window
 - Up/Down: select the previous/next scene node in tree order
 - Space: toggle visibility of the selected node and its rendered descendants
 - Escape: close the viewer
@@ -248,7 +249,7 @@ VoyagerView view = new VoyagerView(parentComposite, SWT.NONE, scene);
 
 that is the whole integration. the tree on the left and the renderer on the right already agree with
 each other: clicking geometry selects the row, selecting the row highlights the geometry, and the
-panel's `Reset camera` button reframes the view's camera.
+panel's `Reset camera` and `Fit all` buttons reframe the view's camera.
 
 to arrange them differently — a tree in one view and the 3d view in another, or the renderer in a
 dialog — build the two panels over the same scene:
@@ -257,10 +258,11 @@ dialog — build the two panels over the same scene:
 SceneGraphPanel graph = new SceneGraphPanel(treeSite, SWT.NONE, scene);
 Viewer3DPanel viewer = new Viewer3DPanel(editorSite, SWT.NONE, scene);
 graph.setCameraReset(viewer::resetView);
+graph.setCameraFit(viewer::fitAll);
 ```
 
-the scene is what keeps them in step, not the widgets, so only the camera reset has to be wired by
-hand. a host that changes the scene itself is heard by both panels automatically; if it edits the
+the scene is what keeps them in step, not the widgets, so only the two camera calls have to be wired
+by hand. a host that changes the scene itself is heard by both panels automatically; if it edits the
 `SceneSession` directly instead of going through `RenderScene`, it announces that with
 `scene.announce(new RenderScene.Change(...))`.
 

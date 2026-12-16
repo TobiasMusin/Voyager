@@ -61,6 +61,12 @@ final class EmbeddedRenderer implements RendererHandle {
     }
 
     @Override
+    public void fitAll() {
+        // The renderer knows the viewport the last frame went into, which is what decides the fit.
+        renderer.fitAll(camera);
+    }
+
+    @Override
     public void setFaces(boolean enabled) {
         options = options.withFaces(enabled);
     }

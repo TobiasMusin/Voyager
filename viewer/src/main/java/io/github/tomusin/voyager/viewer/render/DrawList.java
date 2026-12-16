@@ -23,8 +23,20 @@ import java.util.Set;
  * @param centerY scene centre y
  * @param centerZ scene centre z
  * @param extent  longest side of the enclosing box, never below {@link #MINIMUM_EXTENT}
+ * @param sizeX   the box's size along x
+ * @param sizeY   the box's size along y
+ * @param sizeZ   the box's size along z
  */
-public record DrawList(List<Entry> entries, float centerX, float centerY, float centerZ, float extent) {
+public record DrawList(List<Entry> entries, float centerX, float centerY, float centerZ, float extent,
+        float sizeX, float sizeY, float sizeZ) {
+
+    /**
+     * A list framed on a box as wide as it is tall, for callers that measured only the longest side.
+     * {@link Camera#fitAll} then fits a sphere rather than the part, which is safe but leaves margin.
+     */
+    public DrawList(List<Entry> entries, float centerX, float centerY, float centerZ, float extent) {
+        this(entries, centerX, centerY, centerZ, extent, extent, extent, extent);
+    }
 
     /**
      * A floor on the extent. A flat part, or a scene holding a single point, has a zero-width box,
@@ -76,7 +88,7 @@ public record DrawList(List<Entry> entries, float centerX, float centerY, float 
             return new DrawList(entries, 0.0f, 0.0f, 0.0f, MINIMUM_EXTENT);
         }
         return new DrawList(entries, bounds.centerX(), bounds.centerY(), bounds.centerZ(),
-                Math.max(bounds.extent(), MINIMUM_EXTENT));
+                Math.max(bounds.extent(), MINIMUM_EXTENT), bounds.sizeX(), bounds.sizeY(), bounds.sizeZ());
     }
 
     /** The distinct meshes on the draw list, for the buffer cache's bookkeeping. */
@@ -139,6 +151,21 @@ public record DrawList(List<Entry> entries, float centerX, float centerY, float 
 
         public float extent() {
             return Math.max(maxX - minX, Math.max(maxY - minY, maxZ - minZ));
+        }
+
+        /** Size along x. Zero for an empty box. */
+        public float sizeX() {
+            return empty ? 0.0f : maxX - minX;
+        }
+
+        /** Size along y. Zero for an empty box. */
+        public float sizeY() {
+            return empty ? 0.0f : maxY - minY;
+        }
+
+        /** Size along z. Zero for an empty box. */
+        public float sizeZ() {
+            return empty ? 0.0f : maxZ - minZ;
         }
     }
 }

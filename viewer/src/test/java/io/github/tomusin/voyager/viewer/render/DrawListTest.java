@@ -116,6 +116,19 @@ class DrawListTest {
     }
 
     @Test
+    void theBoxKeepsItsShapeRatherThanCollapsingToItsLongestSide() {
+        DrawList.BoundingBox bounds = new DrawList.BoundingBox();
+        bounds.addAll(new float[] {0.0f, 0.0f, 0.0f, 4.0f, 0.0f, 0.0f, 0.0f, 12.0f, 0.0f, 0.0f, 0.0f, 6.0f},
+                IDENTITY);
+        DrawList list = DrawList.of(List.of(), bounds);
+
+        assertEquals(12.0f, list.extent(), "the extent stays the longest side, which sets the camera scale");
+        assertEquals(4.0f, list.sizeX(), 1e-5f);
+        assertEquals(12.0f, list.sizeY(), 1e-5f);
+        assertEquals(6.0f, list.sizeZ(), 1e-5f);
+    }
+
+    @Test
     void shaderConstantsAreBakedIntoTheSource() {
         DrawList list = new DrawList(List.of(), 1.5f, -2.5f, 3.0f, 40.0f);
         String substituted = Renderer.substituteShaderConstants("%CX% %CY% %CZ% %EXT%", list);

@@ -178,6 +178,19 @@ public final class Viewer3DPanel extends Canvas
         }
     }
 
+    /**
+     * Moves in until the scene fills the viewport, keeping the current orientation.
+     *
+     * <p>Useful on its own, and doubly so as a diagnostic: a part that draws as a dot in the middle
+     * of the widget is invisible at the default zoom and unmistakable after a fit.</p>
+     */
+    public void fitAll() {
+        if (renderer != null) {
+            renderer.fitAll();
+            requestRedraw();
+        }
+    }
+
     // ---------------------------------------------------------------- painting
 
     private void onPaint(PaintEvent event) {
@@ -333,6 +346,7 @@ public final class Viewer3DPanel extends Canvas
                 requestRedraw();
             }
             case 'r' -> resetView();
+            case 'a' -> fitAll();
             case ' ' -> scene.toggleSelectedVisibility();
             default -> {
                 switch (event.keyCode) {

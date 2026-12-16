@@ -23,6 +23,7 @@ import static org.lwjgl.glfw.Callbacks.glfwFreeCallbacks;
 import static org.lwjgl.glfw.GLFW.GLFW_CONTEXT_VERSION_MAJOR;
 import static org.lwjgl.glfw.GLFW.GLFW_CONTEXT_VERSION_MINOR;
 import static org.lwjgl.glfw.GLFW.GLFW_FALSE;
+import static org.lwjgl.glfw.GLFW.GLFW_KEY_A;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_C;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_DOWN;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE;
@@ -168,7 +169,7 @@ public class JTGeometryViewer {
     private void launch() {
         init();
         if (renderScene != null && System.getProperty("org.graalvm.nativeimage.imagecode") == null) {
-            sceneGraphWindow = SceneGraphWindow.show(renderScene, camera::reset,
+            sceneGraphWindow = SceneGraphWindow.show(renderScene, camera::reset, () -> renderer.fitAll(camera),
                     enabled -> options = options.withCoordinateColor(enabled),
                     enabled -> options = options.withFaces(enabled),
                     enabled -> options = options.withEdges(enabled),
@@ -245,6 +246,7 @@ public class JTGeometryViewer {
                 case GLFW_KEY_E -> options = options.withEdges(!options.edges());
                 case GLFW_KEY_V -> options = options.withVertices(!options.vertices());
                 case GLFW_KEY_R -> camera.reset();
+                case GLFW_KEY_A -> renderer.fitAll(camera);
                 case GLFW_KEY_UP -> {
                     if (renderScene != null) {
                         renderScene.selectNext(-1);

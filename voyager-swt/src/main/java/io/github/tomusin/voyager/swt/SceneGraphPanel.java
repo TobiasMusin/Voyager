@@ -60,6 +60,7 @@ public final class SceneGraphPanel extends Composite {
     private Color selectedColor;
     private Color hiddenColor;
     private Runnable cameraReset;
+    private Runnable cameraFit;
 
     /**
      * Creates the panel.
@@ -329,7 +330,7 @@ public final class SceneGraphPanel extends Composite {
 
     private void createControls() {
         Composite actions = new Composite(this, SWT.NONE);
-        actions.setLayout(new GridLayout(4, true));
+        actions.setLayout(new GridLayout(5, true));
         actions.setLayoutData(fillHorizontally());
 
         Button visibility = new Button(actions, SWT.PUSH);
@@ -349,6 +350,14 @@ public final class SceneGraphPanel extends Composite {
         resetCamera.addListener(SWT.Selection, event -> {
             if (cameraReset != null) {
                 cameraReset.run();
+            }
+        });
+
+        Button fitAll = new Button(actions, SWT.PUSH);
+        fitAll.setText("Fit all");
+        fitAll.addListener(SWT.Selection, event -> {
+            if (cameraFit != null) {
+                cameraFit.run();
             }
         });
 
@@ -393,6 +402,15 @@ public final class SceneGraphPanel extends Composite {
      */
     public void setCameraReset(Runnable reset) {
         this.cameraReset = reset;
+    }
+
+    /**
+     * Lets the panel fit a 3D view it was paired with to its scene. {@link VoyagerView} wires this
+     * up; a host that builds the two halves itself can pass the same thing through
+     * {@link Viewer3DPanel#fitAll()}.
+     */
+    public void setCameraFit(Runnable fit) {
+        this.cameraFit = fit;
     }
 
     // ---------------------------------------------------------------- keeping in step

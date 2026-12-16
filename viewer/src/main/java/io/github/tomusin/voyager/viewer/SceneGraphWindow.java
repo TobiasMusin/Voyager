@@ -45,11 +45,12 @@ final class SceneGraphWindow {
     private SceneGraphWindow() {
     }
 
-    static SceneGraphWindow show(RenderScene scene, Runnable resetCamera, Consumer<Boolean> setCoordinateColors,
+    static SceneGraphWindow show(RenderScene scene, Runnable resetCamera, Runnable fitAllCamera,
+            Consumer<Boolean> setCoordinateColors,
             Consumer<Boolean> setFaces, Consumer<Boolean> setEdges, Consumer<Boolean> setVertices) {
         SceneGraphWindow window = new SceneGraphWindow();
-        SwingUtilities.invokeLater(() -> window.createAndShow(scene, resetCamera, setCoordinateColors, setFaces, setEdges,
-                setVertices));
+        SwingUtilities.invokeLater(() -> window.createAndShow(scene, resetCamera, fitAllCamera, setCoordinateColors,
+                setFaces, setEdges, setVertices));
         return window;
     }
 
@@ -59,7 +60,8 @@ final class SceneGraphWindow {
         });
     }
 
-    private void createAndShow(RenderScene scene, Runnable resetCamera, Consumer<Boolean> setCoordinateColors,
+    private void createAndShow(RenderScene scene, Runnable resetCamera, Runnable fitAllCamera,
+            Consumer<Boolean> setCoordinateColors,
             Consumer<Boolean> setFaces, Consumer<Boolean> setEdges, Consumer<Boolean> setVertices) {
         frame = new JFrame("JT Scene Graph");
         frame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
@@ -137,6 +139,8 @@ final class SceneGraphWindow {
         JPanel controls = new JPanel();
         JButton reset = new JButton("Reset Camera");
         reset.addActionListener(event -> resetCamera.run());
+        JButton fit = new JButton("Fit All");
+        fit.addActionListener(event -> fitAllCamera.run());
         JCheckBox coordinateColors = new JCheckBox("Coordinates");
         coordinateColors.addActionListener(event -> setCoordinateColors.accept(coordinateColors.isSelected()));
         JCheckBox faces = new JCheckBox("Faces", true);
@@ -146,6 +150,7 @@ final class SceneGraphWindow {
         JCheckBox vertices = new JCheckBox("Vertices", true);
         vertices.addActionListener(event -> setVertices.accept(vertices.isSelected()));
         controls.add(reset);
+        controls.add(fit);
         controls.add(coordinateColors);
         controls.add(faces);
         controls.add(edges);
