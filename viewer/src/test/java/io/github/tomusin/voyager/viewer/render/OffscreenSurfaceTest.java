@@ -1,0 +1,305 @@
+package io.github.tomusin.voyager.viewer.render;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import java.awt.image.BufferedImage;
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import javax.imageio.ImageIO;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.lwjgl.glfw.GLFWErrorCallback;
+import org.lwjgl.opengl.GL;
+import org.lwjgl.opengl.GL30;
+
+import io.github.tomusin.voyager.core.JtFile;
+import io.github.tomusin.voyager.core.JtSnapshot;
+import io.github.tomusin.voyager.core.hub.RenderScene;
+import io.github.tomusin.voyager.core.hub.SceneSession;
+
+/**
+ * The offscreen path: a frame drawn into a framebuffer with no window anywhere, read back and written
+ * as a PNG. This is what an embedding host without a 3D widget gets, and the only way a build with no
+ * desktop session can produce a picture at all.
+ *
+ * <p>These tests need a real OpenGL 3.3 core context. One is opened on an invisible GLFW window, which
+ * works on a machine with a desktop session and a driver; where there is none, the tests skip rather
+ * than fail, because the absence of a display is not a defect in the renderer.</p>
+ */
+class OffscreenSurfaceTest {
+
+    private static final Path FIXTURE = Path.of("..", "core", "src", "main", "resources", "9.5",
+            "CoffeeMaker.jt").toAbsolutePath().normalize();
+
+    private static long window;
+
+    @BeforeAll
+    static void openAContextWithoutAWindow() {
+        assumeTrue(Files.isRegularFile(FIXTURE), "missing " + FIXTURE);
+        GLFWErrorCallback.createPrint(System.err).set();
+        assumeTrue(org.lwjgl.glfw.GLFW.glfwInit(), "no GLFW on this machine");
+        org.lwjgl.glfw.GLFW.glfwDefaultWindowHints();
+        org.lwjgl.glfw.GLFW.glfwWindowHint(org.lwjgl.glfw.GLFW.GLFW_CONTEXT_VERSION_MAJOR, 3);
+        org.lwjgl.glfw.GLFW.glfwWindowHint(org.lwjgl.glfw.GLFW.GLFW_CONTEXT_VERSION_MINOR, 3);
+        org.lwjgl.glfw.GLFW.glfwWindowHint(org.lwjgl.glfw.GLFW.GLFW_OPENGL_PROFILE,
+                org.lwjgl.glfw.GLFW.GLFW_OPENGL_CORE_PROFILE);
+        org.lwjgl.glfw.GLFW.glfwWindowHint(org.lwjgl.glfw.GLFW.GLFW_OPENGL_FORWARD_COMPAT,
+                org.lwjgl.glfw.GLFW.GLFW_TRUE);
+        org.lwjgl.glfw.GLFW.glfwWindowHint(org.lwjgl.glfw.GLFW.GLFW_VISIBLE, org.lwjgl.glfw.GLFW.GLFW_FALSE);
+        window = org.lwjgl.glfw.GLFW.glfwCreateWindow(64, 64, "voyager-offscreen-test", 0, 0);
+        if (window == 0) {
+            org.lwjgl.glfw.GLFW.glfwTerminate();
+        }
+        assumeTrue(window != 0, "no OpenGL context available here");
+        org.lwjgl.glfw.GLFW.glfwMakeContextCurrent(window);
+        GL.createCapabilities();
+    }
+
+    @AfterAll
+    static void closeTheContext() {
+        if (window != 0) {
+            GL.setCapabilities(null);
+            org.lwjgl.glfw.GLFW.glfwDestroyWindow(window);
+            org.lwjgl.glfw.GLFW.glfwTerminate();
+            window = 0;
+        }
+    }
+
+    /** True when this machine gave us a context to test against. */
+    private static boolean haveContext() {
+        return window != 0;
+    }
+
+    @Test
+    void aFrameIsDrawnAndReadBackWithTheRowsTopDown() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface surface = new OffscreenSurface()) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            surface.resize(160, 120);
+            assertEquals(160, surface.width());
+            assertEquals(120, surface.height());
+
+            try (Renderer renderer = new Renderer(Shaders.DEFAULT)) {
+                renderer.setBackgroundColor(0.25f, 0.5f, 0.75f, 1.0f);
+                renderer.render(DrawList.from(scene), new Camera(), DrawOptions.DEFAULT, surface);
+            }
+
+            try (RenderFrame frame = new RenderFrame()) {
+                surface.readInto(frame);
+                assertEquals(160, frame.width());
+                assertEquals(120, frame.height());
+
+                // The clear colour, and only the clear colour, in every corner. rgbaAt packs the
+                // bytes in memory order: red in the top byte, alpha in the bottom one.
+                int expected = (0x40 << 24) | (0x80 << 16) | (0xBF << 8) | 0xFF;
+                for (int[] corner : new int[][] {{0, 0}, {159, 0}, {0, 119}, {159, 119}}) {
+                    int actual = frame.rgbaAt(corner[0], corner[1]);
+                    // One unit of tolerance either way: the driver rounds the clear value to a byte.
+                    for (int shift = 0; shift < 32; shift += 8) {
+                        int want = (expected >> shift) & 0xFF;
+                        int got = (actual >> shift) & 0xFF;
+                        assertTrue(Math.abs(want - got) <= 1,
+                                "channel at " + shift + " is " + got + ", wanted " + want
+                                        + " in " + Integer.toHexString(actual));
+                    }
+                }
+
+                // The part fills the frame, so somewhere in it there is a pixel that is not the
+                // background. Which pixel that is depends on the geometry, so the scan is the check.
+                int drawn = 0;
+                for (int y = 0; y < 120; y++) {
+                    for (int x = 0; x < 160; x++) {
+                        if (frame.rgbaAt(x, y) != expected) {
+                            drawn++;
+                        }
+                    }
+                }
+                assertTrue(drawn > 100, "nothing was drawn into the framebuffer: " + drawn + " pixels");
+            }
+        }
+    }
+
+    /**
+     * The acceptance for this phase: a PNG with nothing behind the part. The alpha has to travel from
+     * the clear colour, through the framebuffer, into the file, which is exactly the chain a host
+     * compositing a cut-out depends on.
+     */
+    @Test
+    void aTransparentBackgroundReachesThePng() throws Exception {
+        assumeTrue(haveContext());
+        File png = File.createTempFile("voyager-offscreen-", ".png");
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface surface = new OffscreenSurface()) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            surface.resize(96, 96);
+            try (Renderer renderer = new Renderer(Shaders.DEFAULT)) {
+                renderer.setBackgroundColor(0f, 0f, 0f, 0f);
+                renderer.render(DrawList.from(scene), new Camera(), DrawOptions.DEFAULT, surface);
+            }
+            surface.writePng(png);
+        } finally {
+            png.deleteOnExit();
+        }
+
+        BufferedImage image = ImageIO.read(png);
+        assertNotNull(image);
+        assertEquals(96, image.getWidth());
+        assertEquals(96, image.getHeight());
+        int corner = image.getRGB(0, 0);
+        assertEquals(0, (corner >>> 24), "the corner of the PNG is not transparent: "
+                + Integer.toHexString(corner));
+    }
+
+    /**
+     * A host that renders a run of frames into one surface must be able to read each one back without
+     * resizing in between, and must be able to render again after a read.
+     */
+    @Test
+    void readingDoesNotStrayFromTheFramebuffer() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface surface = new OffscreenSurface()) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            surface.resize(64, 64);
+            try (Renderer renderer = new Renderer(Shaders.DEFAULT);
+                    RenderFrame frame = new RenderFrame()) {
+                renderer.setBackgroundColor(0.1f, 0.9f, 0.1f, 1.0f);
+                renderer.render(DrawList.from(scene), new Camera(), DrawOptions.DEFAULT, surface);
+                surface.readInto(frame);
+                int first = frame.rgbaAt(0, 0);
+
+                renderer.setBackgroundColor(0.9f, 0.1f, 0.1f, 1.0f);
+                renderer.render(DrawList.from(scene), new Camera(), DrawOptions.DEFAULT, surface);
+                surface.readInto(frame);
+                int second = frame.rgbaAt(0, 0);
+
+                // Red is the top byte of what rgbaAt returns.
+                assertTrue(((second >>> 24) & 0xFF) > ((first >>> 24) & 0xFF),
+                        "the second frame did not land in the same framebuffer: "
+                                + Integer.toHexString(first) + " then " + Integer.toHexString(second));
+            }
+        }
+    }
+
+    /**
+     * Multisampling is decided when the surface is built and cannot be changed afterwards, so the
+     * count that survives the driver's limit has to be readable - a host comparing two renders needs
+     * to know it did not get what it asked for.
+     */
+    @Test
+    void multisamplingIsChosenAtCreationAndClampedToTheDriver() throws Exception {
+        assumeTrue(haveContext());
+        int max = GL30.glGetInteger(GL30.GL_MAX_SAMPLES);
+        assertTrue(max >= 0);
+
+        assertEquals(0, OffscreenSurface.clampSamples(0));
+        assertEquals(0, OffscreenSurface.clampSamples(-4));
+        // A count between the supported ones falls to the largest supported one at or below it,
+        // which for 1 and 3 means nothing at all and 2 respectively.
+        assertEquals(0, OffscreenSurface.clampSamples(1));
+        assertEquals(max >= 2 ? 2 : 0, OffscreenSurface.clampSamples(3), "3 must not become 4");
+        int eight = OffscreenSurface.clampSamples(8);
+        assertTrue(eight <= Math.min(8, max), "promised more than the driver reports");
+        assertTrue(eight == 0 || eight >= 2, "a promised count must be one of the supported ones");
+
+        try (OffscreenSurface surface = new OffscreenSurface(8)) {
+            assertEquals(8, surface.requestedSamples());
+            surface.resize(48, 48);
+            assertEquals(OffscreenSurface.clampSamples(8), surface.samples());
+        }
+    }
+
+    /**
+     * A multisampled frame has to be resolved before it can be read, which is the whole reason the
+     * surface holds two framebuffers. If the resolve went astray the read-back would be empty.
+     */
+    @Test
+    void aMultisampledFrameIsResolvedOnRead() throws Exception {
+        assumeTrue(haveContext());
+        assumeTrue(OffscreenSurface.clampSamples(4) >= 2, "this driver offers no multisampling");
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface surface = new OffscreenSurface(4)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            surface.resize(64, 64);
+            assertTrue(surface.samples() >= 2);
+            try (Renderer renderer = new Renderer(Shaders.DEFAULT)) {
+                renderer.setBackgroundColor(0f, 0f, 0f, 1f);
+                renderer.render(DrawList.from(scene), new Camera(), DrawOptions.DEFAULT, surface);
+            }
+            try (RenderFrame frame = new RenderFrame()) {
+                surface.readInto(frame);
+                int background = (0xFF << 24); // opaque black, packed as rgba in memory
+                int drawn = 0;
+                for (int y = 0; y < 64; y++) {
+                    for (int x = 0; x < 64; x++) {
+                        if ((frame.rgbaAt(x, y) & 0xFFFFFF) != 0) {
+                            drawn++;
+                        }
+                    }
+                }
+                assertTrue(drawn > 100, "the resolved frame is empty: " + drawn + " pixels, background "
+                        + Integer.toHexString(background));
+            }
+        }
+    }
+
+    @Test
+    void anUnsupportedSampleCountIsRefused() {
+        assertThrows(IllegalArgumentException.class, () -> new OffscreenSurface(3));
+        assertThrows(IllegalArgumentException.class, () -> new OffscreenSurface(1));
+        assertThrows(IllegalArgumentException.class, () -> new OffscreenSurface(16));
+        assertTrue(OffscreenSurface.isSupportedSampleCount(0));
+        assertTrue(OffscreenSurface.isSupportedSampleCount(8));
+    }
+
+    /**
+     * A host that has not decided a size yet, or whose widget collapsed to nothing, must not be able
+     * to build a zero-sized framebuffer - and reading from one must say so rather than return junk.
+     */
+    @Test
+    void aSurfaceWithNoSizeHasNothingToRead() throws Exception {
+        assumeTrue(haveContext());
+        try (OffscreenSurface surface = new OffscreenSurface()) {
+            surface.resize(0, 0);
+            assertEquals(0, surface.width());
+            assertThrows(IllegalStateException.class, () -> surface.readInto(new RenderFrame()));
+            surface.resize(32);
+            assertEquals(32, surface.width());
+            assertEquals(32, surface.height());
+            surface.resize(-5, -5);
+            assertEquals(0, surface.width());
+        }
+    }
+
+    /**
+     * Rebuilding at a new size must free the old objects and work anyway, because a host resizing its
+     * window does this on every drag.
+     */
+    @Test
+    void resizingRebuildsTheFramebuffer() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface surface = new OffscreenSurface()) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            try (Renderer renderer = new Renderer(Shaders.DEFAULT);
+                    RenderFrame frame = new RenderFrame()) {
+                for (int size : new int[] {32, 96, 48}) {
+                    surface.resize(size, size);
+                    renderer.render(DrawList.from(scene), new Camera(), DrawOptions.DEFAULT, surface);
+                    surface.readInto(frame);
+                    assertEquals(size, frame.width());
+                    assertEquals(size, frame.height());
+                }
+            }
+        }
+    }
+}

@@ -85,8 +85,8 @@ import static org.lwjgl.opengl.GL32.GL_PROGRAM_POINT_SIZE;
  */
 public final class Renderer implements AutoCloseable {
 
-    /** The background every frame is cleared to. */
-    public static final float CLEAR_R = 0.12f, CLEAR_G = 0.12f, CLEAR_B = 0.15f;
+    /** The background a frame is cleared to when nobody has asked for another. */
+    private static final float DEFAULT_CLEAR_R = 0.12f, DEFAULT_CLEAR_G = 0.12f, DEFAULT_CLEAR_B = 0.15f;
 
     private final Shaders shaders;
 
@@ -101,6 +101,19 @@ public final class Renderer implements AutoCloseable {
     private final Matrix4f model = new Matrix4f();
     private final Vector3f eye = new Vector3f();
     private final Vector3f viewDirection = new Vector3f();
+
+    /**
+     * What every frame is cleared to, alpha included.
+     *
+     * <p>The alpha matters only offscreen: a host reading an {@link OffscreenSurface} back into a PNG
+     * gets whatever was cleared between the triangles, so a background at alpha 0 is how a cut-out of
+     * the part is produced. On screen the alpha is ignored by the window system, which is why the
+     * default is opaque.</p>
+     */
+    private float backgroundR = DEFAULT_CLEAR_R;
+    private float backgroundG = DEFAULT_CLEAR_G;
+    private float backgroundB = DEFAULT_CLEAR_B;
+    private float backgroundA = 1.0f;
 
     /** The viewport of the frame just drawn, which is what picking has to agree with. */
     private int lastWidth;
@@ -121,6 +134,40 @@ public final class Renderer implements AutoCloseable {
      */
     public Renderer(Shaders shaders) {
         this.shaders = shaders;
+    }
+
+    /**
+     * Say what to clear each frame to, alpha included.
+     *
+     * <p>Components are in [0,1]. An alpha of 0 with an {@link OffscreenSurface} gives a PNG with the
+     * part cut out of nothing, which is the only place the alpha is visible: a window's own alpha is
+     * decided by the window system, not by this.</p>
+     */
+    public void setBackgroundColor(float red, float green, float blue, float alpha) {
+        backgroundR = red;
+        backgroundG = green;
+        backgroundB = blue;
+        backgroundA = alpha;
+    }
+
+    /** The red the frame is cleared to. */
+    public float backgroundRed() {
+        return backgroundR;
+    }
+
+    /** The green the frame is cleared to. */
+    public float backgroundGreen() {
+        return backgroundG;
+    }
+
+    /** The blue the frame is cleared to. */
+    public float backgroundBlue() {
+        return backgroundB;
+    }
+
+    /** The alpha the frame is cleared to. */
+    public float backgroundAlpha() {
+        return backgroundA;
     }
 
     /**
@@ -149,7 +196,7 @@ public final class Renderer implements AutoCloseable {
         lastWidth = width;
         lastHeight = height;
         glViewport(0, 0, width, height);
-        glClearColor(CLEAR_R, CLEAR_G, CLEAR_B, 1.0f);
+        glClearColor(backgroundR, backgroundG, backgroundB, backgroundA);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glEnable(GL_DEPTH_TEST);
         glEnable(GL_PROGRAM_POINT_SIZE);

@@ -130,6 +130,11 @@ final class EmbeddedRenderer implements RendererHandle {
     }
 
     @Override
+    public void setBackgroundColor(float red, float green, float blue, float alpha) {
+        renderer.setBackgroundColor(red, green, blue, alpha);
+    }
+
+    @Override
     public RenderSceneNode pickAt(int x, int y) {
         // The camera the renderer framed during the last draw, which is the pose those pixels came from.
         return lastDraw == null ? null : renderer.pickAt(lastDraw, camera, x, y);

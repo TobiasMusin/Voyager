@@ -112,6 +112,19 @@ public interface RendererHandle extends AutoCloseable {
     void setCoordinateColors(boolean enabled);
 
     /**
+     * Say what each frame is cleared to, alpha included.
+     *
+     * <p>Components are in [0,1]. The alpha is only visible offscreen: a host rendering into an
+     * offscreen surface and reading the pixels back gets whatever was cleared between the triangles,
+     * so a background at alpha 0 is how a cut-out of the part is written to a PNG. A window's own
+     * transparency is decided by the window system rather than by this, so on screen the alpha makes
+     * no difference.</p>
+     *
+     * <p>The default is the dark grey-blue the standalone viewers have always used, at alpha 1.</p>
+     */
+    void setBackgroundColor(float red, float green, float blue, float alpha);
+
+    /**
      * The node drawn at a pixel of the surface, or {@code null} when the pixel is off the geometry.
      *
      * <p>The way back from the picture to the scene graph. A host calls this from its own mouse
