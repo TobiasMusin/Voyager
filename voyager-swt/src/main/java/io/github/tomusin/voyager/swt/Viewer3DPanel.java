@@ -87,7 +87,11 @@ public final class Viewer3DPanel extends Canvas
      * @param scene  the scene to draw, which must outlive the widget
      */
     public Viewer3DPanel(Composite parent, int style, RenderScene scene) {
-        super(parent, style);
+        // SWT.NO_BACKGROUND: SWT would erase the widget to the control colour before painting it, and
+        // that white rectangle is visible for the moment between the erase and the frame the OpenGL
+        // context swaps in. The renderer clears the whole surface itself, so there is nothing for SWT
+        // to fill in.
+        super(parent, style | SWT.NO_BACKGROUND);
         this.scene = java.util.Objects.requireNonNull(scene, "scene");
         this.factory = ServiceLoader.load(RendererFactory.class).findFirst().orElseThrow(() ->
                 new IllegalStateException("No Voyager renderer on the classpath: add voyager-viewer "
