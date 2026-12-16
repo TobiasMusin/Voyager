@@ -25,8 +25,11 @@ public final class RenderSceneNode {
     private final RenderMesh mesh;
     private final Matrix4x4f displayWorldTransform;
     private final NodeMaterial material;
+    private final long nodeId;
     private RenderSceneNode parent;
     private volatile boolean selected;
+    private String hostId;
+    private String pathId;
 
     RenderSceneNode(RenderScene scene, SceneSession session, SceneNode sourceNode, RenderMesh mesh,
             Matrix4x4f displayWorldTransform, NodeMaterial material) {
@@ -37,6 +40,9 @@ public final class RenderSceneNode {
         this.mesh = mesh;
         this.displayWorldTransform = Objects.requireNonNull(displayWorldTransform, "displayWorldTransform");
         this.material = Objects.requireNonNull(material, "material");
+        // Minted here rather than derived: position, path and object id all change or collide, and a
+        // handle that silently means a different part is the worst failure a CAD viewer can have.
+        this.nodeId = scene.mintNodeId();
     }
 
     public SceneNode sourceNode() {
@@ -45,6 +51,59 @@ public final class RenderSceneNode {
 
     public int objectId() {
         return sourceNode.objectId();
+    }
+
+    /**
+     * Voyager's own handle for this node: unique within one {@link RenderScene}, stable for the node's
+     * lifetime, and never handed to another node even after this one is gone.
+     *
+     * <p>It is a runtime handle, not a persisted identity - it is re-minted on import, and two scenes
+     * may both have node id 7. What survives a save is the host's own {@link #hostId()} and
+     * {@link #pathId()}. Use it for picking results, highlighting and anything that has to name this
+     * node cheaply and unambiguously while the scene is open.</p>
+     */
+    public long nodeId() {
+        return nodeId;
+    }
+
+    /** The node's name as the file stores it, without the {@link #label()} suffix. May be {@code null}. */
+    public String name() {
+        return sourceNode.name();
+    }
+
+    /**
+     * The host's own id for this node, or {@code null} when the host has not given it one.
+     *
+     * <p>Opaque to Voyager: stored, indexed and returned byte for byte. Set it at import time from the
+     * host's data so a re-import can reach the same part. See {@link RenderScene#setHostId}.</p>
+     */
+    public String hostId() {
+        return hostId;
+    }
+
+    /**
+     * The host's concatenated path id for this node, or {@code null} when
+     * the node has none.
+     *
+     * <p>Opaque to Voyager: stored and returned byte for byte, never parsed, split, trimmed or
+     * re-derived, because the sibling numbering and the padding spaces inside it are the host's
+     * business and a regenerated string would not match the host's 2D hotspots.</p>
+     */
+    public String pathId() {
+        return pathId;
+    }
+
+    /**
+     * Records the host's concatenated id. Only {@link RenderScene#setPathId} may call this: it keeps the
+     * scene's index in step and rejects a duplicate, which is the only way a node can change hands.
+     */
+    void setPathId(String pathId) {
+        this.pathId = pathId;
+    }
+
+    /** Records the host's own id. Only {@link RenderScene#setHostId} may call this. */
+    void setHostId(String hostId) {
+        this.hostId = hostId;
     }
 
     public String nodeType() {
