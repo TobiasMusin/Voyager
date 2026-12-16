@@ -13,6 +13,7 @@ import java.util.function.Consumer;
 import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.NodeId;
 import io.github.tomusin.voyager.core.NodeKind;
+import io.github.tomusin.voyager.core.NodeMaterial;
 import io.github.tomusin.voyager.core.geometry.MeshView;
 import io.github.tomusin.voyager.core.hub.SceneSession.SceneNode;
 
@@ -85,7 +86,7 @@ public final class RenderScene {
                     continue;
                 }
                 scene.roots.add(buildNode(scene, source, sourceRoot, meshes, new HashSet<>(),
-                        Matrix4x4f.IDENTITY));
+                        Matrix4x4f.IDENTITY, null));
             }
         }
         return scene;
@@ -283,26 +284,33 @@ public final class RenderScene {
      * <p>{@code path} holds the object ids already on the way down. The reader links whatever a file
      * claims, so a corrupt or self-referencing file can point an instance at its own ancestor; the
      * guard stops the walk there instead of recursing until the stack runs out.</p>
+     *
+     * @param inheritedMaterial the nearest material above this node, null when none was found yet
      */
     private static RenderSceneNode buildNode(RenderScene scene, SceneSession session, SceneNode sourceNode,
-            Map<NodeId, RenderMesh> meshes, Set<Integer> path, Matrix4x4f parentWorld) {
+            Map<NodeId, RenderMesh> meshes, Set<Integer> path, Matrix4x4f parentWorld,
+            NodeMaterial inheritedMaterial) {
         path.add(sourceNode.objectId());
         // Composed along the path this node is reached by, not read from the snapshot: the snapshot
         // stores one world matrix per node, and a part instanced in forty places needs forty.
         Matrix4x4f world = parentWorld.multiply(sourceNode.localTransform());
+        // A JT file colours the instance, not the shape it instances, so the nearest material going
+        // up the display path wins and the shape's own attribute is only a fallback.
+        NodeMaterial resolved = sourceNode.material() != null ? sourceNode.material() : inheritedMaterial;
         RenderMesh mesh = meshes.computeIfAbsent(sourceNode.id(), id -> decodeMesh(sourceNode));
-        RenderSceneNode renderNode = new RenderSceneNode(scene, session, sourceNode, mesh, world);
+        RenderSceneNode renderNode = new RenderSceneNode(scene, session, sourceNode, mesh, world,
+                resolved == null ? NodeMaterial.DEFAULT : resolved);
 
         for (SceneNode sourceChild : sourceNode.children()) {
             if (isSceneGraphNode(sourceChild) && !path.contains(sourceChild.objectId())) {
-                renderNode.addChild(buildNode(scene, session, sourceChild, meshes, path, world));
+                renderNode.addChild(buildNode(scene, session, sourceChild, meshes, path, world, resolved));
             }
         }
         // The instance's own placement is the transform just composed, so hanging the target's
         // subtree here is what puts a repeated part where the file says it sits.
         SceneNode target = sourceNode.instanceTarget();
         if (target != null && !path.contains(target.objectId())) {
-            renderNode.addChild(buildNode(scene, session, target, meshes, path, world));
+            renderNode.addChild(buildNode(scene, session, target, meshes, path, world, resolved));
         }
         path.remove(sourceNode.objectId());
         return renderNode;

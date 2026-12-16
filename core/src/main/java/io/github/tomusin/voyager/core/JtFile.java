@@ -179,6 +179,7 @@ public final class JtFile {
                     ref);
             builder.setBounds(index, NodeElementBounds.of(node.getElement()));
             builder.setTransform(index, node.getLocalTransform());
+            builder.setMaterial(index, node.getMaterial());
             builder.setInstanceTarget(index, node.getInstanceTarget());
             builder.setNodeFlags(index, node.getNodeFlags());
             if (node.getElement() instanceof RangeLODNodeElementRecord rangeLod) {

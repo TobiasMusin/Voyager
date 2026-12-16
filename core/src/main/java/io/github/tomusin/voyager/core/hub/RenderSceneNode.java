@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Objects;
 
 import io.github.tomusin.voyager.core.Matrix4x4f;
+import io.github.tomusin.voyager.core.NodeMaterial;
 import io.github.tomusin.voyager.core.hub.SceneSession.SceneNode;
 
 /**
@@ -23,17 +24,19 @@ public final class RenderSceneNode {
     private final List<RenderSceneNode> children = new ArrayList<>();
     private final RenderMesh mesh;
     private final Matrix4x4f displayWorldTransform;
+    private final NodeMaterial material;
     private RenderSceneNode parent;
     private volatile boolean selected;
 
     RenderSceneNode(RenderScene scene, SceneSession session, SceneNode sourceNode, RenderMesh mesh,
-            Matrix4x4f displayWorldTransform) {
+            Matrix4x4f displayWorldTransform, NodeMaterial material) {
         this.scene = Objects.requireNonNull(scene, "scene");
         this.session = Objects.requireNonNull(session, "session");
         this.sourceNode = Objects.requireNonNull(sourceNode, "sourceNode");
         this.label = createLabel(sourceNode);
         this.mesh = mesh;
         this.displayWorldTransform = Objects.requireNonNull(displayWorldTransform, "displayWorldTransform");
+        this.material = Objects.requireNonNull(material, "material");
     }
 
     public SceneNode sourceNode() {
@@ -112,6 +115,19 @@ public final class RenderSceneNode {
     /** The transform composed from the file alone, without the viewer's move. */
     public Matrix4x4f fileDisplayTransform() {
         return displayWorldTransform;
+    }
+
+    /**
+     * The colour this node's geometry draws with: its own material attribute if it carries one,
+     * otherwise the nearest one above it along the path it is displayed under, otherwise
+     * {@link NodeMaterial#DEFAULT}.
+     *
+     * <p>A JT file attaches the material to the instance rather than to the shape, and one shape can
+     * be instanced in several places with different colours, so the answer belongs to this node in
+     * this position rather than to the mesh.</p>
+     */
+    public NodeMaterial material() {
+        return material;
     }
 
     public boolean selected() {

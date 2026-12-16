@@ -6,21 +6,30 @@ import org.joml.Vector3f;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.FloatBuffer;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.render.GraphicsSurface;
 
 import static org.lwjgl.opengl.GL11.GL_COLOR_BUFFER_BIT;
+import static org.lwjgl.opengl.GL11.GL_BLEND;
 import static org.lwjgl.opengl.GL11.GL_DEPTH_BUFFER_BIT;
 import static org.lwjgl.opengl.GL11.GL_DEPTH_TEST;
 import static org.lwjgl.opengl.GL11.GL_FILL;
 import static org.lwjgl.opengl.GL11.GL_FALSE;
 import static org.lwjgl.opengl.GL11.GL_FRONT_AND_BACK;
 import static org.lwjgl.opengl.GL11.GL_LINE;
+import static org.lwjgl.opengl.GL11.GL_ONE_MINUS_SRC_ALPHA;
+import static org.lwjgl.opengl.GL11.GL_SRC_ALPHA;
 import static org.lwjgl.opengl.GL11.GL_TRIANGLES;
 import static org.lwjgl.opengl.GL11.GL_UNSIGNED_INT;
 import static org.lwjgl.opengl.GL11.glClear;
+import static org.lwjgl.opengl.GL11.glBlendFunc;
 import static org.lwjgl.opengl.GL11.glClearColor;
+import static org.lwjgl.opengl.GL11.glDepthMask;
+import static org.lwjgl.opengl.GL11.glDisable;
 import static org.lwjgl.opengl.GL11.glDrawElements;
 import static org.lwjgl.opengl.GL11.glEnable;
 import static org.lwjgl.opengl.GL11.glLineWidth;
@@ -45,6 +54,7 @@ import static org.lwjgl.opengl.GL20.glLinkProgram;
 import static org.lwjgl.opengl.GL20.glShaderSource;
 import static org.lwjgl.opengl.GL20.glUniform1i;
 import static org.lwjgl.opengl.GL20.glUniform3f;
+import static org.lwjgl.opengl.GL20.glUniform4f;
 import static org.lwjgl.opengl.GL20.glUniformMatrix4fv;
 import static org.lwjgl.opengl.GL20.glUseProgram;
 import static org.lwjgl.opengl.GL30.glBindVertexArray;
@@ -100,6 +110,7 @@ public final class Renderer implements AutoCloseable {
     private int uCameraPosition;
     private int uCoordinateColorMode;
     private int uSelected;
+    private int uBaseColor;
 
     /**
      * @param shaders the GLSL to compile; see {@link Shaders#DEFAULT}
@@ -150,17 +161,82 @@ public final class Renderer implements AutoCloseable {
         glUniform1i(uCoordinateColorMode, options.coordinateColor() ? 1 : 0);
 
         for (DrawList.Entry entry : draw.entries()) {
-            GpuBufferCache.GpuMesh mesh = buffers.meshFor(entry.mesh());
-            if (mesh == null) {
-                continue;
+            if (!entry.translucent()) {
+                drawEntry(entry, options);
             }
-            model.set(entry.modelMatrix());
-            glUniformMatrix4fv(uModel, false, upload(model));
-            drawMesh(mesh, entry.selected(), options);
+        }
+
+        // See-through parts go last, farthest first, with depth writes off: drawing them in scene
+        // order would let a part nearer the eye be painted over by one behind it.
+        List<DrawList.Entry> translucent = null;
+        for (DrawList.Entry entry : draw.entries()) {
+            if (entry.translucent()) {
+                if (translucent == null) {
+                    translucent = new ArrayList<>();
+                }
+                translucent.add(entry);
+            }
+        }
+        if (translucent != null) {
+            translucent.sort(Comparator.comparingDouble(entry -> -distanceFromEye(entry, eye)));
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glDepthMask(false);
+            for (DrawList.Entry entry : translucent) {
+                drawEntry(entry, options);
+            }
+            glDepthMask(true);
+            glDisable(GL_BLEND);
         }
 
         glUseProgram(0);
         surface.present();
+    }
+
+    private void drawEntry(DrawList.Entry entry, DrawOptions options) {
+        GpuBufferCache.GpuMesh mesh = buffers.meshFor(entry.mesh());
+        if (mesh == null) {
+            return;
+        }
+        model.set(entry.modelMatrix());
+        glUniformMatrix4fv(uModel, false, upload(model));
+        float[] rgba = entry.rgba();
+        glUniform4f(uBaseColor, rgba[0], rgba[1], rgba[2], rgba[3]);
+        drawMesh(mesh, entry.selected(), options);
+    }
+
+    /**
+     * How far an entry's geometry sits from the eye, measured at the centroid of its vertices.
+     *
+     * <p>A centroid is not a depth sort for interpenetrating parts, but it is enough to order the
+     * separate shells a CAD assembly is made of, and it costs one pass over vertices that are already
+     * in memory rather than a per-triangle sort per frame.</p>
+     */
+    private static float distanceFromEye(DrawList.Entry entry, Vector3f eye) {
+        float[] positions = entry.mesh().positions();
+        if (positions.length < 3) {
+            return 0.0f;
+        }
+        float[] model = entry.modelMatrix();
+        double x = 0.0, y = 0.0, z = 0.0;
+        int vertices = 0;
+        for (int i = 0; i + 2 < positions.length; i += 3) {
+            float px = positions[i], py = positions[i + 1], pz = positions[i + 2];
+            if (!Float.isFinite(px) || !Float.isFinite(py) || !Float.isFinite(pz)) {
+                continue;
+            }
+            x += model[0] * px + model[4] * py + model[8] * pz + model[12];
+            y += model[1] * px + model[5] * py + model[9] * pz + model[13];
+            z += model[2] * px + model[6] * py + model[10] * pz + model[14];
+            vertices++;
+        }
+        if (vertices == 0) {
+            return 0.0f;
+        }
+        double dx = x / vertices - eye.x;
+        double dy = y / vertices - eye.y;
+        double dz = z / vertices - eye.z;
+        return (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
 
     /** How many nodes currently hold buffers; useful to a host that wants to report load. */
@@ -264,6 +340,7 @@ public final class Renderer implements AutoCloseable {
         uCameraPosition = glGetUniformLocation(program, "uCameraPosition");
         uCoordinateColorMode = glGetUniformLocation(program, "uCoordinateColorMode");
         uSelected = glGetUniformLocation(program, "uSelected");
+        uBaseColor = glGetUniformLocation(program, "uBaseColor");
     }
 
     static String substituteShaderConstants(String source, DrawList bounds) {

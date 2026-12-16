@@ -51,6 +51,13 @@ final class SnapshotBuilder {
     /** Transform relative to the file's root, sixteen column-major floats at {@code index * 16}. */
     private float[] worldTransforms = new float[64 * 16];
     /**
+     * Diffuse colour and alpha per node, four floats (r, g, b, a) at {@code index * 4}, from the
+     * material attribute attached to the node. {@link #hasMaterial} says which nodes carry one; a
+     * node without one inherits from whatever is above it.
+     */
+    private float[] materials = new float[64 * 4];
+    private boolean[] hasMaterial = new boolean[64];
+    /**
      * Object ID of the logical element each instance node references, 0 when the node is not an
      * instance. Kept separate from the child table because one shape can be instanced many times
      * while the parent/child tables give every node exactly one parent.
@@ -149,6 +156,18 @@ final class SnapshotBuilder {
         }
         System.arraycopy(transform.storage(), 0, transforms, index * 16, 16);
         hasTransform[index] = true;
+    }
+
+    /**
+     * Records the colour a node's own material attribute carried. Null is ignored, so a node that
+     * inherits its colour from above keeps reporting none.
+     */
+    void setMaterial(int index, NodeMaterial material) {
+        if (material == null) {
+            return;
+        }
+        System.arraycopy(material.rgba(), 0, materials, index * 4, 4);
+        hasMaterial[index] = true;
     }
 
     /**
@@ -268,6 +287,7 @@ final class SnapshotBuilder {
                 java.util.Arrays.copyOf(bounds, size * 6), java.util.Arrays.copyOf(hasBounds, size),
                 java.util.Arrays.copyOf(transforms, size * 16), java.util.Arrays.copyOf(hasTransform, size),
                 java.util.Arrays.copyOf(worldTransforms, size * 16),
+                java.util.Arrays.copyOf(materials, size * 4), java.util.Arrays.copyOf(hasMaterial, size),
                 java.util.Arrays.copyOf(instanceTargets, size),
                 java.util.Arrays.copyOf(ignored, size),
                 trim(lodSpans),
@@ -441,6 +461,8 @@ final class SnapshotBuilder {
         transforms = java.util.Arrays.copyOf(transforms, next * 16);
         hasTransform = java.util.Arrays.copyOf(hasTransform, next);
         worldTransforms = java.util.Arrays.copyOf(worldTransforms, next * 16);
+        materials = java.util.Arrays.copyOf(materials, next * 4);
+        hasMaterial = java.util.Arrays.copyOf(hasMaterial, next);
         instanceTargets = java.util.Arrays.copyOf(instanceTargets, next);
         ignored = java.util.Arrays.copyOf(ignored, next);
         lodSpans = java.util.Arrays.copyOf(lodSpans, next);

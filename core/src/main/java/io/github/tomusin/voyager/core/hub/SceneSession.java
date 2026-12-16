@@ -10,6 +10,7 @@ import io.github.tomusin.voyager.core.NodeEditPatch;
 import io.github.tomusin.voyager.core.NodeHandle;
 import io.github.tomusin.voyager.core.NodeId;
 import io.github.tomusin.voyager.core.NodeKind;
+import io.github.tomusin.voyager.core.NodeMaterial;
 import io.github.tomusin.voyager.core.geometry.GeometryRef;
 import io.github.tomusin.voyager.core.geometry.MeshView;
 
@@ -309,6 +310,15 @@ public final class SceneSession {
 
         public Matrix4x4f localTransform() {
             return handle.localTransform();
+        }
+
+        /**
+         * The colour this node carries itself, or null when it has none. Use
+         * {@code RenderSceneNode.material()} for the colour a part is actually drawn with, which
+         * follows the tree.
+         */
+        public NodeMaterial material() {
+            return handle.material();
         }
 
         public SceneNode instanceTarget() {

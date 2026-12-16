@@ -104,6 +104,29 @@ class DrawListTest {
         assertEquals(0.0f, bounds.extent(), 1e-6f);
     }
 
+    /**
+     * The colour travels with the entry rather than with the mesh: one shape instanced in two places
+     * is uploaded once but has to draw twice in different colours.
+     */
+    @Test
+    void eachEntryCarriesTheColourOfTheNodeItDraws() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            DrawList list = DrawList.from(scene);
+            assertFalse(list.entries().isEmpty(), "the fixture has no geometry");
+
+            assertTrue(list.entries().stream().anyMatch(entry -> entry.translucent()),
+                    "the fixture's translucent parts reached the draw list as opaque");
+            assertTrue(list.entries().stream().anyMatch(entry -> entry.rgba()[2] > 0.5f && entry.rgba()[0] < 0.1f),
+                    "no entry drew with the fixture's blue");
+            assertTrue(list.entries().stream()
+                    .map(entry -> java.util.Arrays.toString(entry.rgba())).distinct().count() > 1,
+                    "every entry carries the same colour");
+            assertTrue(list.entries().stream().noneMatch(entry -> java.util.Arrays.equals(entry.rgba(),
+                    DrawList.DEFAULT_RGBA)), "a part reached the driver still wearing the fallback grey");
+        }
+    }
+
     @Test
     void meshesAreDistinctByIdentityRatherThanByContent() {
         RenderMesh shared = new RenderMesh(new float[] {0.0f, 0.0f, 0.0f}, new int[0]);

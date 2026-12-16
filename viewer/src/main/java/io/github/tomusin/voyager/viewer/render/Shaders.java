@@ -32,16 +32,17 @@ public record Shaders(String vertex, String fragment) {
             uniform vec3 uCameraPosition;
             uniform int uCoordinateColorMode;
             uniform int uSelected;
+            uniform vec4 uBaseColor;
             out vec4 fragColor;
             void main() {
                 if (uCoordinateColorMode != 0) {
                     vec3 coordinateColor = (vWorldPos - vec3(%CX%, %CY%, %CZ%)) / %EXT% * 0.5 + 0.5;
-                    fragColor = vec4(coordinateColor, 1.0);
+                    fragColor = vec4(coordinateColor, uBaseColor.a);
                     return;
                 }
 
                 if (uSelected != 0) {
-                    fragColor = vec4(1.0, 0.58, 0.10, 1.0);
+                    fragColor = vec4(1.0, 0.58, 0.10, uBaseColor.a);
                     return;
                 }
 
@@ -56,10 +57,10 @@ public record Shaders(String vertex, String fragment) {
                     + max(dot(normal, fillLightDirection), 0.0) * 0.28;
                 float specular = pow(max(dot(normal, keyHalfVector), 0.0), 72.0)
                     + pow(max(dot(normal, fillHalfVector), 0.0), 72.0) * 0.12;
-                vec3 baseColor = vec3(0.48);
+                vec3 baseColor = uBaseColor.rgb;
                 vec3 metallicSpecular = mix(vec3(0.18), baseColor, 0.55);
                 vec3 color = baseColor * (0.14 + diffuse * 0.86) + metallicSpecular * specular * 0.55;
-                fragColor = vec4(color, 1.0);
+                fragColor = vec4(color, uBaseColor.a);
             }
             """);
 }

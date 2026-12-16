@@ -21,6 +21,7 @@ import io.github.tomusin.voyager.core.codec.GroupNodeElementRecord;
 import io.github.tomusin.voyager.core.codec.GeometricTransformAttributeElementRecord;
 import io.github.tomusin.voyager.core.codec.InstanceNodeElementRecord;
 import io.github.tomusin.voyager.core.codec.MaterialAttributeElementRecord;
+import io.github.tomusin.voyager.core.NodeMaterial;
 import io.github.tomusin.voyager.core.codec.MetaDataNodeElementRecord;
 import io.github.tomusin.voyager.core.codec.PartNodeElementRecord;
 import io.github.tomusin.voyager.core.codec.PartitionNodeElementRecord;
@@ -35,6 +36,7 @@ import io.github.tomusin.voyager.datastructures.ElementPropertyTableRecord;
 import io.github.tomusin.voyager.datastructures.LogicalElementHeaderRecord;
 import io.github.tomusin.voyager.core.model.NodeElementType;
 import io.github.tomusin.voyager.datastructures.PropertyTableRecord;
+import io.github.tomusin.voyager.datastructures.RGBARecord;
 import io.github.tomusin.voyager.fileRecords.SegmentHeaderRecord;
 import io.github.tomusin.voyager.utils.BitByteBuffer;
 import io.github.tomusin.voyager.utils.Parallel;
@@ -227,6 +229,12 @@ public class LSGDataSegment extends DataSegment{
 		                    // Keep the typed matrix too: the string form is only there for the
 		                    // metadata panel, and the snapshot needs the numbers.
 		                    parent.setLocalTransform(transform.transform());
+		                } else if (attrObj instanceof MaterialAttributeElementRecord material) {
+		                    // Same reason for the colour: a viewer draws from the snapshot's table,
+		                    // not from a string in the metadata map.
+		                    RGBARecord diffuse = material.diffuseColorAndAlpha();
+		                    parent.setMaterial(new NodeMaterial(diffuse.r(), diffuse.g(), diffuse.b(),
+		                            diffuse.a()));
 		                }
 		                } catch (Exception e) {
 		                    Logger.error(e, "Failed to attach attribute objectTypeID={} objectID={} at offset {}",

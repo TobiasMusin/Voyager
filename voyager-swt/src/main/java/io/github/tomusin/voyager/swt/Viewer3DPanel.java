@@ -75,8 +75,8 @@ public final class Viewer3DPanel extends Canvas
     // The panel mirrors the draw options so a key press can flip them; the handle keeps no readable
     // copy of them.
     private boolean faces = true;
-    private boolean edges = true;
-    private boolean vertices = true;
+    private boolean edges;
+    private boolean vertices;
     private boolean coordinateColors;
 
     /**

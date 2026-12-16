@@ -87,6 +87,21 @@ public final class NodeHandle {
     }
 
     /**
+     * The diffuse colour and alpha this node's own material attribute carried, or null when the node
+     * has none of its own. JT attaches a material to the node rather than to the shape it instances,
+     * so a part reached through an instance usually colours itself from above; resolving that is a
+     * display question and lives in {@code core.hub.RenderScene}.
+     */
+    public NodeMaterial material() {
+        if (!snapshot.hasMaterial[id.index()]) {
+            return null;
+        }
+        int slot = id.index() * 4;
+        return new NodeMaterial(snapshot.materials[slot], snapshot.materials[slot + 1],
+                snapshot.materials[slot + 2], snapshot.materials[slot + 3]);
+    }
+
+    /**
      * The logical element this instance node points at, or null when the node is not an instance.
      * JT stores an instance as a graph node holding only a reference, so the same shape can appear
      * at several places in the tree, each with its own transform. The reference is not a child edge:

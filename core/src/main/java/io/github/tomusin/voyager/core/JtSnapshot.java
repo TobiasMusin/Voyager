@@ -78,6 +78,14 @@ public final class JtSnapshot implements AutoCloseable {
      */
     final float[] worldTransforms;
     /**
+     * Diffuse colour and alpha per node, four floats (r, g, b, a) at {@code index * 4}, from the
+     * material attribute the file attached to that node. {@link #hasMaterial} says which nodes carry
+     * one of their own; the rest take their colour from an ancestor, which is a display question and
+     * so is resolved in {@code core.hub} rather than here.
+     */
+    final float[] materials;
+    final boolean[] hasMaterial;
+    /**
      * Object ID of the logical element each instance node references, 0 when the node is not an
      * instance. The reference is deliberately not a child edge: one shape can be instanced many
      * times while the parent/child tables give every node exactly one parent.
@@ -128,6 +136,7 @@ public final class JtSnapshot implements AutoCloseable {
                Attributes[] attributes, GeometryRef[] geometryRefs,
                float[] bounds, boolean[] hasBounds,
                float[] transforms, boolean[] hasTransform, float[] worldTransforms,
+               float[] materials, boolean[] hasMaterial,
                int[] instanceTargets, boolean[] ignored, LodSelector.LodSpan[] lodSpans, int[] roots) {
         this.path = path;
         this.fileHeader = fileHeader;
@@ -150,6 +159,8 @@ public final class JtSnapshot implements AutoCloseable {
         this.transforms = transforms;
         this.hasTransform = hasTransform;
         this.worldTransforms = worldTransforms;
+        this.materials = materials;
+        this.hasMaterial = hasMaterial;
         this.instanceTargets = instanceTargets;
         this.ignored = ignored;
         this.lodSpans = lodSpans;

@@ -17,7 +17,7 @@ import org.joml.Vector3f;
  */
 public record DrawOptions(boolean faces, boolean edges, boolean vertices, boolean coordinateColor) {
 
-    public static final DrawOptions DEFAULT = new DrawOptions(true, true, true, false);
+    public static final DrawOptions DEFAULT = new DrawOptions(true, false, false, false);
 
     public DrawOptions withFaces(boolean enabled) {
         return new DrawOptions(enabled, edges, vertices, coordinateColor);

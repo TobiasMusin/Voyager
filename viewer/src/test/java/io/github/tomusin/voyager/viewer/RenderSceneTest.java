@@ -23,6 +23,7 @@ import io.github.tomusin.voyager.core.JtSnapshot;
 import io.github.tomusin.voyager.core.JtWriter;
 import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.NodeKind;
+import io.github.tomusin.voyager.core.NodeMaterial;
 import io.github.tomusin.voyager.core.export.GltfExporter;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
@@ -130,6 +131,39 @@ class RenderSceneTest {
                     .toList();
             assertTrue(scene.roots().stream().noneMatch(root -> instancedIds.contains(root.objectId())),
                     "an instanced part definition is also shown as a root");
+        }
+    }
+
+    /**
+     * A JT file hangs the material off the instance rather than off the shape, and the shape carries
+     * no colour of its own, so the part only has a colour because of where it is displayed.
+     */
+    @Test
+    void anInstancedPartDrawsWithTheColourOfTheInstanceThatPlacesIt() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = sceneOf(snapshot);
+            RenderSceneNode instance = scene.nodes().stream()
+                    .filter(node -> node.objectId() == 2)
+                    .findFirst()
+                    .orElseThrow(() -> new AssertionError("the fixture has no instance with object id 2"));
+
+            NodeMaterial blue = instance.sourceNode().material();
+            assertNotNull(blue, "the fixture's first instance carries no material");
+            assertEquals(0.0f, blue.red(), 1e-6f);
+            assertEquals(0.6f, blue.blue(), 1e-6f);
+            assertEquals(0.3f, blue.alpha(), 1e-6f);
+            assertEquals(blue, instance.material(), "the instance does not draw with its own colour");
+
+            SceneSession.SceneNode target = instance.sourceNode().instanceTarget();
+            RenderSceneNode part = instance.children().stream()
+                    .filter(child -> child.objectId() == target.objectId())
+                    .findFirst()
+                    .orElseThrow(() -> new AssertionError("the instance does not show its target"));
+            assertNull(part.sourceNode().material(), "the part carries its own colour, so nothing was inherited");
+            assertEquals(blue, part.material(), "the part did not inherit the colour of its instance");
+
+            long colours = scene.nodes().stream().map(RenderSceneNode::material).distinct().count();
+            assertTrue(colours > 1, "every node resolved to the same colour, so the tree is not carrying them");
         }
     }
 

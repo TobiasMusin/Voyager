@@ -45,6 +45,9 @@ public record DrawList(List<Entry> entries, float centerX, float centerY, float 
      */
     public static final float MINIMUM_EXTENT = 1e-6f;
 
+    /** The colour a mesh without a material is drawn in. */
+    public static final float[] DEFAULT_RGBA = {0.48f, 0.48f, 0.48f, 1.0f};
+
     /**
      * @param node        the node being drawn, for picking and for the status line; null when the
      *                    geometry belongs to no node, which is how the standalone demo passes bare
@@ -52,8 +55,25 @@ public record DrawList(List<Entry> entries, float centerX, float centerY, float 
      * @param mesh        decoded geometry, never null
      * @param selected    whether to draw it highlighted
      * @param modelMatrix sixteen column-major floats placing the mesh in the scene, edits included
+     * @param rgba        the colour to draw with, four floats in [0,1]; never null, and an alpha
+     *                    below 1 means the entry is drawn after the opaque ones, blended
      */
-    public record Entry(RenderSceneNode node, RenderMesh mesh, boolean selected, float[] modelMatrix) {
+    public record Entry(RenderSceneNode node, RenderMesh mesh, boolean selected, float[] modelMatrix,
+            float[] rgba) {
+
+        public Entry {
+            rgba = rgba == null ? DEFAULT_RGBA.clone() : rgba;
+        }
+
+        /** An entry that draws in the fallback colour, for callers with no scene behind them. */
+        public Entry(RenderSceneNode node, RenderMesh mesh, boolean selected, float[] modelMatrix) {
+            this(node, mesh, selected, modelMatrix, DEFAULT_RGBA.clone());
+        }
+
+        /** True when anything behind this entry should show through it. */
+        public boolean translucent() {
+            return rgba[3] < 1.0f;
+        }
     }
 
     /**
@@ -75,7 +95,7 @@ public record DrawList(List<Entry> entries, float centerX, float centerY, float 
             float[] model = scene.modelTransform(node).storage();
             bounds.addAll(mesh.positions(), model);
             if (node.visible()) {
-                entries.add(new Entry(node, mesh, node.selected(), model));
+                entries.add(new Entry(node, mesh, node.selected(), model, node.material().rgba()));
             }
         }
 

@@ -302,6 +302,37 @@ class JtSnapshotTest {
     }
 
     /**
+     * A JT file colours a part through a material attribute on the node, not on the shape the node
+     * instances, so the numbers have to survive the parse as numbers. The string in the metadata map
+     * is only there for the panel; a viewer cannot mix paint from it.
+     */
+    @Test
+    void aMaterialAttributeBecomesATypedColourOnItsNode() throws Exception {
+        Path assembly = Path.of("src", "main", "resources", "9.5", "CoffeeMaker.jt").toAbsolutePath();
+        try (JtSnapshot snapshot = JtFile.open(assembly)) {
+            NodeHandle blue = null;
+            int coloured = 0;
+            for (NodeHandle node : snapshot.nodes()) {
+                NodeMaterial material = node.material();
+                if (material == null) {
+                    continue;
+                }
+                coloured++;
+                if (Math.abs(material.blue() - 0.6f) < 1e-6f && material.red() == 0.0f
+                        && material.green() == 0.0f) {
+                    blue = node;
+                }
+            }
+            assertTrue(coloured > 1, "the fixture carries no material attributes");
+            assertNotNull(blue, "the fixture's blue part lost its colour");
+            assertEquals(0.3f, blue.material().alpha(), 1e-6f, "the alpha was dropped");
+            assertTrue(blue.material().isTransparent(), "an alpha of 0.3 is not translucent");
+            assertNull(snapshot.byObjectId(0).material(),
+                    "the partition carries no material of its own");
+        }
+    }
+
+    /**
      * The file hides a node by setting bit 0 of its node flags, and the format says the flag applies
      * to the node <em>and its children</em>. The snapshot resolves that at freeze time, so a handle
      * must report the inherited state without walking up to the root.

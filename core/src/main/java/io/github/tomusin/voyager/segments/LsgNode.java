@@ -10,6 +10,7 @@ import java.util.Set;
 
 import io.github.tomusin.voyager.datastructures.BufferDeserializable;
 import io.github.tomusin.voyager.core.Matrix4x4f;
+import io.github.tomusin.voyager.core.NodeMaterial;
 import io.github.tomusin.voyager.core.codec.TriStripSetShapeLODElementRecord;
 import io.github.tomusin.voyager.core.geometry.GeometryRef;
 
@@ -51,6 +52,14 @@ public final class LsgNode {
      * parser to {@code JtFile.toSnapshot}.
      */
     private Matrix4x4f localTransform;
+
+    /**
+     * Diffuse colour and alpha from a {@code MATERIAL_ATTRIBUTE_ELEMENT} attached to this node,
+     * filled by the LSG parser while it resolves attribute atoms. Like {@link #localTransform}, this
+     * only carries the value from the parser to {@code JtFile.toSnapshot}, which stores it in its own
+     * table.
+     */
+    private NodeMaterial material;
 
     /**
      * Object ID of the logical element this instance node references, or 0 when this node is not an
@@ -110,6 +119,15 @@ public final class LsgNode {
     /** The transform from this node's geometric transform attribute, or null when it has none. */
     public Matrix4x4f getLocalTransform() {
         return localTransform;
+    }
+
+    public void setMaterial(NodeMaterial material) {
+        this.material = material;
+    }
+
+    /** The colour from this node's material attribute, or null when it has none. */
+    public NodeMaterial getMaterial() {
+        return material;
     }
 
     public void setInstanceTarget(int objectID) {

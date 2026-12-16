@@ -145,9 +145,9 @@ final class SceneGraphWindow {
         coordinateColors.addActionListener(event -> setCoordinateColors.accept(coordinateColors.isSelected()));
         JCheckBox faces = new JCheckBox("Faces", true);
         faces.addActionListener(event -> setFaces.accept(faces.isSelected()));
-        JCheckBox edges = new JCheckBox("Edges", true);
+        JCheckBox edges = new JCheckBox("Edges");
         edges.addActionListener(event -> setEdges.accept(edges.isSelected()));
-        JCheckBox vertices = new JCheckBox("Vertices", true);
+        JCheckBox vertices = new JCheckBox("Vertices");
         vertices.addActionListener(event -> setVertices.accept(vertices.isSelected()));
         controls.add(reset);
         controls.add(fit);
