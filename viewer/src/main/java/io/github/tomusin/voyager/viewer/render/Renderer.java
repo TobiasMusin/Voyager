@@ -1,6 +1,7 @@
 package io.github.tomusin.voyager.viewer.render;
 
 import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
 import org.joml.Vector3f;
 import org.lwjgl.system.MemoryUtil;
 
@@ -198,11 +199,28 @@ public final class Renderer implements AutoCloseable {
         glBindVertexArray(0);
     }
 
+    /**
+     * Copy a matrix into the reusable off-heap buffer.
+     *
+     * <p>Do not {@code flip()} afterwards. joml copies through the buffer's address without
+     * advancing its position, so a flip would set the limit to zero and LWJGL would upload no
+     * floats at all — the uniform would keep the driver's default zeros and every vertex would
+     * collapse to clip space's origin. {@code clear()} already leaves the whole buffer readable.</p>
+     */
     private FloatBuffer upload(Matrix4f matrix) {
-        matrixBuffer.clear();
-        matrix.get(matrixBuffer);
-        matrixBuffer.flip();
+        copy(matrix, matrixBuffer);
         return matrixBuffer;
+    }
+
+    /**
+     * The copy {@link #upload} relies on, split out so the trap can be tested without a driver.
+     *
+     * <p>{@code target} must still hold all sixteen floats afterwards, with its position at zero and
+     * its limit at its capacity — that is what LWJGL needs to hand the driver a full matrix.</p>
+     */
+    static void copy(Matrix4fc matrix, FloatBuffer target) {
+        target.clear();
+        matrix.get(target);
     }
 
     /**
