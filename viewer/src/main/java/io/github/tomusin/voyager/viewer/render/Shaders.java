@@ -30,6 +30,8 @@ public record Shaders(String vertex, String fragment) {
             #version 330 core
             in vec3 vWorldPos;
             uniform vec3 uCameraPosition;
+            uniform vec3 uViewDirection;
+            uniform int uParallelView;
             uniform int uCoordinateColorMode;
             uniform int uSelected;
             uniform vec4 uBaseColor;
@@ -50,7 +52,10 @@ public record Shaders(String vertex, String fragment) {
                 if (!gl_FrontFacing) normal = -normal;
                 vec3 keyLightDirection = normalize(vec3(-0.45, 0.65, 0.55));
                 vec3 fillLightDirection = normalize(vec3(0.38, -0.42, -0.58));
-                vec3 viewDirection = normalize(uCameraPosition - vWorldPos);
+                // A parallel projection has no eye, so a view vector measured from the surface is
+                // meaningless; every ray runs along the view axis instead.
+                vec3 viewDirection = uParallelView != 0 ? uViewDirection
+                    : normalize(uCameraPosition - vWorldPos);
                 vec3 keyHalfVector = normalize(keyLightDirection + viewDirection);
                 vec3 fillHalfVector = normalize(fillLightDirection + viewDirection);
                 float diffuse = max(dot(normal, keyLightDirection), 0.0)

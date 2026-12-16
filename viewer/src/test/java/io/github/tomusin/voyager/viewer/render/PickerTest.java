@@ -25,6 +25,7 @@ import io.github.tomusin.voyager.core.hub.RenderMesh;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.hub.SceneSession;
+import io.github.tomusin.voyager.core.render.Projection;
 
 /**
  * Picking is the reverse of drawing, so it is tested the same way drawing is: with no context and no
@@ -198,6 +199,52 @@ class PickerTest {
         DrawList ownerless = DrawList.of(List.of(new DrawList.Entry(null, squareAtOrigin(), false,
                 Matrix4x4f.IDENTITY.storage())), boundsOf(squareAtOrigin(), Matrix4x4f.IDENTITY));
         assertNull(Picker.pickAt(ownerless, framedOn(ownerless), WIDTH, HEIGHT, WIDTH / 2, HEIGHT / 2));
+    }
+
+    /**
+     * A parallel projection has no eye, so the ray the picker casts starts on the near plane. The
+     * unprojection is the same maths either way, which is what this pins: a projection branch added
+     * later would have to be added here too, and a mismatch would silently pick the wrong pixel.
+     */
+    @Test
+    void pickingThroughAnOrthographicProjectionHitsTheSameNode() {
+        RenderSceneNode node = nodeFromFixture();
+        DrawList draw = DrawList.of(List.of(entry(node, squareAtOrigin(), Matrix4x4f.IDENTITY)),
+                boundsOf(squareAtOrigin(), Matrix4x4f.IDENTITY));
+        Camera camera = framedOn(draw);
+        camera.setProjection(Projection.orthographic(3.0f));
+
+        int[] here = pixelOf(camera, 0.0f, 0.0f, 0.0f);
+        assertSame(node, Picker.pickAt(draw, camera, WIDTH, HEIGHT, here[0], here[1]));
+
+        // The pixel beside the square is beside it at every depth in a parallel projection, which is
+        // what makes this check mean something it does not in perspective.
+        int[] beside = new int[] {here[0] + WIDTH / 4, here[1]};
+        assertTrue(beside[0] < WIDTH, "the beside pixel has to stay on the surface");
+        assertNull(Picker.pickAt(draw, camera, WIDTH, HEIGHT, beside[0], beside[1]));
+    }
+
+    /**
+     * A parallel ray starts on the near plane, so the shell that wins is the one nearest the viewer
+     * along the view axis - not the one nearest a point. The perspective test above cannot tell the
+     * two apart, because there the eye is a point and the measures agree.
+     */
+    @Test
+    void anOrthographicPickStillReturnsTheShellNearestTheViewer() {
+        List<RenderSceneNode> nodes = nodesFromFixture(2);
+        RenderSceneNode near = nodes.get(0);
+        RenderSceneNode far = nodes.get(1);
+
+        DrawList draw = DrawList.of(List.of(
+                entry(near, squareAtOrigin(), Matrix4x4f.translation(0.0f, 0.0f, 0.5f)),
+                entry(far, squareAtOrigin(), Matrix4x4f.translation(0.0f, 0.0f, -0.5f))),
+                boundsOf(squareAtOrigin(), Matrix4x4f.translation(0.0f, 0.0f, 0.5f)));
+        Camera camera = framedOn(draw);
+        camera.setProjection(Projection.orthographic(4.0f));
+
+        int[] pixel = pixelOf(camera, 0.0f, 0.0f, 0.0f);
+        assertSame(near, Picker.pickAt(draw, camera, WIDTH, HEIGHT, pixel[0], pixel[1]),
+                "a parallel ray must hit the nearer shell first");
     }
 
     @Test

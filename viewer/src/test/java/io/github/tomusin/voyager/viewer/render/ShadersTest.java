@@ -26,7 +26,7 @@ class ShadersTest {
 
     /** Every uniform {@link Renderer} looks up by name. */
     private static final List<String> UNIFORMS = List.of("uMVP", "uModel", "uCameraPosition",
-            "uCoordinateColorMode", "uSelected", "uBaseColor");
+            "uViewDirection", "uParallelView", "uCoordinateColorMode", "uSelected", "uBaseColor");
 
     private static final Pattern UNIFORM_DECLARATION = Pattern.compile("\\buniform\\s+\\w+\\s+(\\w+)\\s*;");
 

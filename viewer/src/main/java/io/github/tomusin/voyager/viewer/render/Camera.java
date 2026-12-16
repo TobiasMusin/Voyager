@@ -137,13 +137,6 @@ public final class Camera {
         if (aspect <= 0.0f || extent <= 0.0f) {
             return; // nothing framed, or no viewport to fit against
         }
-        if (projection instanceof Projection.Orthographic) {
-            // There is no eye to move, so the fit grows or shrinks the visible world instead. Only the
-            // two axes the window clips matter: depth is unbounded in a parallel projection.
-            float viewHeight = Math.max(sizeY, sizeX / aspect) * FIT_MARGIN;
-            projection = new Projection.Orthographic(Math.max(viewHeight, DrawList.MINIMUM_EXTENT));
-            return;
-        }
 
         // The view matrix is the camera's orientation inverted, so its columns are the camera's own
         // axes expressed in world space. Projecting a world offset onto those axes is what turns the
@@ -153,6 +146,27 @@ public final class Camera {
         Matrix4f rotation = new Matrix4f().identity()
                 .rotateX((float) Math.toRadians(rotationX))
                 .rotateY((float) Math.toRadians(rotationY));
+
+        if (projection instanceof Projection.Orthographic) {
+            // There is no eye to move, so the fit grows or shrinks the visible world instead. Only the
+            // two axes the window clips matter: depth is unbounded in a parallel projection. The box is
+            // measured in the camera's axes rather than the world's, because an orbit turns the part
+            // without changing its world bounding box.
+            float halfWidth = 0.0f;
+            float halfHeight = 0.0f;
+            for (int corner = 0; corner < 8; corner++) {
+                float x = ((corner & 1) == 0 ? -0.5f : 0.5f) * sizeX;
+                float y = ((corner & 2) == 0 ? -0.5f : 0.5f) * sizeY;
+                float z = ((corner & 4) == 0 ? -0.5f : 0.5f) * sizeZ;
+                halfWidth = Math.max(halfWidth, Math.abs(rotation.m00() * x + rotation.m10() * y
+                        + rotation.m20() * z));
+                halfHeight = Math.max(halfHeight, Math.abs(rotation.m01() * x + rotation.m11() * y
+                        + rotation.m21() * z));
+            }
+            float viewHeight = Math.max(2.0f * halfHeight, 2.0f * halfWidth / aspect) * FIT_MARGIN;
+            projection = new Projection.Orthographic(Math.max(viewHeight, DrawList.MINIMUM_EXTENT));
+            return;
+        }
 
         float tanVertical = (float) Math.tan(fieldOfViewRadians() * 0.5);
         // The frustum narrows towards the eye, so the corner that overflows first is not the widest
@@ -371,15 +385,18 @@ public final class Camera {
     }
 
     /**
-     * The direction the camera looks, for shading a parallel projection.
+     * The direction a ray travels backwards from the picture to the viewer, for shading.
      *
-     * <p>An orthographic view has no eye, so a view vector measured from a point is meaningless. Every
-     * ray is parallel to the view axis, which is what this returns.</p>
+     * <p>An orthographic view has no eye, so a view vector measured from a point on the surface is
+     * meaningless; every ray is parallel to the view axis, which is what this returns. It points the
+     * opposite way to the camera's own look direction, because the specular term wants the direction
+     * from the surface towards the viewer.</p>
      */
-    public Vector3f viewDirection(Vector3f out) {
+    public Vector3f viewDirectionTowardsViewer(Vector3f out) {
         // The view matrix maps world directions onto camera axes, so its third column is the camera's
-        // own z axis expressed in world space. The camera looks down negative z.
+        // own z axis expressed in world space. The camera looks down negative z, so the way back to
+        // the viewer is positive z.
         Matrix4f view = viewMatrix(new Matrix4f());
-        return out.set(-view.m02(), -view.m12(), -view.m22()).normalize();
+        return out.set(view.m02(), view.m12(), view.m22()).normalize();
     }
 }

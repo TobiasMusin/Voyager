@@ -12,6 +12,7 @@ import java.util.List;
 
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.render.GraphicsSurface;
+import io.github.tomusin.voyager.core.render.Projection;
 
 import static org.lwjgl.opengl.GL11.GL_COLOR_BUFFER_BIT;
 import static org.lwjgl.opengl.GL11.GL_BLEND;
@@ -99,6 +100,7 @@ public final class Renderer implements AutoCloseable {
     private final Matrix4f modelViewProjection = new Matrix4f();
     private final Matrix4f model = new Matrix4f();
     private final Vector3f eye = new Vector3f();
+    private final Vector3f viewDirection = new Vector3f();
 
     /** The viewport of the frame just drawn, which is what picking has to agree with. */
     private int lastWidth;
@@ -108,6 +110,8 @@ public final class Renderer implements AutoCloseable {
     private int uModelViewProjection;
     private int uModel;
     private int uCameraPosition;
+    private int uViewDirection;
+    private int uParallelView;
     private int uCoordinateColorMode;
     private int uSelected;
     private int uBaseColor;
@@ -158,6 +162,10 @@ public final class Renderer implements AutoCloseable {
         glUniformMatrix4fv(uModelViewProjection, false, upload(modelViewProjection));
         camera.eye(eye);
         glUniform3f(uCameraPosition, eye.x, eye.y, eye.z);
+        boolean parallel = camera.projection() instanceof Projection.Orthographic;
+        camera.viewDirectionTowardsViewer(viewDirection);
+        glUniform3f(uViewDirection, viewDirection.x, viewDirection.y, viewDirection.z);
+        glUniform1i(uParallelView, parallel ? 1 : 0);
         glUniform1i(uCoordinateColorMode, options.coordinateColor() ? 1 : 0);
 
         for (DrawList.Entry entry : draw.entries()) {
@@ -178,7 +186,7 @@ public final class Renderer implements AutoCloseable {
             }
         }
         if (translucent != null) {
-            translucent.sort(Comparator.comparingDouble(entry -> -distanceFromEye(entry, eye)));
+            translucent.sort(Comparator.comparingDouble(entry -> -depthFromViewer(entry, eye, viewDirection, parallel)));
             glEnable(GL_BLEND);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             glDepthMask(false);
@@ -206,13 +214,18 @@ public final class Renderer implements AutoCloseable {
     }
 
     /**
-     * How far an entry's geometry sits from the eye, measured at the centroid of its vertices.
+     * How far an entry's geometry sits from the viewer, measured at the centroid of its vertices.
      *
      * <p>A centroid is not a depth sort for interpenetrating parts, but it is enough to order the
      * separate shells a CAD assembly is made of, and it costs one pass over vertices that are already
      * in memory rather than a per-triangle sort per frame.</p>
+     *
+     * <p>In a parallel projection the eye is not a place, so the measure is how far along the view
+     * axis the centroid sits — which is what the depth buffer sorts on, and what a distance to a
+     * nonexistent eye cannot give.</p>
      */
-    private static float distanceFromEye(DrawList.Entry entry, Vector3f eye) {
+    private static float depthFromViewer(DrawList.Entry entry, Vector3f eye, Vector3f viewDirection,
+            boolean parallel) {
         float[] positions = entry.mesh().positions();
         if (positions.length < 3) {
             return 0.0f;
@@ -233,9 +246,19 @@ public final class Renderer implements AutoCloseable {
         if (vertices == 0) {
             return 0.0f;
         }
-        double dx = x / vertices - eye.x;
-        double dy = y / vertices - eye.y;
-        double dz = z / vertices - eye.z;
+        double cx = x / vertices;
+        double cy = y / vertices;
+        double cz = z / vertices;
+        if (parallel) {
+            // The view direction points from the picture towards the viewer, so a shell further away
+            // projects to a smaller value. Negating it puts both kinds of projection on the same scale:
+            // bigger always means further from whoever is looking, which is the order the caller wants.
+            return (float) -((cx - eye.x) * viewDirection.x + (cy - eye.y) * viewDirection.y
+                    + (cz - eye.z) * viewDirection.z);
+        }
+        double dx = cx - eye.x;
+        double dy = cy - eye.y;
+        double dz = cz - eye.z;
         return (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
 
@@ -338,6 +361,8 @@ public final class Renderer implements AutoCloseable {
         uModelViewProjection = glGetUniformLocation(program, "uMVP");
         uModel = glGetUniformLocation(program, "uModel");
         uCameraPosition = glGetUniformLocation(program, "uCameraPosition");
+        uViewDirection = glGetUniformLocation(program, "uViewDirection");
+        uParallelView = glGetUniformLocation(program, "uParallelView");
         uCoordinateColorMode = glGetUniformLocation(program, "uCoordinateColorMode");
         uSelected = glGetUniformLocation(program, "uSelected");
         uBaseColor = glGetUniformLocation(program, "uBaseColor");

@@ -6,6 +6,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.joml.Matrix4f;
 import org.junit.jupiter.api.Test;
 
+import io.github.tomusin.voyager.core.render.CameraPose;
+import io.github.tomusin.voyager.core.render.FramingMode;
+import io.github.tomusin.voyager.core.render.OrbitPose;
+import io.github.tomusin.voyager.core.render.Projection;
+
 /**
  * The camera is the only thing that turns a scene's volume into a projection, so a collapsed
  * distance or an unclamped zoom shows up as a black viewport rather than an exception.
@@ -146,5 +151,187 @@ class CameraTest {
 
         org.joml.Vector3f eye = camera.eye(new org.joml.Vector3f());
         assertEquals(distance, eye.length(), 1e-3f, "the eye is not one camera distance from the pivot");
+    }
+
+    /**
+     * A parallel projection has no eye to pull in, so a fit and a zoom both change the visible world
+     * instead. If they moved the distance instead, the picture would not change at all and the user
+     * would be left with a part that cannot be resized.
+     */
+    @Test
+    void anOrthographicFitBringsTheWholePartInsideTheWindow() {
+        for (float aspect : new float[] {0.5f, 1.0f, 2.5f}) {
+            Camera camera = new Camera();
+            camera.frame(0.0f, 0.0f, 0.0f, 12.0f, 4.0f, 12.0f, 6.0f);
+            camera.setProjection(Projection.orthographic(1000.0f));
+            camera.fitAll(aspect);
+
+            if (!(camera.projection() instanceof Projection.Orthographic(float viewHeight))) {
+                throw new AssertionError("a fit must not change the kind of projection");
+            }
+            assertTrue(viewHeight < 1000.0f, "a fit did not change the view at all");
+
+            Matrix4f clip = camera.projectionMatrix(new Matrix4f(), aspect).mul(camera.viewMatrix(new Matrix4f()));
+            for (int corner = 0; corner < 8; corner++) {
+                float x = ((corner & 1) == 0 ? -2.0f : 2.0f);
+                float y = ((corner & 2) == 0 ? -6.0f : 6.0f);
+                float z = ((corner & 4) == 0 ? -3.0f : 3.0f);
+                org.joml.Vector4f p = clip.transform(new org.joml.Vector4f(x, y, z, 1.0f));
+                assertEquals(1.0f, p.w, 1e-5f, "a parallel projection must not scale w");
+                assertTrue(Math.abs(p.x) <= 1.0f && Math.abs(p.y) <= 1.0f,
+                        "corner " + corner + " of a part fitted to aspect " + aspect
+                                + " falls outside the viewport");
+            }
+        }
+    }
+
+    /**
+     * A narrow window has to show more world vertically than a wide one to hold the same width,
+     * because in a parallel projection the width follows from the height and the aspect. This is the
+     * orthographic counterpart of the wide-versus-tall perspective fit.
+     */
+    @Test
+    void anOrthographicFitShowsMoreWorldInANarrowWindowThanInAWideOne() {
+        Camera wide = new Camera();
+        wide.frame(0.0f, 0.0f, 0.0f, 12.0f, 12.0f, 4.0f, 4.0f);
+        wide.setProjection(Projection.orthographic(1.0f));
+        wide.fitAll(4.0f);
+
+        Camera narrow = new Camera();
+        narrow.frame(0.0f, 0.0f, 0.0f, 12.0f, 12.0f, 4.0f, 4.0f);
+        narrow.setProjection(Projection.orthographic(1.0f));
+        narrow.fitAll(0.5f);
+
+        float wideHeight = ((Projection.Orthographic) wide.projection()).viewHeight();
+        float narrowHeight = ((Projection.Orthographic) narrow.projection()).viewHeight();
+        assertTrue(narrowHeight > wideHeight,
+                "a narrow window has to show more world vertically to hold the same width");
+        for (Camera camera : new Camera[] {wide, narrow}) {
+            float aspect = camera == wide ? 4.0f : 0.5f;
+            Matrix4f clip = camera.projectionMatrix(new Matrix4f(), aspect)
+                    .mul(camera.viewMatrix(new Matrix4f()));
+            for (int corner = 0; corner < 8; corner++) {
+                float x = ((corner & 1) == 0 ? -6.0f : 6.0f);
+                float y = ((corner & 2) == 0 ? -2.0f : 2.0f);
+                float z = ((corner & 4) == 0 ? -2.0f : 2.0f);
+                org.joml.Vector4f p = clip.transform(new org.joml.Vector4f(x, y, z, 1.0f));
+                assertTrue(Math.abs(p.x) <= 1.0f && Math.abs(p.y) <= 1.0f,
+                        "corner " + corner + " fell outside a window of aspect " + aspect);
+            }
+        }
+    }
+
+    /**
+     * The visible height is the number the caller owns, so a hand-set height must mean exactly what it
+     * says at the moment it is set. A fit margin applied inside the matrix instead would make the
+     * number a lie, and a draughtsman who asks for 40 millimetres would get 40 divided by 1.06.
+     */
+    @Test
+    void anOrthographicViewHeightIsTheVisibleWorldHeight() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 10.0f);
+        camera.setProjection(Projection.orthographic(40.0f));
+
+        Matrix4f view = camera.viewMatrix(new Matrix4f());
+        // The camera is orbited, so the picture's up is not the world's y axis. Its row for view y is
+        // the world direction that counts as up, and half the view height along it is the top edge.
+        org.joml.Vector4f top = camera.projectionMatrix(new Matrix4f(), 1.6f).mul(view, new Matrix4f())
+                .transform(new org.joml.Vector4f(20.0f * view.m01(), 20.0f * view.m11(), 20.0f * view.m21(),
+                        1.0f));
+        assertEquals(1.0f, top.w, 1e-5f, "a parallel projection must not scale w");
+        assertEquals(1.0f, top.y, 1e-4f, "the visible height is not what was asked for");
+    }
+
+    /**
+     * Zooming a parallel projection grows the world it shows. It also has to stop: with no eye there is
+     * no near plane to bump into, so an unclamped zoom could reach a height of zero and collapse the
+     * matrix into something that draws nothing.
+     */
+    @Test
+    void anOrthographicZoomScalesTheVisibleWorldAndStaysInRange() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 10.0f);
+        camera.setProjection(Projection.orthographic(20.0f));
+
+        camera.zoomBy(2.0f);
+        assertEquals(40.0f, ((Projection.Orthographic) camera.projection()).viewHeight(), 1e-4f);
+
+        for (int i = 0; i < 40; i++) {
+            camera.zoomBy(0.1f);
+        }
+        float smallest = ((Projection.Orthographic) camera.projection()).viewHeight();
+        assertTrue(smallest > 0.0f, "an orthographic zoom collapsed the view");
+        assertEquals(10.0f * OrbitPose.MINIMUM_ZOOM, smallest, 1e-4f, "the zoom ran away inwards");
+
+        for (int i = 0; i < 60; i++) {
+            camera.zoomBy(10.0f);
+        }
+        assertEquals(10.0f * OrbitPose.MAXIMUM_ZOOM,
+                ((Projection.Orthographic) camera.projection()).viewHeight(), 1e-3f, "the zoom ran away outwards");
+
+        Matrix4f projection = camera.projectionMatrix(new Matrix4f(), 1.0f);
+        for (int row = 0; row < 4; row++) {
+            for (int column = 0; column < 4; column++) {
+                assertTrue(Float.isFinite(projection.get(row, column)),
+                        "projection element " + row + "," + column + " is not finite");
+            }
+        }
+    }
+
+    /**
+     * Switching projections mid-session must not clip what was already on screen, so both kinds use
+     * the same depth range. A perspective-to-ortho switch that reset near and far would make the back
+     * half of a part vanish.
+     */
+    @Test
+    void switchingProjectionsKeepsTheDepthRange() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 10.0f);
+        Matrix4f perspective = camera.projectionMatrix(new Matrix4f(), 1.5f);
+
+        camera.useOrthographicKeepingScale();
+        Matrix4f ortho = camera.projectionMatrix(new Matrix4f(), 1.5f);
+
+        if (!(camera.projection() instanceof Projection.Orthographic(float viewHeight))) {
+            throw new AssertionError("the switch did not produce a parallel projection");
+        }
+        float distance = camera.distance();
+        float implied = 2.0f * distance * (float) Math.tan(Math.toRadians(Camera.FIELD_OF_VIEW_DEGREES) * 0.5);
+        assertEquals(implied, viewHeight, 1e-3f, "the switch resized the picture instead of keeping it");
+
+        // joml's setOrtho maps the near plane to -1 and the far plane to +1, which is readable
+        // straight off the matrix. Reusing the perspective camera's range is what keeps geometry that
+        // was visible before from vanishing on the switch.
+        float near = camera.nearDistance();
+        float far = camera.farDistance();
+        assertEquals(-2.0f / (far - near), ortho.m22(), 1e-4f, "the ortho depth range is not the camera's");
+        assertEquals(-(far + near) / (far - near), ortho.m32(), 1e-4f, "the ortho depth range is not the camera's");
+        assertTrue(perspective.m22() < 0.0f, "a perspective depth mapping has to increase with distance");
+    }
+
+    /**
+     * The specular highlight is measured from the viewer, and a parallel projection has no eye to
+     * measure from. The direction back to the viewer is the view axis, and it must be the exact
+     * opposite of the way the camera looks - get this wrong and the highlight lands on the back of
+     * the part, which still draws a plausible picture.
+     */
+    @Test
+    void theParallelViewDirectionPointsBackAtTheViewer() {
+        for (float[] pose : new float[][] {{0.0f, 0.0f}, {25.0f, -35.0f}, {-70.0f, 170.0f}}) {
+            Camera camera = new Camera();
+            camera.frame(1.0f, 2.0f, 3.0f, 10.0f);
+            camera.setFramingMode(FramingMode.MANUAL);
+            camera.setPose(new CameraPose(1.0f, 2.0f, 3.0f, 30.0f, pose[0], pose[1]));
+
+            org.joml.Vector3f towardsViewer = camera.viewDirectionTowardsViewer(new org.joml.Vector3f());
+            assertEquals(1.0f, towardsViewer.length(), 1e-4f, "the view direction has to be a unit vector");
+
+            org.joml.Vector3f eye = camera.eye(new org.joml.Vector3f());
+            org.joml.Vector3f fromPivotToEye = eye.sub(1.0f, 2.0f, 3.0f, new org.joml.Vector3f()).normalize();
+            assertEquals(fromPivotToEye.x, towardsViewer.x, 1e-4f,
+                    "at pose " + pose[0] + "," + pose[1] + " the parallel view direction is not the way the eye sits");
+            assertEquals(fromPivotToEye.y, towardsViewer.y, 1e-4f);
+            assertEquals(fromPivotToEye.z, towardsViewer.z, 1e-4f);
+        }
     }
 }
