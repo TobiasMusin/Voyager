@@ -1,9 +1,11 @@
 package io.github.tomusin.voyager.core.hub;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -126,6 +128,24 @@ public final class RenderScene {
     private final List<SceneSession> sessions;
     private final List<RenderSceneNode> roots;
     private final List<Consumer<Change>> listeners = new CopyOnWriteArrayList<>();
+
+    /**
+     * Everything selected right now, in the order it was picked.
+     *
+     * <p>A set rather than a list because picking the same part twice - by clicking it, then clicking
+     * it again with the modifier held - must not double it: a doubled node would be moved twice by one
+     * drag and counted twice by an explosion. Insertion order is kept so the last thing picked is
+     * available as the anchor without a search.</p>
+     */
+    private final Set<RenderSceneNode> selection = new LinkedHashSet<>();
+
+    /**
+     * The anchor of the selection: the last node picked, or {@code null} when nothing is selected.
+     *
+     * <p>Kept alongside the set because a one-node selection is the overwhelmingly common case and
+     * everything that has to name one node - a zoom to selection, a details panel, where a range starts
+     * - wants the answer without a search.</p>
+     */
     private RenderSceneNode selectedNode;
     private Matrix4x4f orientation = Matrix4x4f.IDENTITY;
     private float modelScale = 1.0f;
@@ -138,6 +158,33 @@ public final class RenderScene {
 
     /** How many of {@link #lights} a frame may evaluate. Between 0 and {@link #MAX_EVALUATED_LIGHTS}. */
     private int maxLights = DEFAULT_MAX_LIGHTS;
+
+    /**
+     * The elements an explosion is currently spread out, empty while nothing is exploded.
+     *
+     * <p>Remembered because the spread is stored as ordinary edits: moving a slider back to zero has
+     * to leave the elements exactly where they were, and only the scene knows where that was.</p>
+     */
+    private List<RenderSceneNode> exploded = List.of();
+
+    /**
+     * How far each element in {@link #exploded} travels for a factor of one, as a shift in the space the
+     * scene draws in.
+     *
+     * <p>The spread is never composed onto the previous one. Each factor is applied from scratch on top
+     * of {@link #explodedBaseline}, which is what stops a slider dragged up and down from accumulating
+     * rounding residue into the parts' placements.</p>
+     */
+    private Matrix4x4f[] explodedUnit = new Matrix4x4f[0];
+
+    /**
+     * The edit each element in {@link #exploded} carried before it was spread out, {@code null} where
+     * the element sat in its file pose. The travel in {@link #explodedUnit} is applied outside this.
+     */
+    private Matrix4x4f[] explodedBaseline = new Matrix4x4f[0];
+
+    /** The factor {@link #explodedUnit} was last applied at. */
+    private float explosionFactor;
 
     /**
      * Next node id to hand out. Monotonic for the life of the scene and never reused, so an id kept by
@@ -246,8 +293,35 @@ public final class RenderScene {
         listeners.remove(listener);
     }
 
+    /**
+     * The anchor of the selection: the last node picked, or {@code null} when nothing is selected.
+     *
+     * <p>Reads the anchor rather than the whole set on purpose - a caller that wants every selected
+     * node asks {@link #selection()}. This is the node a details panel describes and the one a
+     * "zoom to selection" frames when only one thing is picked.</p>
+     */
     public RenderSceneNode selectedNode() {
         return selectedNode;
+    }
+
+    /**
+     * Every selected node, in the order it was picked.
+     *
+     * <p>A snapshot copy, so a caller can walk it while the selection changes underneath it - which a
+     * listener moving or hiding the selection would otherwise do.</p>
+     */
+    public synchronized List<RenderSceneNode> selection() {
+        return List.copyOf(selection);
+    }
+
+    /** How many nodes are selected. */
+    public synchronized int selectionSize() {
+        return selection.size();
+    }
+
+    /** Whether this node is part of the selection. */
+    public synchronized boolean isSelected(RenderSceneNode node) {
+        return node != null && selection.contains(node);
     }
 
     public List<RenderSceneNode> nodes() {
@@ -452,20 +526,124 @@ public final class RenderScene {
         return nodesByName;
     }
 
-    public void select(RenderSceneNode node) {
-        if (selectedNode == node) {
+    /**
+     * Selects one node, dropping any others. {@code null} clears the selection.
+     *
+     * <p>This is the gesture a plain click makes. A host that wants more than one node selected uses
+     * {@link #addToSelection(RenderSceneNode)} or {@link #setSelection(java.util.Collection)}.</p>
+     */
+    public synchronized void select(RenderSceneNode node) {
+        if (selectedNode == node && selection.size() == (node == null ? 0 : 1)) {
             return;
         }
-        if (selectedNode != null) {
-            selectedNode.setSelected(false);
-        }
+        setSelected(false, selection.toArray(RenderSceneNode[]::new));
+        selection.clear();
         selectedNode = node;
         if (selectedNode != null) {
+            selection.add(selectedNode);
             selectedNode.setSelected(true);
         }
         notifyListeners(new Change(Change.Kind.SELECTION, node));
     }
 
+    /**
+     * Replaces the whole selection at once, which announces one change rather than one per node.
+     *
+     * <p>The anchor becomes the last node of {@code nodes} that is not {@code null}, so a host
+     * restoring a saved multi-selection ends up with the same anchor it saved. An empty or null
+     * collection clears the selection.</p>
+     */
+    public synchronized void setSelection(Collection<? extends RenderSceneNode> nodes) {
+        List<RenderSceneNode> wanted = new ArrayList<>();
+        if (nodes != null) {
+            for (RenderSceneNode node : nodes) {
+                if (node != null && !wanted.contains(node)) {
+                    wanted.add(node);
+                }
+            }
+        }
+        if (wanted.equals(List.copyOf(selection))) {
+            return;
+        }
+        setSelected(false, selection.toArray(RenderSceneNode[]::new));
+        selection.clear();
+        for (RenderSceneNode node : wanted) {
+            selection.add(node);
+            node.setSelected(true);
+        }
+        selectedNode = wanted.isEmpty() ? null : wanted.get(wanted.size() - 1);
+        notifyListeners(new Change(Change.Kind.SELECTION, selectedNode));
+    }
+
+    /**
+     * Adds a node to the selection without dropping the rest, which is what a click with the modifier
+     * held means. Adding a node that is already selected leaves the selection alone.
+     */
+    public synchronized void addToSelection(RenderSceneNode node) {
+        if (node == null || !selection.add(node)) {
+            return;
+        }
+        node.setSelected(true);
+        selectedNode = node;
+        notifyListeners(new Change(Change.Kind.SELECTION, node));
+    }
+
+    /**
+     * Adds the node if it is unselected, removes it if it is not. What a checkbox in a tree does.
+     *
+     * <p>The anchor moves to the node when it joins and, when it leaves, falls back to whatever is
+     * still selected, so a details panel never describes a node that is no longer picked.</p>
+     */
+    public synchronized void toggleSelection(RenderSceneNode node) {
+        if (node == null) {
+            return;
+        }
+        if (selection.remove(node)) {
+            node.setSelected(false);
+            if (selectedNode == node) {
+                selectedNode = lastOf(selection);
+            }
+        } else {
+            selection.add(node);
+            node.setSelected(true);
+            selectedNode = node;
+        }
+        notifyListeners(new Change(Change.Kind.SELECTION, selectedNode));
+    }
+
+    /** Drops the whole selection. */
+    public synchronized void clearSelection() {
+        if (selection.isEmpty()) {
+            return;
+        }
+        setSelected(false, selection.toArray(RenderSceneNode[]::new));
+        selection.clear();
+        selectedNode = null;
+        notifyListeners(new Change(Change.Kind.SELECTION, null));
+    }
+
+    /** The most recently added member of a linked set, without copying it. */
+    private static RenderSceneNode lastOf(Set<RenderSceneNode> nodes) {
+        RenderSceneNode last = null;
+        for (RenderSceneNode node : nodes) {
+            last = node;
+        }
+        return last;
+    }
+
+    private static void setSelected(boolean value, RenderSceneNode[] nodes) {
+        for (RenderSceneNode node : nodes) {
+            node.setSelected(value);
+        }
+    }
+
+    /**
+     * Moves the anchor to the next node in tree order and makes that the whole selection.
+     *
+     * <p>Multi-node selections collapse to one, which is what the arrow keys mean: they walk the tree
+     * one row at a time. Walking starts from the anchor, so the first press after a multi-selection
+     * steps on from the last thing picked rather than from wherever the tree happens to begin.</p>
+     */
     public void selectNext(int direction) {
         List<RenderSceneNode> nodes = nodes();
         if (nodes.isEmpty()) {
@@ -488,6 +666,22 @@ public final class RenderScene {
     }
 
     /**
+     * Hides or shows every selected node at once.
+     *
+     * <p>One decision for the whole selection, which is what a person dragging a handful of parts out
+     * of the way expects. A multi-selection whose members disagree about visibility is resolved by the
+     * anchor, so pressing the key again after a mixed selection always shows everything.</p>
+     */
+    public synchronized void setSelectedVisibility(boolean visible) {
+        if (selection.isEmpty()) {
+            return;
+        }
+        for (RenderSceneNode node : selection) {
+            node.setVisible(visible);
+        }
+    }
+
+    /**
      * Slides the selected node (and its subtree) by {@code (dx, dy, dz)} in its own axes. The step
      * composes with the move already recorded for the node, so repeated nudges accumulate, and it
      * never rewrites the matrix the file stores.
@@ -496,25 +690,490 @@ public final class RenderScene {
         if (selectedNode == null) {
             return;
         }
-        SceneSession session = selectedNode.session();
-        NodeId id = selectedNode.sourceNode().id();
-        Matrix4x4f step = Matrix4x4f.translation(dx, dy, dz);
-        Matrix4x4f recorded = session.editTransform(id);
-        session.setTransform(id, recorded == null ? step : recorded.multiply(step));
+        applyEditTransform(selectedNode, Matrix4x4f.translation(dx, dy, dz));
         notifyListeners(new Change(Change.Kind.TRANSFORM, selectedNode));
     }
 
     /**
-     * Drops every edit on the selected node, restoring what the file says. An edit can be a hide or a
-     * move, and clearing one may undo either, so both kinds are announced.
+     * Slides every selected node by {@code (dx, dy, dz)}, measured in scene axes rather than in each
+     * node's own.
+     *
+     * <p>The distinction matters as soon as more than one part moves. A delta applied in a node's own
+     * axes sends each part off in whatever direction its placement happens to point, so a group dragged
+     * sideways fans out. A delta applied in scene axes carries the group as one rigid body, which is
+     * what a drag on the screen means: the parts follow the cursor, all of them, the same distance.</p>
+     *
+     * <p>The step is applied to the node's own edit delta rather than replacing it, so a part that was
+     * already moved by hand or by an explosion keeps that move and gains this one on top. Nothing here
+     * touches the matrix the file stores, which is what makes the whole thing reversible with
+     * {@link #resetSelected()}.</p>
      */
-    public synchronized void resetSelected() {
-        if (selectedNode == null) {
+    public synchronized void moveSelected(float dx, float dy, float dz) {
+        moveBy(selection, dx, dy, dz);
+    }
+
+    /**
+     * Slides {@code nodes} by {@code (dx, dy, dz)} in scene axes, whether or not they are selected.
+     *
+     * <p>A host that has its own notion of "the things I want to shift" - a saved group, the result of
+     * a query - moves those without disturbing what the user has clicked on.</p>
+     */
+    public synchronized void moveBy(Collection<? extends RenderSceneNode> nodes, float dx, float dy,
+            float dz) {
+        if (nodes == null || nodes.isEmpty()) {
             return;
         }
-        selectedNode.session().clearEdit(selectedNode.sourceNode().id());
-        notifyListeners(new Change(Change.Kind.VISIBILITY, selectedNode));
-        notifyListeners(new Change(Change.Kind.TRANSFORM, selectedNode));
+        if (dx == 0.0f && dy == 0.0f && dz == 0.0f) {
+            return;
+        }
+        RenderSceneNode last = null;
+        for (RenderSceneNode node : nodes) {
+            if (node == null) {
+                continue;
+            }
+            applyTranslation(node, dx, dy, dz);
+            last = node;
+        }
+        if (last != null) {
+            notifyListeners(new Change(Change.Kind.TRANSFORM, last));
+        }
+    }
+
+    /**
+     * Composes a scene-space shift into one node's edit delta.
+     *
+     * <p>The node draws with {@code fileWorld · edit}, and {@code fileWorld} is the node's axes written
+     * in scene coordinates. A shift wanted in scene coordinates therefore has to be read back through
+     * those axes first: {@code edit · (fileWorld⁻¹ · shift · fileWorld)}. The result is still a delta
+     * on the right, so it keeps working with the {@link #modelScale()} and
+     * {@link RenderScene#orientation()} that the scene multiplies in above it.</p>
+     *
+     * <p>A placement whose axes are degenerate has no inverse, and guessing at one would move the part
+     * somewhere plausible rather than not at all, so the shift is refused for that node alone.</p>
+     */
+    private void applyTranslation(RenderSceneNode node, float dx, float dy, float dz) {
+        Matrix4x4f shift = sceneShift(node, dx, dy, dz);
+        if (shift == null) {
+            return;
+        }
+        SceneSession session = node.session();
+        NodeId id = node.sourceNode().id();
+        Matrix4x4f recorded = session.editTransform(id);
+        // The shift goes on the left: it is expressed in the space the scene draws in, so it belongs
+        // outside everything the node itself contributes, including a move it already carries.
+        session.setTransform(id, recorded == null ? shift : shift.multiply(recorded));
+    }
+
+    /**
+     * The edit delta that carries a shift wanted in the space the scene draws in.
+     *
+     * <p>A node draws with {@code modelScale · orientation · fileWorld · edit}, so a shift written in
+     * scene coordinates has to be read back through everything left of the edit:
+     * {@code base⁻¹ · shift · base}. Leaving the scene's orientation and scale out of that would send a
+     * dragged group off at an angle whenever the model is shown turned, and at the wrong distance
+     * whenever it is shown scaled.</p>
+     *
+     * <p>A placement whose axes are degenerate has no inverse, and guessing at one would move the part
+     * somewhere plausible rather than not at all, so the shift comes back {@code null} for that node.</p>
+     */
+    private Matrix4x4f sceneShift(RenderSceneNode node, float dx, float dy, float dz) {
+        Matrix4x4f base = node.fileDisplayTransform();
+        Matrix4x4f turned = orientation;
+        if (!turned.isIdentity()) {
+            base = turned.multiply(base);
+        }
+        float scale = modelScale;
+        if (scale != 1.0f) {
+            base = Matrix4x4f.scale(scale).multiply(base);
+        }
+        Matrix4x4f step = Matrix4x4f.translation(dx, dy, dz);
+        if (base.isIdentity()) {
+            return step;
+        }
+        try {
+            return base.inverted().multiply(step).multiply(base);
+        } catch (IllegalArgumentException degeneratePlacement) {
+            return null;
+        }
+    }
+
+    /**
+     * Composes a step given in one node's own axes into its edit delta.
+     *
+     * <p>The node draws with {@code fileWorld · edit}, so a step already expressed in the node's axes
+     * simply goes on the right: {@code edit · step}. That is why repeated nudges accumulate in the
+     * direction the key was pressed rather than rotating into a new direction each time.</p>
+     */
+    private void applyEditTransform(RenderSceneNode node, Matrix4x4f nodeStep) {
+        SceneSession session = node.session();
+        NodeId id = node.sourceNode().id();
+        Matrix4x4f recorded = session.editTransform(id);
+        Matrix4x4f updated = recorded == null ? nodeStep : recorded.multiply(nodeStep);
+        session.setTransform(id, updated);
+        // A part that is currently spread out keeps its explosion: the hand move is folded into the
+        // pose the spread is measured from, so moving one part of an opened assembly does not close
+        // it and the slider still brings everything back to where the file places it.
+        int spread = indexOfExploded(node);
+        if (spread >= 0 && explosionFactor != 0.0f) {
+            float[] travel = explodedUnit[spread].storage();
+            Matrix4x4f undo = sceneShift(node, -travel[12] * explosionFactor,
+                    -travel[13] * explosionFactor, -travel[14] * explosionFactor);
+            explodedBaseline[spread] = undo == null ? updated : undo.multiply(updated);
+        }
+    }
+
+    /** Where {@code node} sits in {@link #exploded}, or -1 while it is not part of an explosion. */
+    private int indexOfExploded(RenderSceneNode node) {
+        for (int i = 0; i < exploded.size(); i++) {
+            if (exploded.get(i) == node) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Takes the selected nodes apart along the line they are arranged on, at
+     * {@link #explosionFactor()}.
+     *
+     * <p>Equivalent to setting the factor to 1.0, which is the amount a person means by "explode it"
+     * without further specification.</p>
+     */
+    public synchronized void explodeSelected() {
+        setExplosionFactor(1.0f);
+    }
+
+    /**
+     * How far the selected nodes are spread apart, as a multiple of the gap that separates them.
+     *
+     * <p>0.0 draws the assembly as the file places it. 1.0 moves each part away from the centre of the
+     * selection by roughly the distance between the two nearest parts, which is the separation that
+     * makes a stack of plates readable without scattering the assembly across the screen. Larger values
+     * spread further; the value is kept rather than clamped, because a host driving a slider decides
+     * how far its own users may go.</p>
+     *
+     * <p>The explosion is a viewer edit, recorded exactly like a hand move, so it reaches the draw list,
+     * the bounds a fit measures and an export of the edits - and {@link #resetSelected()} or
+     * {@link #discardAllEdits()} undoes it. Setting it back to the value it already has does nothing,
+     * which lets a slider drag without accumulating.</p>
+     *
+     * @throws IllegalArgumentException if {@code factor} is not a finite number
+     */
+    public synchronized void setExplosionFactor(float factor) {
+        if (!Float.isFinite(factor)) {
+            throw new IllegalArgumentException("An explosion needs a finite factor, got " + factor);
+        }
+        if (Float.compare(factor, explosionFactor) == 0) {
+            return;
+        }
+        // The spread always belongs to the current selection, which is what "explode the selected
+        // elements" means. Selecting other parts and moving the slider therefore closes the assembly
+        // that was open and opens the new one, rather than leaving the first one stranded.
+        List<RenderSceneNode> previous = exploded;
+        List<RenderSceneNode> targets = factor == 0.0f ? List.of() : selection();
+        if (!targets.equals(previous)) {
+            // Put the parts of the previous spread back where they were found before measuring the
+            // new group, otherwise the new distances would be measured across an open assembly.
+            writeExplosion(previous, explodedBaseline, explodedUnit, 0.0f);
+            explodedBaseline = baselinesOf(targets);
+            explodedUnit = sceneUnit(targets);
+        }
+        writeExplosion(targets, explodedBaseline, explodedUnit, factor);
+        RenderSceneNode announced = !targets.isEmpty()
+                ? targets.get(targets.size() - 1)
+                : previous.isEmpty() ? selectedNode : previous.get(previous.size() - 1);
+        exploded = targets;
+        explosionFactor = factor;
+        if (announced != null) {
+            notifyListeners(new Change(Change.Kind.TRANSFORM, announced));
+        }
+    }
+
+    /** The current {@link #setExplosionFactor(float)}. */
+    public synchronized float explosionFactor() {
+        return explosionFactor;
+    }
+
+    /**
+     * The travel one explosion step gives each node: the direction it sits away from the centre of the
+     * group, scaled by the spacing of the group. Measured in the space the scene draws in;
+     * {@link #nodeAxisUnit} turns it into the space an edit delta is stored in.
+     *
+     * <p>Spacing is measured as the smallest gap between any two parts, which is the distance a person
+     * perceives as "how close these are". A group of one part has no gap to measure, and a part sitting
+     * exactly at the centre has no direction to move in; both fall back to a tenth of the group's own
+     * size, so a lone part still separates from its neighbours by a visible amount.</p>
+     */
+    private static float[] explosionShift(List<RenderSceneNode> nodes, float factor) {
+        int count = nodes.size();
+        DrawBounds[] boxes = new DrawBounds[count];
+        float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE, minZ = Float.MAX_VALUE;
+        float maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE, maxZ = -Float.MAX_VALUE;
+        int measured = 0;
+        for (int i = 0; i < count; i++) {
+            DrawBounds box = boundsOfNode(nodes.get(i));
+            boxes[i] = box;
+            if (box == null) {
+                continue;
+            }
+            minX = Math.min(minX, box.minX);
+            minY = Math.min(minY, box.minY);
+            minZ = Math.min(minZ, box.minZ);
+            maxX = Math.max(maxX, box.maxX);
+            maxY = Math.max(maxY, box.maxY);
+            maxZ = Math.max(maxZ, box.maxZ);
+            measured++;
+        }
+        if (measured == 0) {
+            return new float[count * 3];
+        }
+        float spacing = smallestGap(boxes, count);
+        if (!(spacing > 0.0f)) {
+            spacing = 0.1f * Math.max(maxX - minX, Math.max(maxY - minY, maxZ - minZ));
+        }
+        if (!(spacing > 0.0f)) {
+            // Every part sits on one point: there is no arrangement to pull apart, and inventing a
+            // direction would move the assembly rather than open it.
+            return new float[count * 3];
+        }
+        float centreX = (minX + maxX) * 0.5f;
+        float centreY = (minY + maxY) * 0.5f;
+        float centreZ = (minZ + maxZ) * 0.5f;
+        // The shift is applied as one move per node, so it is laid out per node too.
+        float[] shift = new float[count * 3];
+        for (int i = 0; i < count; i++) {
+            DrawBounds box = boxes[i];
+            if (box == null) {
+                continue;
+            }
+            float dx = box.centerX() - centreX;
+            float dy = box.centerY() - centreY;
+            float dz = box.centerZ() - centreZ;
+            float length = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (!(length > 0.0f)) {
+                continue; // dead centre: it stays put and everything else opens around it
+            }
+            shift[i * 3] = dx / length * spacing * factor;
+            shift[i * 3 + 1] = dy / length * spacing * factor;
+            shift[i * 3 + 2] = dz / length * spacing * factor;
+        }
+        return shift;
+    }
+
+    /**
+     * The smallest distance between two parts, discounting their own size.
+     *
+     * <p>Discounting matters: a stack of ten thin plates a millimetre apart and a pair of engines two
+     * metres apart should both open by an amount that looks right for them, so the measure is the gap
+     * between the surfaces rather than between the centres.</p>
+     */
+    private static float smallestGap(DrawBounds[] boxes, int count) {
+        float smallest = Float.MAX_VALUE;
+        for (int a = 0; a < count; a++) {
+            DrawBounds first = boxes[a];
+            if (first == null) {
+                continue;
+            }
+            for (int b = a + 1; b < count; b++) {
+                DrawBounds second = boxes[b];
+                if (second == null) {
+                    continue;
+                }
+                float dx = first.centerX() - second.centerX();
+                float dy = first.centerY() - second.centerY();
+                float dz = first.centerZ() - second.centerZ();
+                float distance = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+                float gap = distance - 0.5f * (first.extent() + second.extent());
+                if (gap < 0.0f) {
+                    gap = Math.min(first.extent(), second.extent()) * 0.1f; // overlapping: size is the clue
+                }
+                if (gap > 0.0f && gap < smallest) {
+                    smallest = gap;
+                }
+            }
+        }
+        return smallest == Float.MAX_VALUE ? 0.0f : smallest;
+    }
+
+    /**
+     * The box a node and everything under it draw in, or {@code null} when neither has geometry.
+     *
+     * <p>Each node is measured with its own {@link RenderSceneNode#modelTransform()}, which already
+     * carries the path it is displayed under, so the walk only has to visit the subtree.</p>
+     */
+    private static DrawBounds boundsOfNode(RenderSceneNode node) {
+        Box box = new Box();
+        List<RenderSceneNode> pending = new ArrayList<>();
+        pending.add(node);
+        for (int i = 0; i < pending.size(); i++) {
+            RenderSceneNode current = pending.get(i);
+            RenderMesh mesh = current.mesh();
+            if (mesh != null) {
+                box.addAll(mesh.positions(), current.modelTransform().storage());
+            }
+            pending.addAll(current.children());
+        }
+        return box.isEmpty() ? null : new DrawBounds(box.minX, box.minY, box.minZ, box.maxX, box.maxY,
+                box.maxZ);
+    }
+
+    /**
+     * Writes the edit delta of every exploded element from scratch: the pose it had before the assembly
+     * was opened, plus this factor's share of its travel.
+     *
+     * <p>Nothing is composed onto the spread currently stored, which is what keeps a slider dragged up
+     * and down honest. Composing a shift and its inverse leaves a little rounding residue behind on
+     * every pass, and that residue both counts as an edit and slowly walks the parts away from where
+     * the file places them. Writing the delta from the remembered baseline gives the same matrix for
+     * the same factor, and a factor of zero gives the baseline back exactly - including no edit at all
+     * for a part that had none.</p>
+     */
+    private void writeExplosion(List<RenderSceneNode> nodes, Matrix4x4f[] baselines,
+            Matrix4x4f[] unit, float factor) {
+        for (int i = 0; i < nodes.size(); i++) {
+            RenderSceneNode node = nodes.get(i);
+            Matrix4x4f baseline = i < baselines.length ? baselines[i] : null;
+            if (factor == 0.0f) {
+                node.session().setTransform(node.sourceNode().id(), baseline);
+                continue;
+            }
+            float[] travel = unit[i].storage();
+            Matrix4x4f spread = sceneShift(node, travel[12] * factor, travel[13] * factor,
+                    travel[14] * factor);
+            if (spread == null) {
+                continue; // no usable axes: this part stays where it is rather than guess
+            }
+            node.session().setTransform(node.sourceNode().id(),
+                    baseline == null ? spread : spread.multiply(baseline));
+        }
+    }
+
+    /** The edit each node carries right now, {@code null} where it sits in its file pose. */
+    private static Matrix4x4f[] baselinesOf(List<RenderSceneNode> nodes) {
+        Matrix4x4f[] baselines = new Matrix4x4f[nodes.size()];
+        for (int i = 0; i < baselines.length; i++) {
+            RenderSceneNode node = nodes.get(i);
+            baselines[i] = node.session().editTransform(node.sourceNode().id());
+        }
+        return baselines;
+    }
+
+    /**
+     * How far each node travels for a factor of one, as a shift in the space the scene draws in.
+     *
+     * <p>The vector is measured once when the assembly is opened rather than re-derived at every slider
+     * step, so a part keeps travelling along the same line however far the slider is pushed.</p>
+     */
+    private static Matrix4x4f[] sceneUnit(List<RenderSceneNode> nodes) {
+        float[] shift = explosionShift(nodes, 1.0f);
+        Matrix4x4f[] unit = new Matrix4x4f[nodes.size()];
+        for (int i = 0; i < unit.length; i++) {
+            unit[i] = Matrix4x4f.translation(shift[i * 3], shift[i * 3 + 1], shift[i * 3 + 2]);
+        }
+        return unit;
+    }
+
+    /** An axis-aligned box in scene units. */
+    private record DrawBounds(float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
+        float centerX() {
+            return (minX + maxX) * 0.5f;
+        }
+
+        float centerY() {
+            return (minY + maxY) * 0.5f;
+        }
+
+        float centerZ() {
+            return (minZ + maxZ) * 0.5f;
+        }
+
+        float extent() {
+            return Math.max(Math.max(maxX - minX, maxY - minY), maxZ - minZ);
+        }
+    }
+
+    /** Running minimum and maximum, used only while measuring a subtree. */
+    private static final class Box {
+        float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE, minZ = Float.MAX_VALUE;
+        float maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE, maxZ = -Float.MAX_VALUE;
+        private boolean empty = true;
+
+        void addAll(float[] positions, float[] model) {
+            for (int i = 0; i + 2 < positions.length; i += 3) {
+                float x = positions[i], y = positions[i + 1], z = positions[i + 2];
+                if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) {
+                    continue;
+                }
+                // Column-major: column c starts at 4*c, so the x row is m00, m01, m02, m03.
+                float wx = model[0] * x + model[4] * y + model[8] * z + model[12];
+                float wy = model[1] * x + model[5] * y + model[9] * z + model[13];
+                float wz = model[2] * x + model[6] * y + model[10] * z + model[14];
+                if (!Float.isFinite(wx) || !Float.isFinite(wy) || !Float.isFinite(wz)) {
+                    continue;
+                }
+                empty = false;
+                if (wx < minX) minX = wx;
+                if (wy < minY) minY = wy;
+                if (wz < minZ) minZ = wz;
+                if (wx > maxX) maxX = wx;
+                if (wy > maxY) maxY = wy;
+                if (wz > maxZ) maxZ = wz;
+            }
+        }
+
+        boolean isEmpty() {
+            return empty;
+        }
+    }
+
+
+    /**
+     * Drops every edit on the selected nodes, restoring what the file says. An edit can be a hide or a
+     * move, and clearing one may undo either, so both kinds are announced.
+     *
+     * <p>The whole selection is reset rather than just the anchor: a person who selected five parts,
+     * moved them and pressed reset expects all five back where they were.</p>
+     *
+     * <p>Resetting part of an opened assembly closes the whole thing. Half an explosion is worse than
+     * none: the parts that were not reset would stay floating with nothing left to bring them back.</p>
+     */
+    public synchronized void resetSelected() {
+        if (selection.isEmpty()) {
+            return;
+        }
+        boolean touchedAnExplosion = false;
+        for (RenderSceneNode node : exploded) {
+            if (selection.contains(node)) {
+                touchedAnExplosion = true;
+                break;
+            }
+        }
+        for (RenderSceneNode node : selection) {
+            node.session().clearEdit(node.sourceNode().id());
+        }
+        RenderSceneNode anchor = selectedNode;
+        if (touchedAnExplosion) {
+            // Parts of the spread that were not selected keep whatever move they had before the
+            // assembly was opened, so only the explosion itself is taken back.
+            for (int i = 0; i < exploded.size(); i++) {
+                RenderSceneNode node = exploded.get(i);
+                if (selection.contains(node)) {
+                    continue;
+                }
+                node.session().setTransform(node.sourceNode().id(), explodedBaseline[i]);
+            }
+            forgetExplosion();
+        }
+        notifyListeners(new Change(Change.Kind.VISIBILITY, anchor));
+        notifyListeners(new Change(Change.Kind.TRANSFORM, anchor));
+    }
+
+    /** Forgets which parts an explosion was spread over, without touching their edits. */
+    private void forgetExplosion() {
+        exploded = List.of();
+        explodedUnit = new Matrix4x4f[0];
+        explodedBaseline = new Matrix4x4f[0];
+        explosionFactor = 0.0f;
     }
 
     /** Drops the edits on every node of every session in the scene. */
@@ -522,6 +1181,9 @@ public final class RenderScene {
         for (SceneSession session : sessions) {
             session.discardEdits();
         }
+        // The spread lives in those edits, so it is gone with them; remembering it would leave a
+        // later slider move trying to take back a spread that no longer exists.
+        forgetExplosion();
         notifyListeners(new Change(Change.Kind.EDITS_DISCARDED, null));
     }
 

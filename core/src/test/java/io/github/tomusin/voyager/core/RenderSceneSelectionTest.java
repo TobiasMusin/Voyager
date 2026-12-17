@@ -1,0 +1,317 @@
+package io.github.tomusin.voyager.core;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+
+import io.github.tomusin.voyager.core.hub.RenderMesh;
+import io.github.tomusin.voyager.core.hub.RenderScene;
+import io.github.tomusin.voyager.core.hub.RenderScene.Change;
+import io.github.tomusin.voyager.core.hub.RenderSceneNode;
+import io.github.tomusin.voyager.core.hub.SceneSession;
+
+/**
+ * Selecting more than one part, moving a group, and opening a group out.
+ *
+ * <p>All three are state a viewer owns rather than state the file stores, so the tests check the two
+ * things that matter about that kind of state: that it is announced exactly as often as it changes,
+ * and that it can always be taken back to leave the file's placement untouched.</p>
+ */
+class RenderSceneSelectionTest {
+
+    private static final Path FIXTURE = Path.of("src/main/resources/9.5/CoffeeMaker.jt");
+
+    private record Fixture(RenderScene scene, List<Change> changes) {
+    }
+
+    private static Fixture fixture() throws IOException {
+        // The snapshot outlives the scene: the scene reads geometry through it on every access.
+        JtSnapshot snapshot = JtFile.open(FIXTURE);
+        RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+        List<Change> changes = new ArrayList<>();
+        scene.addListener(changes::add);
+        return new Fixture(scene, changes);
+    }
+
+    /** The parts this scene can draw, in tree order. */
+    private static List<RenderSceneNode> geometryOf(RenderScene scene) {
+        List<RenderSceneNode> parts = new ArrayList<>();
+        for (RenderSceneNode node : scene.nodes()) {
+            if (node.mesh() != null) {
+                parts.add(node);
+            }
+        }
+        return parts;
+    }
+
+    /** Where a part's geometry sits on average, in scene units. */
+    private static float[] centre(RenderSceneNode node) {
+        RenderMesh mesh = node.mesh();
+        float[] model = node.modelTransform().storage();
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        int count = 0;
+        for (int i = 0; i + 2 < mesh.positions().length; i += 3) {
+            float px = mesh.positions()[i], py = mesh.positions()[i + 1], pz = mesh.positions()[i + 2];
+            x += model[0] * px + model[4] * py + model[8] * pz + model[12];
+            y += model[1] * px + model[5] * py + model[9] * pz + model[13];
+            z += model[2] * px + model[6] * py + model[10] * pz + model[14];
+            count++;
+        }
+        return new float[] { x / count, y / count, z / count };
+    }
+
+    private static float distance(float[] a, float[] b) {
+        float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+        return (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+
+    /** The translation column of the matrix a node draws with. */
+    private static float[] offset(RenderSceneNode node) {
+        float[] model = node.modelTransform().storage();
+        return new float[] { model[12], model[13], model[14] };
+    }
+
+    @Test
+    void aSecondPickWithTheModifierKeepsTheFirst() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+        RenderSceneNode first = parts.get(0);
+        RenderSceneNode second = parts.get(1);
+
+        scene.select(first);
+        scene.addToSelection(second);
+
+        assertEquals(2, scene.selectionSize());
+        assertTrue(scene.isSelected(first), "the modifier is what keeps the first part selected");
+        assertTrue(scene.isSelected(second));
+        assertSame(second, scene.selectedNode(), "the last thing picked is the anchor");
+        assertTrue(first.selected() && second.selected(),
+                "the draw list highlights a node, so both flags have to be set");
+
+        scene.addToSelection(second);
+        assertEquals(2, scene.selectionSize(), "picking the same part twice must not double it");
+    }
+
+    @Test
+    void aPlainClickDropsTheRestOfTheSelection() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+
+        scene.select(parts.get(0));
+        scene.addToSelection(parts.get(1));
+        scene.addToSelection(parts.get(2));
+        fixture.changes.clear();
+
+        scene.select(parts.get(3));
+
+        assertEquals(1, scene.selectionSize());
+        assertSame(parts.get(3), scene.selectedNode());
+        assertFalse(scene.isSelected(parts.get(0)));
+        assertFalse(parts.get(0).selected(), "a dropped part must stop being highlighted");
+        assertEquals(1, fixture.changes.size(), "one click is one change, however many parts it drops");
+        assertEquals(Change.Kind.SELECTION, fixture.changes.get(0).kind());
+    }
+
+    @Test
+    void togglingAPartOffMovesTheAnchorToWhatIsLeft() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+
+        scene.setSelection(List.of(parts.get(0), parts.get(1)));
+        scene.toggleSelection(parts.get(1));
+
+        assertEquals(1, scene.selectionSize());
+        assertSame(parts.get(0), scene.selectedNode(),
+                "a details panel describes the anchor, so it cannot be a part that was just dropped");
+        assertFalse(parts.get(1).selected());
+
+        scene.toggleSelection(parts.get(0));
+        assertTrue(scene.selection().isEmpty());
+        assertNull(scene.selectedNode());
+    }
+
+    @Test
+    void replacingTheSelectionAnnouncesOnce() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+
+        scene.setSelection(List.of(parts.get(0), parts.get(1), parts.get(2)));
+
+        assertEquals(3, scene.selectionSize());
+        assertEquals(1, fixture.changes.size(), "a host restoring a saved group is one change");
+        assertSame(parts.get(2), scene.selectedNode());
+
+        scene.setSelection(List.of(parts.get(0), parts.get(1), parts.get(2)));
+        assertEquals(1, fixture.changes.size(), "setting the selection to what it already is changes nothing");
+    }
+
+    @Test
+    void movingTheSelectionCarriesEveryPartTheSameSceneDistance() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+        RenderSceneNode first = parts.get(0);
+        RenderSceneNode second = parts.get(1);
+        float[] firstBefore = offset(first);
+        float[] secondBefore = offset(second);
+
+        scene.setSelection(List.of(first, second));
+        fixture.changes.clear(); // the selection itself was announced; here only the drag counts
+        scene.moveSelected(12.0f, -7.0f, 3.5f);
+
+        // A group drag means the parts follow the cursor: same direction, same distance, whatever
+        // direction each part's own placement happens to point in.
+        assertEquals(firstBefore[0] + 12.0f, offset(first)[0], 1e-3f);
+        assertEquals(firstBefore[1] - 7.0f, offset(first)[1], 1e-3f);
+        assertEquals(firstBefore[2] + 3.5f, offset(first)[2], 1e-3f);
+        assertEquals(secondBefore[0] + 12.0f, offset(second)[0], 1e-3f);
+        assertEquals(secondBefore[1] - 7.0f, offset(second)[1], 1e-3f);
+        assertEquals(secondBefore[2] + 3.5f, offset(second)[2], 1e-3f);
+
+        assertEquals(1, fixture.changes.size(), "one drag is one change, not one per part");
+        assertEquals(Change.Kind.TRANSFORM, fixture.changes.get(0).kind());
+    }
+
+    @Test
+    void aMoveStacksAndNeverTouchesWhatTheFileSaid() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        RenderSceneNode node = geometryOf(scene).get(0);
+        Matrix4x4f filePlacement = node.fileDisplayTransform();
+
+        scene.select(node);
+        scene.moveSelected(5.0f, 0.0f, 0.0f);
+        scene.moveSelected(0.0f, 4.0f, 0.0f);
+
+        assertEquals(filePlacement, node.fileDisplayTransform(),
+                "a move is an edit on top of the file, never a rewrite of it");
+        assertEquals(1, scene.editCount(), "two moves of one part are one edit");
+        float[] moved = offset(node);
+        float[] placed = offsetOf(filePlacement);
+        assertEquals(placed[0] + 5.0f, moved[0], 1e-3f);
+        assertEquals(placed[1] + 4.0f, moved[1], 1e-3f);
+    }
+
+    private static float[] offsetOf(Matrix4x4f matrix) {
+        float[] storage = matrix.storage();
+        return new float[] { storage[12], storage[13], storage[14] };
+    }
+
+    @Test
+    void resettingTheSelectionUndoesEveryMoveInTheSelection() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+        RenderSceneNode first = parts.get(0);
+        RenderSceneNode second = parts.get(1);
+        Matrix4x4f firstPlacement = first.fileDisplayTransform();
+        Matrix4x4f secondPlacement = second.fileDisplayTransform();
+
+        scene.setSelection(List.of(first, second));
+        scene.moveSelected(9.0f, 2.0f, -4.0f);
+        assertEquals(2, scene.editCount());
+
+        scene.resetSelected();
+
+        assertEquals(0, scene.editCount(), "reset covers the whole selection, not just the anchor");
+        assertEquals(firstPlacement, first.modelTransform());
+        assertEquals(secondPlacement, second.modelTransform());
+    }
+
+    @Test
+    void anExplosionOpensThePartsOutAndGivesThemBack() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+        RenderSceneNode first = parts.get(0);
+        RenderSceneNode second = parts.get(1);
+        List<Matrix4x4f> placements = parts.stream().map(RenderSceneNode::modelTransform).toList();
+
+        scene.setSelection(List.of(first, second));
+        float apart = distance(centre(first), centre(second));
+        scene.explodeSelected();
+
+        assertTrue(scene.explosionFactor() > 0.0f);
+        assertTrue(distance(centre(first), centre(second)) > apart,
+                "an explosion that leaves two parts the same distance apart is not opening anything");
+        assertTrue(scene.editCount() >= 1, "the spread has to be an edit so a fit and an export see it");
+
+        scene.setExplosionFactor(0.0f);
+
+        assertEquals(0.0f, scene.explosionFactor());
+        assertEquals(0, scene.editCount(), "closing the explosion must leave no edits behind");
+        for (int i = 0; i < parts.size(); i++) {
+            assertEquals(placements.get(i), parts.get(i).modelTransform(),
+                    "the parts must land back exactly where the file put them");
+        }
+    }
+
+    @Test
+    void draggingTheFactorBackAndForthDoesNotDrift() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+        scene.setSelection(parts);
+
+        scene.setExplosionFactor(1.0f);
+        List<Matrix4x4f> atOne = parts.stream().map(RenderSceneNode::modelTransform).toList();
+
+        scene.setExplosionFactor(0.4f);
+        scene.setExplosionFactor(1.6f);
+        scene.setExplosionFactor(1.0f);
+
+        for (int i = 0; i < parts.size(); i++) {
+            assertEquals(atOne.get(i), parts.get(i).modelTransform(),
+                    "the spread is measured from the file's placement, so returning to a factor "
+                            + "must land where that factor put the part the first time");
+        }
+    }
+
+    @Test
+    void discardingAllEditsClearsTheExplosionState() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+        scene.setSelection(List.of(parts.get(0), parts.get(1)));
+        scene.setExplosionFactor(1.0f);
+
+        scene.discardAllEdits();
+
+        assertEquals(0.0f, scene.explosionFactor(),
+                "the spread was written into edits that are gone, so the scene must not remember it");
+        assertEquals(0, scene.editCount());
+        scene.setExplosionFactor(0.5f);
+        assertTrue(scene.editCount() > 0, "a fresh explosion after a discard still works");
+        scene.setExplosionFactor(0.0f);
+        assertEquals(0, scene.editCount(), "and it still gives the parts back cleanly");
+    }
+
+    @Test
+    void hidingTheSelectionHidesEveryPartOfIt() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+        scene.setSelection(List.of(parts.get(0), parts.get(1), parts.get(2)));
+
+        scene.setSelectedVisibility(false);
+
+        assertFalse(parts.get(0).visible());
+        assertFalse(parts.get(1).visible());
+        assertFalse(parts.get(2).visible());
+        scene.setSelectedVisibility(true);
+        assertTrue(parts.get(0).visible() && parts.get(1).visible() && parts.get(2).visible());
+    }
+}
