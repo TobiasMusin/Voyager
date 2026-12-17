@@ -592,12 +592,26 @@ public final class SceneGraphPanel extends Composite {
         ColorDialog dialog = new ColorDialog(getShell());
         dialog.setText("Colour");
         NodeMaterial current = scene.materialFor(targets.iterator().next());
-        dialog.setRGB(new RGB(current.red(), current.green(), current.blue()));
+        dialog.setRGB(toSwRgb(current));
         RGB chosen = dialog.open();
         if (chosen == null) {
             return;
         }
-        scene.setMaterial(targets, new NodeMaterial(chosen.red, chosen.green, chosen.blue, current.alpha()));
+        scene.setMaterial(targets, new NodeMaterial(chosen.red / 255.0f, chosen.green / 255.0f,
+                chosen.blue / 255.0f, current.alpha()));
+    }
+
+    /**
+     * Turns a material into the colour SWT expects.
+     *
+     * <p>SWT does have an {@link RGB} constructor that takes floats, but it measures in hundredths
+     * (0 to 100) rather than the [0,1] range a material carries, so {@code new RGB(0.9f, 0.1f, 0.1f)}
+     * comes back as 230, 26, 23. Going through 0..255 integers is the only reading that survives.</p>
+     */
+    private static RGB toSwRgb(NodeMaterial material) {
+        return new RGB(Math.round(material.red() * 255.0f),
+                Math.round(material.green() * 255.0f),
+                Math.round(material.blue() * 255.0f));
     }
 
     /** Lets the file's colour back in for everything the picker would have painted. */
@@ -658,7 +672,7 @@ public final class SceneGraphPanel extends Composite {
             swatchColor.dispose();
         }
         swatchMaterial = material;
-        swatchColor = new Color(new RGB(material.red(), material.green(), material.blue()));
+        swatchColor = new Color(toSwRgb(material));
         colourSwatch.setBackground(swatchColor);
         colourSwatch.setToolTipText(String.format(java.util.Locale.ROOT,
                 "%d element%s, red %.2f, green %.2f, blue %.2f, alpha %d%%, %s",
