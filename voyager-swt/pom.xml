@@ -37,8 +37,10 @@
         </dependency>
         <!--
           The renderer is discovered with ServiceLoader, so core alone would be enough to
-          *run*; the dependency is compile scope because the panel is compiled against the
-          viewer's renderer and camera types.
+          *compile* against; the dependency is here because the widgets cannot draw without a
+          renderer implementation at runtime. A host that gets the renderer from another bundle
+          (OSGi) passes it to the Viewer3DPanel/VoyagerView/VoyagerEmbed factory constructors
+          instead, because the lookup cannot cross a bundle boundary.
         -->
         <dependency>
             <groupId>io.github.tomusin</groupId>

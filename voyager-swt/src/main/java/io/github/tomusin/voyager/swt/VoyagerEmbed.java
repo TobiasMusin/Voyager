@@ -20,6 +20,7 @@ import io.github.tomusin.voyager.core.render.CameraPose;
 import io.github.tomusin.voyager.core.render.FramingMode;
 import io.github.tomusin.voyager.core.render.OrbitPose;
 import io.github.tomusin.voyager.core.render.Projection;
+import io.github.tomusin.voyager.core.render.RendererFactory;
 import io.github.tomusin.voyager.core.render.RendererHandle;
 
 /**
@@ -94,6 +95,21 @@ public final class VoyagerEmbed implements AutoCloseable {
     }
 
     /**
+     * Builds the scene and the widgets in one step, with a renderer the caller chose.
+     *
+     * @param parent  the host's composite
+     * @param style   style bits for the widgets; {@code SWT.NONE} is normal
+     * @param file    the file on disk
+     * @param factory the renderer to draw with, or {@code null} to look one up
+     * @return the wired pair
+     * @throws IOException when the file cannot be read or is not a JT file
+     */
+    public static VoyagerEmbed open(Composite parent, int style, Path file, RendererFactory factory)
+            throws IOException {
+        return forScene(parent, style, sceneFor(file), factory);
+    }
+
+    /**
      * Embeds a scene the host built itself — from a session, from several sessions, or from
      * nothing at all.
      *
@@ -103,7 +119,27 @@ public final class VoyagerEmbed implements AutoCloseable {
      * @return the wired pair
      */
     public static VoyagerEmbed forScene(Composite parent, int style, RenderScene scene) {
-        VoyagerView view = new VoyagerView(parent, style, scene);
+        return forScene(parent, style, scene, null);
+    }
+
+    /**
+     * Embeds a scene the host built itself, with a renderer the host chose.
+     *
+     * <p>Naming the renderer is what an OSGi host has to do: the {@link java.util.ServiceLoader}
+     * lookup only sees providers in the bundle that carries {@link Viewer3DPanel}, so a host whose
+     * renderer lives in another bundle passes it in — for the modules shipped here,
+     * {@code new ViewerRendererFactory()} from
+     * {@code io.github.tomusin.voyager.viewer.render}.</p>
+     *
+     * @param parent  the host's composite
+     * @param style   style bits for the widgets; {@code SWT.NONE} is normal
+     * @param scene   the scene to show
+     * @param factory the renderer to draw with, or {@code null} to look one up
+     * @return the wired pair
+     */
+    public static VoyagerEmbed forScene(Composite parent, int style, RenderScene scene,
+            RendererFactory factory) {
+        VoyagerView view = new VoyagerView(parent, style, scene, factory);
         return new VoyagerEmbed(view, scene);
     }
 

@@ -105,22 +105,39 @@ public final class Viewer3DPanel extends Canvas
     private boolean coordinateColors;
 
     /**
-     * Creates the view over {@code scene}.
+     * Creates the view over {@code scene}, taking the renderer from the first
+     * {@link RendererFactory} on the classpath.
      *
      * @param parent the composite to build the widget in
      * @param style  SWT style bits; {@code SWT.NONE} is what the renderer wants
      * @param scene  the scene to draw, which must outlive the widget
      */
     public Viewer3DPanel(Composite parent, int style, RenderScene scene) {
+        this(parent, style, scene, defaultFactory());
+    }
+
+    /**
+     * Creates the view over {@code scene} with a renderer the caller chose.
+     *
+     * <p>Handing the factory over instead of looking it up is what an OSGi host wants: the
+     * {@link ServiceLoader} lookup only sees providers in the bundle that carries this class, so a
+     * host whose renderer lives in another bundle passes it in — for the modules shipped here,
+     * {@code new ViewerRendererFactory()} from
+     * {@code io.github.tomusin.voyager.viewer.render}.</p>
+     *
+     * @param parent  the composite to build the widget in
+     * @param style   SWT style bits; {@code SWT.NONE} is what the renderer wants
+     * @param scene   the scene to draw, which must outlive the widget
+     * @param factory the renderer to draw it with
+     */
+    public Viewer3DPanel(Composite parent, int style, RenderScene scene, RendererFactory factory) {
         // SWT.NO_BACKGROUND: SWT would erase the widget to the control colour before painting it, and
         // that white rectangle is visible for the moment between the erase and the frame the OpenGL
         // context swaps in. The renderer clears the whole surface itself, so there is nothing for SWT
         // to fill in.
         super(parent, style | SWT.NO_BACKGROUND);
         this.scene = java.util.Objects.requireNonNull(scene, "scene");
-        this.factory = ServiceLoader.load(RendererFactory.class).findFirst().orElseThrow(() ->
-                new IllegalStateException("No Voyager renderer on the classpath: add voyager-viewer "
-                        + "so a " + RendererFactory.class.getName() + " can be found"));
+        this.factory = java.util.Objects.requireNonNull(factory, "factory");
         addMouseListener(this);
         addMouseMoveListener(this);
         addMouseWheelListener(this);
@@ -133,6 +150,21 @@ public final class Viewer3DPanel extends Canvas
     /** Creates the view over {@code scene} with the default style. */
     public Viewer3DPanel(Composite parent, RenderScene scene) {
         this(parent, SWT.NONE, scene);
+    }
+
+    /** Creates the view over {@code scene} with the default style and a chosen renderer. */
+    public Viewer3DPanel(Composite parent, RenderScene scene, RendererFactory factory) {
+        this(parent, SWT.NONE, scene, factory);
+    }
+
+    /**
+     * The renderer found on the classpath. Only the no-factory constructors go through this: a
+     * modular or bundle-split host cannot rely on the lookup and names its renderer instead.
+     */
+    private static RendererFactory defaultFactory() {
+        return ServiceLoader.load(RendererFactory.class).findFirst().orElseThrow(() ->
+                new IllegalStateException("No Voyager renderer on the classpath: add voyager-viewer "
+                        + "so a " + RendererFactory.class.getName() + " can be found"));
     }
 
     /** The scene being drawn. */
