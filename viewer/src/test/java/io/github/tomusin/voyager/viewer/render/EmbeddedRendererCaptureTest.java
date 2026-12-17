@@ -1,0 +1,200 @@
+package io.github.tomusin.voyager.viewer.render;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.lwjgl.glfw.GLFW;
+import org.lwjgl.glfw.GLFWErrorCallback;
+import org.lwjgl.opengl.GL;
+
+import io.github.tomusin.voyager.core.JtFile;
+import io.github.tomusin.voyager.core.JtSnapshot;
+import io.github.tomusin.voyager.core.hub.RenderScene;
+import io.github.tomusin.voyager.core.hub.SceneSession;
+import io.github.tomusin.voyager.core.render.RenderCapture;
+
+/**
+ * What a capture owes the window it was taken from.
+ *
+ * <p>A capture draws the scene a second time into a framebuffer of its own, which means the thread
+ * ends up with that framebuffer current instead of the widget's. Nothing in the renderer notices -
+ * it draws into whatever is current - so without a surface that reclaims its own target, the frame
+ * after a capture is drawn into the capture's buffer and the widget quietly keeps showing the old
+ * picture. That is the failure these tests are here for: the capture is the easy half, the window
+ * surviving it is the half that breaks.</p>
+ *
+ * <p>Like the offscreen tests, these need a real OpenGL context and skip where there is none.</p>
+ */
+class EmbeddedRendererCaptureTest {
+
+    private static final Path FIXTURE = Path.of("..", "core", "src", "main", "resources", "9.5",
+            "CoffeeMaker.jt").toAbsolutePath().normalize();
+
+    private static long window;
+
+    @BeforeAll
+    static void openAContextWithoutAWindow() throws Exception {
+        assumeTrue(Files.isRegularFile(FIXTURE), "missing " + FIXTURE);
+        GLFWErrorCallback.createPrint(System.err).set();
+        assumeTrue(GLFW.glfwInit(), "no GLFW on this machine");
+        GLFW.glfwDefaultWindowHints();
+        GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MAJOR, 3);
+        GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MINOR, 3);
+        GLFW.glfwWindowHint(GLFW.GLFW_OPENGL_PROFILE, GLFW.GLFW_OPENGL_CORE_PROFILE);
+        GLFW.glfwWindowHint(GLFW.GLFW_OPENGL_FORWARD_COMPAT, GLFW.GLFW_TRUE);
+        GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_FALSE);
+        window = GLFW.glfwCreateWindow(64, 64, "voyager-capture-test", 0, 0);
+        if (window == 0) {
+            GLFW.glfwTerminate();
+        }
+        assumeTrue(window != 0, "no OpenGL context available here");
+        GLFW.glfwMakeContextCurrent(window);
+        GL.createCapabilities();
+    }
+
+    @AfterAll
+    static void closeTheContext() throws Exception {
+        if (window != 0) {
+            GL.setCapabilities(null);
+            GLFW.glfwDestroyWindow(window);
+            GLFW.glfwTerminate();
+            window = 0;
+        }
+    }
+
+    private static boolean haveContext() {
+        return window != 0;
+    }
+
+    /**
+     * Checks one channel of a captured pixel against the colour the renderer was told to clear with.
+     * The driver rounds each channel to a byte, so one unit either way is allowed.
+     *
+     * <p>A {@link RenderCapture} packs its pixels {@code 0xAARRGGBB} - alpha 24, red 16, green 8,
+     * blue 0 - which is not the order {@link RenderFrame#rgbaAt(int, int)} answers in, where red is
+     * the top byte. The two helpers below keep that straight.</p>
+     */
+    private static void assertArgbChannelIs(int pixel, int shift, int want) {
+        int got = (pixel >> shift) & 0xFF;
+        assertTrue(Math.abs(want - got) <= 1,
+                "channel at " + shift + " is " + got + ", wanted " + want + " in " + Integer.toHexString(pixel));
+    }
+
+    /** The same check for a pixel read straight out of a frame, which packs {@code 0xRRGGBBAA}. */
+    private static void assertRgbaChannelIs(int pixel, int shift, int want) {
+        int got = (pixel >> shift) & 0xFF;
+        assertTrue(Math.abs(want - got) <= 1,
+                "channel at " + shift + " is " + got + ", wanted " + want + " in " + Integer.toHexString(pixel));
+    }
+
+    @Test
+    void aCaptureOfTheSceneAGuestHasNeverSeenStillArrives() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface widget = new OffscreenSurface();
+                EmbeddedRenderer renderer = new EmbeddedRenderer(RenderScene.fromSession(SceneSession.of(snapshot)),
+                        widget)) {
+            renderer.setBackgroundColor(0.25f, 0.5f, 0.75f, 1.0f);
+            RenderCapture capture = renderer.capture(48, 32);
+            assertEquals(48, capture.width());
+            assertEquals(32, capture.height());
+            assertEquals(48 * 32, capture.argb().length);
+            assertArgbChannelIs(capture.pixelAt(0, 0), 8, 0x80);
+            assertArgbChannelIs(capture.pixelAt(0, 0), 24, 0xFF);
+        }
+    }
+
+    @Test
+    void aCaptureCarriesTheAlphaTheHostAskedFor() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface widget = new OffscreenSurface();
+                EmbeddedRenderer renderer = new EmbeddedRenderer(RenderScene.fromSession(SceneSession.of(snapshot)),
+                        widget)) {
+            renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 0.0f);
+            RenderCapture capture = renderer.capture(32, 32);
+            assertArgbChannelIs(capture.pixelAt(0, 0), 24, 0x00);
+        }
+    }
+
+    /**
+     * The regression this whole path hinges on: change the background after a capture, draw again,
+     * and the new colour has to be in the widget's framebuffer. If the capture had left its own
+     * framebuffer current, the second frame would go there and the widget would still hold the first.
+     */
+    @Test
+    void theWindowStillShowsWhatIsDrawnAfterACapture() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface widget = new OffscreenSurface();
+                EmbeddedRenderer renderer = new EmbeddedRenderer(RenderScene.fromSession(SceneSession.of(snapshot)),
+                        widget);
+                RenderFrame frame = new RenderFrame()) {
+            widget.resize(64, 64);
+
+            renderer.setBackgroundColor(0.1f, 0.9f, 0.1f, 1.0f);
+            renderer.draw();
+            widget.readInto(frame);
+            int green = frame.rgbaAt(0, 0);
+            assertRgbaChannelIs(green, 16, 0xE6);
+
+            renderer.capture(24, 24);
+
+            renderer.setBackgroundColor(0.9f, 0.1f, 0.1f, 1.0f);
+            renderer.draw();
+            widget.readInto(frame);
+            int red = frame.rgbaAt(0, 0);
+            assertRgbaChannelIs(red, 24, 0xE6);
+            assertRgbaChannelIs(red, 16, 0x1A);
+            assertRgbaChannelIs(red, 0, 0xFF);
+        }
+    }
+
+    @Test
+    void repeatedCapturesOfDifferentSizesAllComeBack() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface widget = new OffscreenSurface();
+                EmbeddedRenderer renderer = new EmbeddedRenderer(RenderScene.fromSession(SceneSession.of(snapshot)),
+                        widget)) {
+            renderer.setBackgroundColor(0.5f, 0.5f, 0.5f, 1.0f);
+            for (int[] size : new int[][] {{16, 16}, {64, 48}, {16, 16}}) {
+                RenderCapture capture = renderer.capture(size[0], size[1]);
+                assertEquals(size[0] * size[1], capture.argb().length);
+                assertArgbChannelIs(capture.pixelAt(0, 0), 8, 0x80);
+            }
+        }
+    }
+
+    @Test
+    void aCaptureNeedsAPositiveSize() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface widget = new OffscreenSurface();
+                EmbeddedRenderer renderer = new EmbeddedRenderer(RenderScene.fromSession(SceneSession.of(snapshot)),
+                        widget)) {
+            assertThrows(IllegalArgumentException.class, () -> renderer.capture(0, 32));
+            assertThrows(IllegalArgumentException.class, () -> renderer.capture(32, -1));
+        }
+    }
+
+    @Test
+    void aClosedRendererRefusesToCapture() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface widget = new OffscreenSurface();
+                EmbeddedRenderer renderer = new EmbeddedRenderer(RenderScene.fromSession(SceneSession.of(snapshot)),
+                        widget)) {
+            renderer.close();
+            assertThrows(IllegalStateException.class, () -> renderer.capture(16, 16));
+        }
+    }
+}

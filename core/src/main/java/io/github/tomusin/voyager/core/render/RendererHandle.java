@@ -187,6 +187,37 @@ public interface RendererHandle extends AutoCloseable {
      */
     RenderSceneNode pickAt(int x, int y);
 
+    /**
+     * Draws the scene into a frame of {@code width} by {@code height} pixels and hands back the pixels.
+     *
+     * <p>This is how a host gets a picture of the part rather than a picture of its window: a PNG for
+     * a report, a thumbnail for a list, an image to paste next to a dimension. Nothing is written to a
+     * file here — core holds no imaging dependency — so the caller encodes the pixels in whatever
+     * format it needs, at whatever bit depth.</p>
+     *
+     * <p>The frame is rendered from the same camera, the same draw options and the same background as
+     * the window, so the image matches what is on screen apart from its size. Because the fit is
+     * measured against the frame being captured, a capture at an aspect the window does not have is
+     * framed for that aspect rather than letterboxed.</p>
+     *
+     * <p>The alpha channel is whatever {@link #setBackgroundColor(float, float, float, float)} cleared
+     * between the triangles, which is how a cut-out is made. The pixels are not flipped: row zero is
+     * the top row.</p>
+     *
+     * <p>Asking for a frame the window has never been drawn at does not disturb the window: the view
+     * is measured against the window's own frame again afterwards, so picking, panning and fitting keep
+     * agreeing with what the user sees. A host that wants the window to show the same image simply
+     * asks for another frame after the capture.</p>
+     *
+     * @param width  frame width in pixels; must be positive
+     * @param height frame height in pixels; must be positive
+     * @return the pixels, row-major from the top left
+     * @throws IllegalArgumentException  when either size is not positive
+     * @throws IllegalStateException     when the renderer has been closed, or when the driver refuses
+     *                                   a framebuffer of that size
+     */
+    RenderCapture capture(int width, int height);
+
     @Override
     void close();
 }

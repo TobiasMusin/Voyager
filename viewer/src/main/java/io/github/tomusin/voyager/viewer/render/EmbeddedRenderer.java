@@ -7,6 +7,7 @@ import io.github.tomusin.voyager.core.render.FramingMode;
 import io.github.tomusin.voyager.core.render.GraphicsSurface;
 import io.github.tomusin.voyager.core.render.OrbitPose;
 import io.github.tomusin.voyager.core.render.Projection;
+import io.github.tomusin.voyager.core.render.RenderCapture;
 import io.github.tomusin.voyager.core.render.RendererHandle;
 
 /**
@@ -29,6 +30,14 @@ final class EmbeddedRenderer implements RendererHandle {
     private DrawList lastDraw;
     /** Reused by the move gestures so a drag allocates nothing. */
     private final org.joml.Vector3f moveScratch = new org.joml.Vector3f();
+    /**
+     * The framebuffer a capture is drawn into, built the first time one is asked for and kept
+     * afterwards: a host that captures a thumbnail every time the selection changes would otherwise
+     * rebuild a few megabytes of driver objects per capture.
+     */
+    private OffscreenSurface captureSurface;
+    /** The read-back buffer behind {@link #captureSurface}, likewise reused. */
+    private RenderFrame captureFrame;
     private boolean closed;
 
     EmbeddedRenderer(RenderScene scene, GraphicsSurface surface) {
@@ -47,6 +56,10 @@ final class EmbeddedRenderer implements RendererHandle {
         if (closed) {
             throw new IllegalStateException("This renderer has been closed");
         }
+        // A renderer draws into whatever the surface left current, and a capture between frames
+        // leaves a framebuffer of its own current instead. Claiming the widget's target back here
+        // means the order of the two never matters.
+        surface.bind();
         lastDraw = DrawList.from(scene);
         renderer.render(lastDraw, camera, options, surface);
     }
@@ -169,11 +182,50 @@ final class EmbeddedRenderer implements RendererHandle {
     }
 
     @Override
+    public RenderCapture capture(int width, int height) {
+        if (closed) {
+            throw new IllegalStateException("This renderer has been closed");
+        }
+        if (width <= 0 || height <= 0) {
+            throw new IllegalArgumentException("A capture needs a positive size, not " + width + "x"
+                    + height);
+        }
+        if (captureSurface == null) {
+            captureSurface = new OffscreenSurface();
+            captureFrame = new RenderFrame();
+        }
+        // What the window last showed, so a capture of a scene the host has since changed agrees with
+        // the picture the user is looking at. Before the first frame there is nothing drawn, and
+        // building the list here is what a host that captures without ever showing a window needs.
+        DrawList draw = lastDraw == null ? DrawList.from(scene) : lastDraw;
+        captureSurface.resize(width, height);
+        // resize() keeps an existing framebuffer of the same size, and with it its binding, which the
+        // frame drawn afterwards will have moved on from.
+        captureSurface.bind();
+        renderer.render(draw, camera, options, captureSurface);
+        captureSurface.readInto(captureFrame);
+        int[] argb = captureFrame.argb();
+        // The capture overwrote the viewport the renderer measures picks, pans and fits against, and
+        // drew over whatever the widget's framebuffer held. Another window frame puts both back; the
+        // camera is untouched by it, because framing has already learned the scene's size.
+        draw();
+        return new RenderCapture(width, height, argb);
+    }
+
+    @Override
     public void close() {
         if (closed) {
             return;
         }
         closed = true;
+        if (captureSurface != null) {
+            captureSurface.close();
+            captureSurface = null;
+        }
+        if (captureFrame != null) {
+            captureFrame.close();
+            captureFrame = null;
+        }
         renderer.close();
     }
 }

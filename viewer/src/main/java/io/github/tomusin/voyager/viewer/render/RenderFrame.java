@@ -142,6 +142,28 @@ public final class RenderFrame implements AutoCloseable {
         return image;
     }
 
+    /**
+     * The pixels as a new {@code int} array, one entry per pixel, row-major from the top left and
+     * packed {@code 0xAARRGGBB}.
+     *
+     * <p>The layout a {@code TYPE_INT_ARGB} raster, a SWT {@code ImageData} and most software
+     * compositors want, without the image in between: an application that has no AWT on its classpath
+     * can still take a frame apart with this. The alpha channel is whatever the renderer cleared and
+     * drew.</p>
+     */
+    public int[] argb() {
+        int[] argb = new int[width * height];
+        ByteBuffer src = pixels();
+        for (int i = 0; i < argb.length; i++) {
+            int r = src.get() & 0xFF;
+            int g = src.get() & 0xFF;
+            int b = src.get() & 0xFF;
+            int a = src.get() & 0xFF;
+            argb[i] = (a << 24) | (r << 16) | (g << 8) | b;
+        }
+        return argb;
+    }
+
     /** The pixel at {@code x}, {@code y} counted from the top left, as packed RGBA. */
     public int rgbaAt(int x, int y) {
         if (x < 0 || y < 0 || x >= width || y >= height) {

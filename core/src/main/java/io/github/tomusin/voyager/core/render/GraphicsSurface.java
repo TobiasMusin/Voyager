@@ -25,6 +25,9 @@ package io.github.tomusin.voyager.core.render;
  *       the widget stays empty without an error.</li>
  *   <li>A surface may be resized between frames. {@link #width()} and {@link #height()} are read
  *       once per frame, so a resize is always applied to a whole frame.</li>
+ *   <li>{@link #bind()} makes that draw target current again. Whoever owns a surface calls it before
+ *       a frame whenever something else may have drawn in between - most often a capture into a
+ *       framebuffer of its own.</li>
  * </ul>
  */
 public interface GraphicsSurface extends AutoCloseable {
@@ -37,6 +40,23 @@ public interface GraphicsSurface extends AutoCloseable {
 
     /** Show the frame that has just been drawn. */
     void present();
+
+    /**
+     * Makes this surface's draw target current, as {@link #present()} and a frame of its own expect
+     * it.
+     *
+     * <p>A renderer never binds a framebuffer, so the target a frame goes into is simply whatever was
+     * current when it started drawing. That is cheap while one surface owns the thread, and wrong the
+     * moment a second one borrows it: a host that captures the scene into an offscreen framebuffer
+     * between two widget frames leaves that framebuffer current, and the next widget frame would be
+     * drawn into it and never reach the screen. Calling this before each frame costs one driver call
+     * and makes the order of events irrelevant.</p>
+     *
+     * <p>Defaulted to nothing so that a surface drawing straight into a window - which has no target
+     * to choose - need not implement it.</p>
+     */
+    default void bind() {
+    }
 
     @Override
     void close();

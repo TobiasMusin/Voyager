@@ -220,6 +220,21 @@ public final class OffscreenSurface implements GraphicsSurface {
     }
 
     /**
+     * Binds the framebuffer that gets drawn into.
+     *
+     * <p>Needed because {@link #resize(int, int)} keeps an existing framebuffer when the size has not
+     * changed, and a frame drawn since then - or a read-back - may have left a different framebuffer
+     * current. A host that draws into several surfaces on one thread has to claim each one before
+     * using it.</p>
+     */
+    @Override
+    public void bind() {
+        if (drawFramebuffer != 0) {
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, drawFramebuffer);
+        }
+    }
+
+    /**
      * Copies the frame currently in the framebuffer into {@code frame}.
      *
      * <p>The pixels come back RGBA, one byte per channel, stored top-down, which is the layout a
