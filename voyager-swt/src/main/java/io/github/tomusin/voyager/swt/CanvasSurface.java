@@ -97,6 +97,20 @@ final class CanvasSurface implements GraphicsSurface {
         // draw straight into the back buffer, which present() then paints over with this empty one.
     }
 
+    /**
+     * Binds the framebuffer the widget's frames are drawn into.
+     *
+     * <p>{@link #resize(int, int)} only rebinds when the size changed, so a host that draws a capture
+     * into a framebuffer of its own between two frames would otherwise have the next frame land in the
+     * capture's buffer and never reach the screen.</p>
+     */
+    @Override
+    public void bind() {
+        if (framebuffer != 0) {
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, framebuffer);
+        }
+    }
+
     @Override
     public void present() {
         if (framebuffer == 0) {

@@ -15,6 +15,7 @@ import org.eclipse.swt.widgets.Event;
 
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
+import io.github.tomusin.voyager.core.render.RenderCapture;
 import io.github.tomusin.voyager.core.render.RendererFactory;
 import io.github.tomusin.voyager.core.render.RendererHandle;
 
@@ -263,6 +264,42 @@ public final class Viewer3DPanel extends Canvas
             renderer.fitSelection();
             requestRedraw();
         }
+    }
+
+    /**
+     * Draws the scene into a frame of {@code width} by {@code height} pixels and returns the pixels.
+     *
+     * <p>This is the widget's answer to "give me a picture of the part" without anyone
+     * screenshotting a window: the image comes from the same camera, the same draw options and the
+     * same background as the widget, at whatever size the host asks for. The widget is left showing its
+     * own frame, so a capture in the middle of an interaction is invisible to whoever is using it.</p>
+     *
+     * <p>Runs on the UI thread, like every other method here. The pixels are packed
+     * {@code 0xAARRGGBB}; see {@link RenderCapture} for the layout, and
+     * {@link RendererHandle#setBackgroundColor(float, float, float, float)} for the transparent
+     * background that turns the result into a cut-out.</p>
+     *
+     * @param width  image width in pixels
+     * @param height image height in pixels
+     * @return the pixels, row-major from the top left
+     * @throws IllegalArgumentException  when either size is not positive
+     * @throws IllegalStateException     when the widget could not start rendering
+     */
+    public RenderCapture captureImage(int width, int height) {
+        if (contextFailed || isDisposed()) {
+            throw new IllegalStateException("This viewer cannot draw"
+                    + (failureReason == null ? "" : ": " + failureReason));
+        }
+        if (context == null && !createContext()) {
+            throw new IllegalStateException(failureReason);
+        }
+        // The same preamble as a paint, so a capture works before the widget has ever been shown, and
+        // leaves the widget's framebuffer sized and redrawn afterwards.
+        context.makeCurrent();
+        context.installCapabilities();
+        int[] pixels = deviceSize();
+        surface.resize(pixels[0], pixels[1]);
+        return renderer.capture(width, height);
     }
 
     // ---------------------------------------------------------------- painting

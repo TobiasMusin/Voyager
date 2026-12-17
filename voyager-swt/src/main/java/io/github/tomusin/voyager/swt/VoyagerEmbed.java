@@ -20,6 +20,7 @@ import io.github.tomusin.voyager.core.render.CameraPose;
 import io.github.tomusin.voyager.core.render.FramingMode;
 import io.github.tomusin.voyager.core.render.OrbitPose;
 import io.github.tomusin.voyager.core.render.Projection;
+import io.github.tomusin.voyager.core.render.RenderCapture;
 import io.github.tomusin.voyager.core.render.RendererFactory;
 import io.github.tomusin.voyager.core.render.RendererHandle;
 
@@ -295,6 +296,30 @@ public final class VoyagerEmbed implements AutoCloseable {
     public void panBy(float dxPixels, float dyPixels) {
         requireRenderer().panBy(dxPixels, dyPixels);
         view.viewer().requestRedraw();
+    }
+
+    // ---------------------------------------------------------------- images
+
+    /**
+     * Draws the scene into a frame of {@code width} by {@code height} pixels and returns the pixels.
+     *
+     * <p>The picture is the one on screen — same camera, same draw options, same background — at the
+     * size asked for, which is what a thumbnail, a report or a saved view needs. Nothing is written to
+     * a file here; the host encodes the pixels in the format it wants. Setting the background to alpha
+     * 0 with {@link RendererHandle#setBackgroundColor(float, float, float, float)} first gives a
+     * cut-out of the part instead.</p>
+     *
+     * <p>The drawing widget keeps showing its own frame afterwards, so capturing during an interaction
+     * is invisible to whoever is using the viewer.</p>
+     *
+     * @param width  image width in pixels; must be positive
+     * @param height image height in pixels; must be positive
+     * @return the pixels, row-major from the top left, packed {@code 0xAARRGGBB}
+     * @throws IllegalArgumentException when either size is not positive
+     * @throws IllegalStateException    when the widget could not start rendering
+     */
+    public RenderCapture captureImage(int width, int height) {
+        return view.viewer().captureImage(width, height);
     }
 
     // ---------------------------------------------------------------- selection and movement
