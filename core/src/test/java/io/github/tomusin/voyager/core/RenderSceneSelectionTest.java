@@ -55,15 +55,23 @@ class RenderSceneSelectionTest {
 
     /** Where a part's geometry sits on average, in scene units. */
     private static float[] centre(RenderSceneNode node) {
-        RenderMesh mesh = node.mesh();
-        float[] model = node.modelTransform().storage();
+        return centre(node.mesh(), node.modelTransform());
+    }
+
+    /** The same centre measured with a placement held back from an earlier moment. */
+    private static float[] centre(RenderSceneNode node, Matrix4x4f placement) {
+        return centre(node.mesh(), placement);
+    }
+
+    private static float[] centre(RenderMesh mesh, Matrix4x4f model) {
+        float[] m = model.storage();
         float x = 0.0f, y = 0.0f, z = 0.0f;
         int count = 0;
         for (int i = 0; i + 2 < mesh.positions().length; i += 3) {
             float px = mesh.positions()[i], py = mesh.positions()[i + 1], pz = mesh.positions()[i + 2];
-            x += model[0] * px + model[4] * py + model[8] * pz + model[12];
-            y += model[1] * px + model[5] * py + model[9] * pz + model[13];
-            z += model[2] * px + model[6] * py + model[10] * pz + model[14];
+            x += m[0] * px + m[4] * py + m[8] * pz + m[12];
+            y += m[1] * px + m[5] * py + m[9] * pz + m[13];
+            z += m[2] * px + m[6] * py + m[10] * pz + m[14];
             count++;
         }
         return new float[] { x / count, y / count, z / count };
@@ -277,6 +285,71 @@ class RenderSceneSelectionTest {
             assertEquals(atOne.get(i), parts.get(i).modelTransform(),
                     "the spread is measured from the file's placement, so returning to a factor "
                             + "must land where that factor put the part the first time");
+        }
+    }
+
+    @Test
+    void aSpreadCanBeOpenedOnElementsTheHostNamedRatherThanOnTheSelection() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+        RenderSceneNode first = parts.get(0);
+        List<Matrix4x4f> placements = parts.stream().map(RenderSceneNode::modelTransform).toList();
+        scene.select(first);
+
+        scene.setExplosionFactor(1.0f, parts);
+
+        assertEquals(parts, scene.explosionTargets(),
+                "the spread belongs to the elements it was opened on, not to whatever is selected");
+        assertEquals(1.0f, scene.explosionFactor());
+        for (int i = 0; i < parts.size(); i++) {
+            assertTrue(distance(centre(parts.get(i)), centre(parts.get(i), placements.get(i))) > 1e-4f,
+                    "every element of the named group moves, not only the selected one");
+        }
+    }
+
+    @Test
+    void openingASpreadOnOtherElementsClosesTheOnesThatWereOpen() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+        RenderSceneNode first = parts.get(0);
+        RenderSceneNode second = parts.get(1);
+        RenderSceneNode third = parts.get(2);
+        List<Matrix4x4f> placements = parts.stream().map(RenderSceneNode::modelTransform).toList();
+
+        scene.setExplosionFactor(1.0f, parts);
+        assertTrue(distance(centre(first), centre(first, placements.get(0))) > 1e-4f,
+                "the first spread has to move something for this test to mean anything");
+        int openEdits = scene.editCount();
+
+        scene.setExplosionFactor(0.5f, List.of(first, second));
+
+        assertEquals(List.of(first, second), scene.explosionTargets());
+        assertEquals(0.5f, scene.explosionFactor());
+        assertEquals(placements.get(2), third.modelTransform(),
+                "the elements of the group that was closed go back to where they were");
+        assertTrue(scene.editCount() < openEdits,
+                "only the group that is open now may hold edits");
+    }
+
+    @Test
+    void closingANamedSpreadForgetsWhichElementsItWasOpenedOn() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+        List<Matrix4x4f> placements = parts.stream().map(RenderSceneNode::modelTransform).toList();
+
+        scene.setExplosionFactor(1.0f, parts);
+        assertFalse(scene.explosionTargets().isEmpty());
+
+        scene.setExplosionFactor(0.0f, List.of());
+
+        assertEquals(0.0f, scene.explosionFactor());
+        assertTrue(scene.explosionTargets().isEmpty(), "a closed spread owns no elements");
+        assertEquals(0, scene.editCount());
+        for (int i = 0; i < parts.size(); i++) {
+            assertEquals(placements.get(i), parts.get(i).modelTransform());
         }
     }
 

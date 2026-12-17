@@ -860,17 +860,30 @@ public final class RenderScene {
      * @throws IllegalArgumentException if {@code factor} is not a finite number
      */
     public synchronized void setExplosionFactor(float factor) {
+        setExplosionFactor(factor, selection());
+    }
+
+    /**
+     * Spreads {@code group} apart instead of the selection, at {@code factor}.
+     *
+     * <p>"Explode the whole assembly" is as common as "explode what I selected", and reaching it by
+     * selecting every root first would move the user's selection out from under them. The group is
+     * remembered as the spread, so a slider driven afterwards keeps working on the same parts.</p>
+     */
+    public synchronized void setExplosionFactor(float factor,
+            Collection<? extends RenderSceneNode> group) {
         if (!Float.isFinite(factor)) {
             throw new IllegalArgumentException("An explosion needs a finite factor, got " + factor);
         }
-        if (Float.compare(factor, explosionFactor) == 0) {
+        List<RenderSceneNode> targets = factor == 0.0f || group == null
+                ? List.of()
+                : List.copyOf(group);
+        if (Float.compare(factor, explosionFactor) == 0 && targets.equals(exploded)) {
             return;
         }
-        // The spread always belongs to the current selection, which is what "explode the selected
-        // elements" means. Selecting other parts and moving the slider therefore closes the assembly
-        // that was open and opens the new one, rather than leaving the first one stranded.
+        // The spread belongs to the group it was opened on. Opening a different group closes the
+        // assembly that was open, rather than leaving it stranded with nothing left to close it.
         List<RenderSceneNode> previous = exploded;
-        List<RenderSceneNode> targets = factor == 0.0f ? List.of() : selection();
         if (!targets.equals(previous)) {
             // Put the parts of the previous spread back where they were found before measuring the
             // new group, otherwise the new distances would be measured across an open assembly.
@@ -892,6 +905,16 @@ public final class RenderScene {
     /** The current {@link #setExplosionFactor(float)}. */
     public synchronized float explosionFactor() {
         return explosionFactor;
+    }
+
+    /**
+     * The elements the current spread is applied to, empty while nothing is exploded.
+     *
+     * <p>A host with a slider wants the slider to keep working on the parts it opened the assembly
+     * with, even if the user has since clicked something else.</p>
+     */
+    public synchronized List<RenderSceneNode> explosionTargets() {
+        return exploded;
     }
 
     /**
