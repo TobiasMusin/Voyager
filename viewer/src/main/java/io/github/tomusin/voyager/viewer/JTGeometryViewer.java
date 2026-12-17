@@ -36,6 +36,10 @@ import static org.lwjgl.glfw.GLFW.GLFW_KEY_T;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_U;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_UP;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_V;
+import static org.lwjgl.glfw.GLFW.GLFW_KEY_X;
+import static org.lwjgl.glfw.GLFW.GLFW_MOD_ALT;
+import static org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL;
+import static org.lwjgl.glfw.GLFW.GLFW_MOD_SHIFT;
 import static org.lwjgl.glfw.GLFW.GLFW_MOUSE_BUTTON_LEFT;
 import static org.lwjgl.glfw.GLFW.GLFW_MOUSE_BUTTON_MIDDLE;
 import static org.lwjgl.glfw.GLFW.GLFW_OPENGL_CORE_PROFILE;
@@ -105,6 +109,13 @@ public class JTGeometryViewer {
     private double lastMouseX, lastMouseY;
     /** Which button is held down: 0 none, {@link #BUTTON_ORBIT} orbits, {@link #BUTTON_PAN} slides. */
     private int dragButton;
+    /**
+     * The modifiers held when the current drag began. The gesture is chosen at press, so reaching for
+     * Alt halfway through an orbit does not hand the camera over to the parts mid-drag.
+     */
+    private int dragMods;
+    /** Reused by {@link #moveSelected(float, float)} so a drag allocates nothing. */
+    private final org.joml.Vector3f moveOffset = new org.joml.Vector3f();
     /** Where the left button went down, so a click can be told from a drag. */
     private double pressX, pressY;
     /** The frame on screen, which is what a click is measured against. */
@@ -222,6 +233,7 @@ public class JTGeometryViewer {
             }
             if (action == GLFW_PRESS) {
                 dragButton = button;
+                dragMods = mods;
                 lastMouseX = pressX = x[0];
                 lastMouseY = pressY = y[0];
                 return;
@@ -234,17 +246,30 @@ public class JTGeometryViewer {
             }
             int[] pixel = toFramebuffer(x[0], y[0]);
             RenderSceneNode picked = renderer.pickAt(currentDraw, camera, pixel[0], pixel[1]);
-            renderScene.select(picked);
-            System.out.println(picked == null ? "Nothing selected" : "Selected " + picked.label());
+            if ((mods & GLFW_MOD_CONTROL) != 0) {
+                // Ctrl is the "and" key: a part that is already in the group drops out of it again.
+                renderScene.toggleSelection(picked);
+            } else {
+                renderScene.select(picked);
+            }
+            System.out.println(renderScene.selectionSize() > 1
+                    ? "Selected " + renderScene.selectionSize() + " elements"
+                    : picked == null ? "Nothing selected" : "Selected " + picked.label());
         });
         glfwSetCursorPosCallback(window, (w, x, y) -> {
+            float dx = (float) (x - lastMouseX);
+            float dy = (float) (y - lastMouseY);
             if (dragButton == BUTTON_PAN) {
                 // A pan owns the pivot, so framing stops being automatic: otherwise the next frame
                 // would re-centre on the scene and the drag would vanish.
                 camera.setFramingMode(FramingMode.MANUAL);
-                pan((float) (x - lastMouseX), (float) (y - lastMouseY));
+                pan(dx, dy);
+            } else if (dragButton == BUTTON_ORBIT && (dragMods & GLFW_MOD_ALT) != 0) {
+                // Alt turns the drag into "move the part" instead of "turn the view". Shift during the
+                // same drag pushes along the line of sight, the one direction the screen cannot show.
+                moveSelected(dx, dy);
             } else if (dragButton == BUTTON_ORBIT) {
-                camera.rotateBy((float) (y - lastMouseY) * 0.4f, (float) (x - lastMouseX) * 0.4f);
+                camera.rotateBy(dy * 0.4f, dx * 0.4f);
             } else {
                 return;
             }
@@ -270,6 +295,16 @@ public class JTGeometryViewer {
                 case GLFW_KEY_R -> camera.reset();
                 case GLFW_KEY_A -> renderer.fitAll(camera);
                 case GLFW_KEY_T -> renderer.fitSelection(camera, renderScene == null ? null : renderScene.selectedNode());
+                case GLFW_KEY_X -> {
+                    if (renderScene != null) {
+                        // One key opens the assembly out and shuts it again.
+                        float factor = renderScene.explosionFactor() > 0.0f ? 0.0f : 1.0f;
+                        renderScene.setExplosionFactor(factor);
+                        System.out.println(factor > 0.0f
+                                ? "Exploded " + renderScene.explosionTargets().size() + " elements"
+                                : "Explosion closed");
+                    }
+                }
                 case GLFW_KEY_U -> {
                     if (renderScene != null) {
                         renderScene.flipUpsideDown();
@@ -341,6 +376,37 @@ public class JTGeometryViewer {
             }
             camera.panBy(dxWindow * surface.width() / windowW, dyWindow * surface.height() / windowH,
                     surface.height());
+        }
+    }
+
+    /**
+     * Carries the selected elements with a cursor movement in window coordinates.
+     *
+     * <p>Shift during the drag moves them along the line of sight instead of across the screen, which
+     * is the only way to reach depth with a mouse. Like a pan, the movement is measured in framebuffer
+     * pixels because that is what the viewport is measured in.</p>
+     */
+    private void moveSelected(float dxWindow, float dyWindow) {
+        if (renderScene == null || renderScene.selectionSize() == 0) {
+            return;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            IntBuffer width = stack.mallocInt(1);
+            IntBuffer height = stack.mallocInt(1);
+            glfwGetWindowSize(window, width, height);
+            int windowW = width.get(0);
+            int windowH = height.get(0);
+            if (windowW <= 0 || windowH <= 0) {
+                return;
+            }
+            float dx = dxWindow * surface.width() / windowW;
+            float dy = dyWindow * surface.height() / windowH;
+            if ((dragMods & GLFW_MOD_SHIFT) != 0) {
+                renderer.moveTowardsViewer(camera, -dy, moveOffset);
+            } else {
+                renderer.moveInPlane(camera, dx, dy, moveOffset);
+            }
+            renderScene.moveSelected(moveOffset.x, moveOffset.y, moveOffset.z);
         }
     }
 

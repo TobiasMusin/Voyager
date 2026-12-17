@@ -465,15 +465,7 @@ class CameraTest {
                 camera.frame(0.0f, 0.0f, 0.0f, 120.0f, 100.0f, 40.0f, 60.0f);
                 camera.rotateBy(pose[0], pose[1]);
 
-                org.joml.Vector3f eye = camera.eye(new org.joml.Vector3f());
-                // A world direction that lies across the view rather than along it, so the point sits
-                // at the pivot's depth.
-                org.joml.Vector3f across = new org.joml.Vector3f(eye.x, eye.y, eye.z)
-                        .cross(0.0f, 1.0f, 0.0f);
-                if (across.lengthSquared() < 1e-6f) {
-                    across = new org.joml.Vector3f(eye.x, eye.y, eye.z).cross(1.0f, 0.0f, 0.0f);
-                }
-                across.normalize().mul(6.0f);
+                org.joml.Vector3f across = screenRight(camera, 6.0f);
 
                 float[] before = pixelOf(camera, 1000.0f, 700.0f, across.x, across.y, across.z);
                 camera.panBy(drag[0], drag[1], 700.0f);
@@ -573,6 +565,100 @@ class CameraTest {
      * Where a world point lands on screen, in device pixels of a window {@code width} by
      * {@code height}. The same pair of matrices the renderer hands to the GPU.
      */
+    /**
+     * The camera's own right axis in world coordinates, scaled to the given length. The view matrix
+     * turns world coordinates into camera coordinates, so its columns are the camera's axes written in
+     * world coordinates. A point placed with this axis sits at the pivot's depth, which is what makes
+     * it usable for measuring how far the picture moved.
+     */
+    private static org.joml.Vector3f screenRight(Camera camera, float length) {
+        org.joml.Matrix4f view = camera.viewMatrix(new org.joml.Matrix4f());
+        return new org.joml.Vector3f(view.m00(), view.m10(), view.m20()).normalize().mul(length);
+    }
+
+    /** The camera's own up axis in world coordinates — the view matrix's second column. */
+    private static org.joml.Vector3f screenUp(Camera camera) {
+        org.joml.Matrix4f view = camera.viewMatrix(new org.joml.Matrix4f());
+        return new org.joml.Vector3f(view.m01(), view.m11(), view.m21()).normalize();
+    }
+
+    /**
+     * The offset a drag is worth is what lets a viewer move parts with the cursor instead of moving
+     * the camera. It has to point the way the cursor goes on screen — right along the picture's right
+     * edge, down its bottom edge — and be worth the same world distance a pan of the same drag would
+     * be.
+     */
+    @Test
+    void aDragOffsetPointsWhereTheCursorWent() {
+        for (float[] pose : new float[][] {{0.0f, 0.0f}, {25.0f, -35.0f}, {70.0f, 130.0f}}) {
+            Camera camera = new Camera();
+            camera.frame(0.0f, 0.0f, 0.0f, 120.0f);
+            camera.rotateBy(pose[0], pose[1]);
+
+            org.joml.Vector3f right = screenRight(camera, 1.0f);
+            org.joml.Vector3f up = screenUp(camera);
+            float perPixel = camera.worldUnitsPerPixel(700.0f);
+            String where = " at pose " + pose[0] + "," + pose[1];
+
+            org.joml.Vector3f sideways = new org.joml.Vector3f();
+            camera.planeOffsetBy(30.0f, 0.0f, 700.0f, sideways);
+            assertEquals(30.0f * perPixel, sideways.length(), 1e-4f,
+                    "a drag is not worth the world the pixel size implies" + where);
+            assertEquals(30.0f * perPixel, sideways.dot(right), 1e-4f,
+                    "a drag to the right did not follow the picture's right edge" + where);
+
+            org.joml.Vector3f downwards = new org.joml.Vector3f();
+            camera.planeOffsetBy(0.0f, 20.0f, 700.0f, downwards);
+            assertEquals(-20.0f * perPixel, downwards.dot(up), 1e-4f,
+                    "a drag downwards did not follow the picture's bottom edge" + where);
+        }
+    }
+
+    /** A drag offset is only defined once there is a window to measure pixels in. */
+    @Test
+    void aDragOffsetWithoutAWindowIsNothing() {
+        Camera camera = new Camera();
+        camera.frame(1.0f, 2.0f, 3.0f, 10.0f);
+        org.joml.Vector3f dest = new org.joml.Vector3f(7.0f, 8.0f, 9.0f);
+        camera.planeOffsetBy(40.0f, -20.0f, 0.0f, dest);
+        assertEquals(7.0f, dest.x);
+        assertEquals(8.0f, dest.y);
+        assertEquals(9.0f, dest.z, "a window of no height overwrote the caller's vector");
+    }
+
+    /**
+     * Moving a part towards the viewer is the one gesture the screen cannot express on its own, so it
+     * rides the camera's own view axis. It must point out of the screen, not into it, and be worth the
+     * same world a pan of the same length would be.
+     */
+    @Test
+    void towardsTheViewerRidesTheViewAxis() {
+        for (float[] pose : new float[][] {{0.0f, 0.0f}, {25.0f, -35.0f}, {70.0f, 130.0f}}) {
+            Camera camera = new Camera();
+            camera.frame(0.0f, 0.0f, 0.0f, 120.0f);
+            camera.rotateBy(pose[0], pose[1]);
+
+            org.joml.Vector3f eye = camera.eye(new org.joml.Vector3f());
+            org.joml.Vector3f out = camera.viewDirectionTowardsViewer(new org.joml.Vector3f());
+            float fromEye = (eye.x - camera.pivotX()) * out.x + (eye.y - camera.pivotY()) * out.y
+                    + (eye.z - camera.pivotZ()) * out.z;
+            assertTrue(fromEye > 0.0f,
+                    "towards the viewer pointed into the screen at pose " + pose[0] + "," + pose[1]);
+
+            org.joml.Vector3f across = screenRight(camera, 1.0f);
+            assertEquals(0.0f, out.dot(across), 1e-5f,
+                    "the depth axis was not perpendicular to the picture at pose " + pose[0] + "," + pose[1]);
+            assertEquals(0.0f, out.dot(screenUp(camera)), 1e-5f,
+                    "the depth axis was not perpendicular to the picture at pose " + pose[0] + "," + pose[1]);
+            // The view matrix's third column is the camera's own back axis, which is what "towards the
+            // viewer" has to be.
+            org.joml.Matrix4f view = camera.viewMatrix(new org.joml.Matrix4f());
+            assertEquals(view.m02(), out.x, 1e-5f, "towards the viewer is not the camera's back axis");
+            assertEquals(view.m12(), out.y, 1e-5f, "towards the viewer is not the camera's back axis");
+            assertEquals(view.m22(), out.z, 1e-5f, "towards the viewer is not the camera's back axis");
+        }
+    }
+
     private static float[] pixelOf(Camera camera, float width, float height, float x, float y, float z) {
         Matrix4f clip = camera.projectionMatrix(new Matrix4f(), width / height)
                 .mul(camera.viewMatrix(new Matrix4f()));

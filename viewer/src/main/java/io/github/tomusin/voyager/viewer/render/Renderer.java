@@ -398,6 +398,35 @@ public final class Renderer implements AutoCloseable {
     }
 
     /**
+     * The world-space offset that would carry the geometry with a drag of {@code dxPixels} right and
+     * {@code dyPixels} down, written into {@code dest}.
+     *
+     * <p>This is what a drag-the-part gesture needs: the same arithmetic as {@link #pan(Camera, float,
+     * float)} with the sign the parts rather than the camera should move by. Measured against the frame
+     * last drawn, so before the first {@link #render} {@code dest} is left alone.</p>
+     */
+    public void moveInPlane(Camera camera, float dxPixels, float dyPixels, Vector3f dest) {
+        camera.planeOffsetBy(dxPixels, dyPixels, lastHeight, dest);
+    }
+
+    /**
+     * The world-space offset that pushes geometry along the line of sight by {@code pixels}, written
+     * into {@code dest}. Positive moves towards the viewer.
+     *
+     * <p>The depth a drag is worth is the same pixel scale a pan uses, so a part moved this way appears
+     * to travel as far as the cursor. Measured against the frame last drawn, so before the first
+     * {@link #render} {@code dest} is left alone.</p>
+     */
+    public void moveTowardsViewer(Camera camera, float pixels, Vector3f dest) {
+        float perPixel = camera.worldUnitsPerPixel(lastHeight);
+        if (perPixel <= 0.0f) {
+            return;
+        }
+        camera.viewDirectionTowardsViewer(dest);
+        dest.mul(perPixel * pixels);
+    }
+
+    /**
      * The node drawn at a pixel of the frame just drawn, or null when the pixel is off the geometry.
      *
      * <p>The viewport size is the one {@link #render} used, so a click cannot be answered against a

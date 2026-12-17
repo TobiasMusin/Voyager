@@ -59,6 +59,8 @@ public final class Camera {
 
     private Projection projection = new Projection.Perspective(FIELD_OF_VIEW_DEGREES);
     private FramingMode framingMode = FramingMode.AUTO;
+    /** Reused by {@link #panBy(float, float, float)} so a drag allocates nothing. */
+    private final Vector3f panScratch = new Vector3f();
 
     public Camera() {
         reset();
@@ -302,15 +304,43 @@ public final class Camera {
         // The picture has to follow the cursor, so the camera moves the other way: dragging right
         // slides the pivot left along the camera's own right axis. Screen y grows downwards while the
         // camera's up axis points up, which is the other sign flip.
-        float along = -dxPixels * perPixel;
-        float up = dyPixels * perPixel;
+        planeOffsetInto(dxPixels, dyPixels, perPixel, panScratch);
+        // planeOffsetInto answers "which way would the geometry have to move to follow the cursor",
+        // and the camera has to go the other way for the picture to follow it.
+        movePivotBy(-panScratch.x, -panScratch.y, -panScratch.z);
+    }
+
+    /**
+     * The world-space shift that carries the picture with the cursor, written into {@code dest}.
+     *
+     * <p>This is a pan with the sign flipped: a pan slides the camera to move the picture, while a
+     * caller dragging geometry wants the offset itself, so it can move the parts instead. Right and up
+     * are the camera's own axes, which is what makes a drag feel like grabbing the part however the
+     * view is turned.</p>
+     *
+     * @param dxPixels         how far the cursor moved to the right, in device pixels
+     * @param dyPixels         how far the cursor moved down, in device pixels
+     * @param viewportHeightPx the height of the window being drawn into, in device pixels
+     * @param dest             receives the offset in scene units; left untouched when there is no
+     *                         viewport to scale against
+     */
+    public void planeOffsetBy(float dxPixels, float dyPixels, float viewportHeightPx, Vector3f dest) {
+        planeOffsetInto(dxPixels, dyPixels, worldUnitsPerPixel(viewportHeightPx), dest);
+    }
+
+    private void planeOffsetInto(float dxPixels, float dyPixels, float perPixel, Vector3f dest) {
+        if (perPixel <= 0.0f) {
+            return;
+        }
+        float along = dxPixels * perPixel;
+        float up = -dyPixels * perPixel;
 
         // The view matrix is the camera's orientation inverted, so the columns of this rotation are
         // the camera's axes written in world coordinates -- the same trick fit() uses.
         Matrix4f rotation = new Matrix4f().identity()
                 .rotateX((float) Math.toRadians(rotationX))
                 .rotateY((float) Math.toRadians(rotationY));
-        movePivotBy(rotation.m00() * along + rotation.m01() * up,
+        dest.set(rotation.m00() * along + rotation.m01() * up,
                 rotation.m10() * along + rotation.m11() * up,
                 rotation.m20() * along + rotation.m21() * up);
     }

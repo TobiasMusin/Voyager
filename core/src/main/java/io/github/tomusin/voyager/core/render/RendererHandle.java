@@ -64,6 +64,33 @@ public interface RendererHandle extends AutoCloseable {
      */
     void panBy(float dxPixels, float dyPixels);
 
+    /**
+     * Carries the selected nodes with a drag of {@code dxPixels} to the right and {@code dyPixels}
+     * down, measured in device pixels.
+     *
+     * <p>This is a pan that moves the geometry instead of the camera: the parts under the cursor follow
+     * the cursor, in the plane facing the viewer, however the view happens to be turned. Every selected
+     * node moves by the same scene offset, so a group drags as one rigid body. A group move is recorded
+     * as an edit on each node exactly like a nudge, so it reaches the draw list, the bounds a fit
+     * measures, and an export of the edits — and {@link RenderScene#resetSelected()} takes it back.</p>
+     *
+     * <p>Nothing is selected, or nothing has been drawn yet, and the call does nothing: without a frame
+     * there is no viewport whose pixels could be worth a world distance. To move by scene units instead
+     * of pixels, use {@link RenderScene#moveSelected(float, float, float)}.</p>
+     */
+    void moveSelectedBy(float dxPixels, float dyPixels);
+
+    /**
+     * Pushes the selected nodes along the line of sight by {@code pixels}, measured against the frame
+     * last drawn. Positive moves them towards the viewer.
+     *
+     * <p>A drag in the view plane cannot reach depth, which is the one direction a move gesture needs
+     * and cannot get; a viewer usually binds this to a modifier held during the same drag. The distance
+     * a pixel is worth is the same one {@link #panBy(float, float)} uses, so the part moves as far
+     * as the cursor appears to travel.</p>
+     */
+    void moveSelectedTowardsViewer(float pixels);
+
     /** Return the view to the pose it started in, keeping the current framing. */
     void resetView();
 

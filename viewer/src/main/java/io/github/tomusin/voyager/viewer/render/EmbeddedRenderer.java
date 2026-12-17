@@ -27,6 +27,8 @@ final class EmbeddedRenderer implements RendererHandle {
     private DrawOptions options = DrawOptions.DEFAULT;
     /** The list the last frame was drawn from, which is what a click has to be measured against. */
     private DrawList lastDraw;
+    /** Reused by the move gestures so a drag allocates nothing. */
+    private final org.joml.Vector3f moveScratch = new org.joml.Vector3f();
     private boolean closed;
 
     EmbeddedRenderer(RenderScene scene, GraphicsSurface surface) {
@@ -65,6 +67,24 @@ final class EmbeddedRenderer implements RendererHandle {
         // framing the next draw would re-centre on the scene and the drag would vanish.
         camera.setFramingMode(FramingMode.MANUAL);
         renderer.pan(camera, dxPixels, dyPixels);
+    }
+
+    @Override
+    public void moveSelectedBy(float dxPixels, float dyPixels) {
+        if (scene.selectionSize() == 0) {
+            return;
+        }
+        renderer.moveInPlane(camera, dxPixels, dyPixels, moveScratch);
+        scene.moveSelected(moveScratch.x, moveScratch.y, moveScratch.z);
+    }
+
+    @Override
+    public void moveSelectedTowardsViewer(float pixels) {
+        if (scene.selectionSize() == 0) {
+            return;
+        }
+        renderer.moveTowardsViewer(camera, pixels, moveScratch);
+        scene.moveSelected(moveScratch.x, moveScratch.y, moveScratch.z);
     }
 
     @Override
