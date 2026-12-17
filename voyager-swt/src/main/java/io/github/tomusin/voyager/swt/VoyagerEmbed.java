@@ -10,6 +10,7 @@ import org.eclipse.swt.widgets.Composite;
 import io.github.tomusin.voyager.core.GltfFile;
 import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.Light;
+import io.github.tomusin.voyager.core.NodeMaterial;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.hub.SceneSession;
@@ -341,8 +342,10 @@ public final class VoyagerEmbed implements AutoCloseable {
     }
 
     /**
-     * How far the current spread is open, as a multiple of the gap between the parts. 0.0 is the
-     * assembly as the file places it.
+     * Opens or closes the spread on the current group. 0.0 puts the elements back where the file
+     * places them; 1.0 separates them by roughly the gap between them.
+     *
+     * @param factor how far to open, 0.0 and up
      */
     public void setExplosionFactor(float factor) {
         scene.setExplosionFactor(factor);
@@ -368,6 +371,58 @@ public final class VoyagerEmbed implements AutoCloseable {
         return scene.explosionTargets();
     }
 
+    // ---------------------------------------------------------------- colours
+
+    /**
+     * Puts a colour on one element, over what the file said.
+     *
+     * <p>A colour is how an element looks, not where it sits: it is not counted as an edit, so
+     * {@link RenderScene#discardAllEdits()} and a reset leave it in place. It does not travel down to
+     * the children - pass the subtree if that is what is wanted.</p>
+     *
+     * @param node     the element to repaint
+     * @param material the colour to draw it with
+     */
+    public void setMaterial(RenderSceneNode node, NodeMaterial material) {
+        scene.setMaterial(node, material);
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * Puts a colour on several elements at once.
+     *
+     * @param nodes    the elements to repaint
+     * @param material the colour to draw them with
+     */
+    public void setMaterial(List<? extends RenderSceneNode> nodes, NodeMaterial material) {
+        scene.setMaterial(nodes, material);
+        view.viewer().requestRedraw();
+    }
+
+    /** Puts a colour on everything currently selected. */
+    public void setMaterialOnSelection(NodeMaterial material) {
+        scene.setMaterial(scene.selection(), material);
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * The colour an element draws with: the host's colour if one was set, otherwise the file's.
+     */
+    public NodeMaterial materialFor(RenderSceneNode node) {
+        return scene.materialFor(node);
+    }
+
+    /** Lets the file's own colour back in for one element. */
+    public void clearMaterial(RenderSceneNode node) {
+        scene.clearMaterial(node);
+        view.viewer().requestRedraw();
+    }
+
+    /** Lets the file's colours back in everywhere. */
+    public void clearAllMaterials() {
+        scene.clearAllMaterials();
+        view.viewer().requestRedraw();
+    }
 
     /**
      * Says how the part is lit. Any number of lights may be registered.

@@ -393,6 +393,28 @@ the other way round, so its direction has to be negated before it becomes a `Lig
 spot angles arrive as cosines (`uLightSpot` is a `vec2` of cosines, uploaded from java), because the
 comparison is a dot product.
 
+### materials
+
+a colour is scene state too, and deliberately **not** an edit. `scene.setMaterial(node, material)` and
+`scene.setMaterial(group, material)` put a `NodeMaterial` over what the file said, `materialFor(node)`
+is the colour a renderer should draw with, `clearMaterial(node)` lets the file's colour back in and
+`clearAllMaterials()` drops every override at once. `materialOverrideCount()` says how many are in
+place. An override does not travel down to the children: a file that colours each part individually
+would be wiped by one repaint of the assembly, so the tree's **Whole subtree** tick is how a person
+asks for that. Because a colour is not an edit, `resetSelected()` and `discardAllEdits()` leave it
+alone, and it never shows up in `editCount()` or in an export of the edits.
+
+`setMaterial` on a group announces one `Change` of kind `MATERIAL` rather than one per element, and
+setting the colour a node already wears announces nothing. A node from another scene is refused rather
+than silently ignored. In the SWT widgets the scene graph panel has a **Colour** row: a swatch of what
+the selection is currently drawing with, **Colour...** for the system picker, **Reset colour**, and the
+subtree tick. The embed mirrors all of it as `setMaterial`, `setMaterialOnSelection`, `materialFor`,
+`clearMaterial` and `clearAllMaterials`, each of which asks for a redraw.
+
+Opacity travels with the colour: an alpha below 1 makes the element translucent and it is drawn after
+the opaque ones, the same way a see-through part in a file is. The picker keeps the alpha the element
+already had, so repainting a part does not quietly make it solid.
+
 ### the view state
 
 `viewState()` returns a `PlmxmlViewState`: the camera, the projection, the lights, the up axis and the

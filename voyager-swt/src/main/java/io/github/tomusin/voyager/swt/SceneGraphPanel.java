@@ -15,6 +15,8 @@ import org.eclipse.swt.events.MouseTrackListener;
 import org.eclipse.swt.events.SelectionEvent;
 import org.eclipse.swt.events.SelectionListener;
 import org.eclipse.swt.graphics.Color;
+import org.eclipse.swt.graphics.RGB;
+import org.eclipse.swt.widgets.ColorDialog;
 import org.eclipse.swt.graphics.Point;
 import org.eclipse.swt.layout.GridData;
 import org.eclipse.swt.layout.GridLayout;
@@ -28,6 +30,7 @@ import org.eclipse.swt.widgets.Tree;
 import org.eclipse.swt.widgets.TreeItem;
 
 import io.github.tomusin.voyager.core.Attributes;
+import io.github.tomusin.voyager.core.NodeMaterial;
 import io.github.tomusin.voyager.core.Units;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
@@ -537,6 +540,132 @@ public final class SceneGraphPanel extends Composite {
         spreadAll = new Button(this, SWT.CHECK);
         spreadAll.setText("Whole assembly");
         spreadAll.addListener(SWT.Selection, event -> applySpread(spreadFactor()));
+
+        Composite colour = new Composite(this, SWT.NONE);
+        GridLayout colourLayout = new GridLayout(4, true);
+        colourLayout.marginWidth = 0;
+        colour.setLayout(colourLayout);
+        colour.setLayoutData(fillHorizontally());
+
+        new Label(colour, SWT.NONE).setText("Colour");
+        colourSwatch = new Label(colour, SWT.NONE);
+        GridData swatchData = new GridData(SWT.LEFT, SWT.CENTER, false, false);
+        swatchData.widthHint = 46;
+        swatchData.heightHint = 16;
+        colourSwatch.setLayoutData(swatchData);
+
+        Button pickColour = new Button(colour, SWT.PUSH);
+        pickColour.setText("Colour...");
+        pickColour.setToolTipText("Repaint the selected elements; the file's own colour comes back with reset");
+        pickColour.addListener(SWT.Selection, event -> chooseColour());
+
+        Button clearColour = new Button(colour, SWT.PUSH);
+        clearColour.setText("Reset colour");
+        clearColour.setToolTipText("Let the colour the file carries show through again");
+        clearColour.addListener(SWT.Selection, event -> resetColour());
+
+        colourSubtree = new Button(colour, SWT.CHECK);
+        colourSubtree.setText("Whole subtree");
+        colourSubtree.setToolTipText("Repaint everything under the selection as well");
+    }
+
+    // ---------------------------------------------------------------- colours
+
+    private Label colourSwatch;
+    private Button colourSubtree;
+    /** The colour painted into the swatch, disposed and replaced each time it changes. */
+    private Color swatchColor;
+    /** The material the swatch currently shows, so a refresh that changes nothing allocates nothing. */
+    private NodeMaterial swatchMaterial;
+
+    /**
+     * Opens the colour picker and paints what it applies to.
+     *
+     * <p>The picker starts from the colour the first target is already drawing with, so the dialog
+     * shows the truth rather than a grey that happens to be the fallback.</p>
+     */
+    private void chooseColour() {
+        Collection<RenderSceneNode> targets = colourTargets();
+        if (targets.isEmpty()) {
+            return;
+        }
+        ColorDialog dialog = new ColorDialog(getShell());
+        dialog.setText("Colour");
+        NodeMaterial current = scene.materialFor(targets.iterator().next());
+        dialog.setRGB(new RGB(current.red(), current.green(), current.blue()));
+        RGB chosen = dialog.open();
+        if (chosen == null) {
+            return;
+        }
+        scene.setMaterial(targets, new NodeMaterial(chosen.red, chosen.green, chosen.blue, current.alpha()));
+    }
+
+    /** Lets the file's colour back in for everything the picker would have painted. */
+    private void resetColour() {
+        for (RenderSceneNode node : colourTargets()) {
+            scene.clearMaterial(node);
+        }
+    }
+
+    /**
+     * What a colour change applies to: the selection, plus its descendants when the tick is on.
+     *
+     * <p>The scene keeps colours per element rather than pushing them down a subtree, because a file
+     * that colours each child individually would be wiped by a repaint of the assembly. The tick is
+     * how a person asks for that anyway.</p>
+     */
+    private Collection<RenderSceneNode> colourTargets() {
+        List<RenderSceneNode> picked = scene.selection();
+        if (picked.isEmpty()) {
+            return List.of();
+        }
+        if (!colourSubtree.getSelection()) {
+            return picked;
+        }
+        List<RenderSceneNode> all = new ArrayList<>(picked);
+        for (RenderSceneNode node : picked) {
+            collectSubtree(node, all);
+        }
+        return all;
+    }
+
+    private void collectSubtree(RenderSceneNode node, List<RenderSceneNode> into) {
+        for (RenderSceneNode child : node.children()) {
+            into.add(child);
+            collectSubtree(child, into);
+        }
+    }
+
+    /** Puts the swatch in step with what the selection is drawing with. */
+    private void syncColour() {
+        Collection<RenderSceneNode> targets = colourTargets();
+        if (targets.isEmpty()) {
+            if (swatchColor != null) {
+                swatchColor.dispose();
+                swatchColor = null;
+            }
+            swatchMaterial = null;
+            colourSwatch.setBackground((Color) null);
+            colourSwatch.setToolTipText(null);
+            return;
+        }
+        RenderSceneNode first = targets.iterator().next();
+        NodeMaterial material = scene.materialFor(first);
+        if (swatchColor != null && material.equals(swatchMaterial)) {
+            return;
+        }
+        if (swatchColor != null) {
+            swatchColor.dispose();
+        }
+        swatchMaterial = material;
+        swatchColor = new Color(new RGB(material.red(), material.green(), material.blue()));
+        colourSwatch.setBackground(swatchColor);
+        colourSwatch.setToolTipText(String.format(java.util.Locale.ROOT,
+                "%d element%s, red %.2f, green %.2f, blue %.2f, alpha %d%%, %s",
+                targets.size(), targets.size() == 1 ? "" : "s",
+                material.red(), material.green(), material.blue(),
+                Math.round(material.alpha() * 100.0f),
+                material.equals(first.material()) ? "from the file" : "set by you"));
     }
 
     // ---------------------------------------------------------------- the spread
@@ -678,6 +807,7 @@ public final class SceneGraphPanel extends Composite {
         selectUpAxis();
         selectFileUnit();
         syncSpread();
+        syncColour();
         for (TreeItem item : tree.getItems()) {
             applyToSubtree(item);
         }
@@ -702,6 +832,7 @@ public final class SceneGraphPanel extends Composite {
         scene.removeListener(changeListener);
         selectedColor = null;
         hiddenColor = null;
+        swatchColor = null;
     }
 
     private static GridData fillHorizontally() {
