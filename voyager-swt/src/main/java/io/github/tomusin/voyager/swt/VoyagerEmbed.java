@@ -1,0 +1,382 @@
+package io.github.tomusin.voyager.swt;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.List;
+
+import org.eclipse.swt.SWT;
+import org.eclipse.swt.widgets.Composite;
+
+import io.github.tomusin.voyager.core.GltfFile;
+import io.github.tomusin.voyager.core.JtFile;
+import io.github.tomusin.voyager.core.Light;
+import io.github.tomusin.voyager.core.hub.RenderScene;
+import io.github.tomusin.voyager.core.hub.SceneSession;
+import io.github.tomusin.voyager.core.plmxml.PlmxmlViewState;
+import io.github.tomusin.voyager.core.plmxml.PlmxmlViewStateBridge;
+import io.github.tomusin.voyager.core.render.CameraPose;
+import io.github.tomusin.voyager.core.render.FramingMode;
+import io.github.tomusin.voyager.core.render.OrbitPose;
+import io.github.tomusin.voyager.core.render.Projection;
+import io.github.tomusin.voyager.core.render.RendererHandle;
+
+/**
+ * The one object a host holds when it embeds the viewer.
+ *
+ * <p>
+ * It keeps the three things that would otherwise have to be wired by hand in step: the scene, the
+ * drawing widget and the tree. Everything else is reached through those objects directly, which is
+ * the point — this class owns the wiring, not the API surface.
+ * </p>
+ *
+ * <pre>{@code
+ * try (VoyagerEmbed embed = VoyagerEmbed.open(parent, SWT.NONE, file)) {
+ *     embed.setLights(List.of(Light.directional(0f, 0f, 1f, 1f, 1f, 1f)));
+ *     embed.fitAll();
+ * }
+ * }</pre>
+ *
+ * <h2>Who owns what</h2>
+ *
+ * <p>
+ * The scene is not copied and not closed: a host that built it can keep using it after
+ * {@link #close()}. The widgets belong to this object, and the renderer belongs to the widget —
+ * it is closed by the widget's dispose listener, so {@link #close()} is enough and calling
+ * {@link RendererHandle#close()} as well would be a double close.
+ * </p>
+ *
+ * <h2>Threading</h2>
+ *
+ * <p>
+ * Every method here runs on the display's UI thread, like the widgets underneath. Scene changes
+ * from another thread stay safe for the same reason they are safe on {@link Viewer3DPanel}: they
+ * only queue a repaint.
+ * </p>
+ */
+public final class VoyagerEmbed implements AutoCloseable {
+
+    private final VoyagerView view;
+    private final RenderScene scene;
+
+    private VoyagerEmbed(VoyagerView view, RenderScene scene) {
+        this.view = view;
+        this.scene = scene;
+    }
+
+    /**
+     * Reads a file and builds the scene for it. The extension decides: {@code .gltf} and
+     * {@code .glb} go to the glTF reader, everything else to the JT reader.
+     *
+     * @param file the file on disk
+     * @return the scene, without any widgets yet
+     * @throws IOException when the file cannot be read or is not a JT file
+     */
+    public static RenderScene sceneFor(Path file) throws IOException {
+        var snapshot = GltfFile.isGltf(file.toString())
+                ? GltfFile.open(file)
+                : JtFile.open(file);
+        return RenderScene.fromSession(SceneSession.of(snapshot));
+    }
+
+    /**
+     * Builds the scene and the widgets in one step.
+     *
+     * @param parent the host's composite
+     * @param style  style bits for the widgets; {@code SWT.NONE} is normal
+     * @param file   the file on disk
+     * @return the wired pair
+     * @throws IOException when the file cannot be read or is not a JT file
+     */
+    public static VoyagerEmbed open(Composite parent, int style, Path file) throws IOException {
+        return forScene(parent, style, sceneFor(file));
+    }
+
+    /**
+     * Embeds a scene the host built itself — from a session, from several sessions, or from
+     * nothing at all.
+     *
+     * @param parent the host's composite
+     * @param style  style bits for the widgets; {@code SWT.NONE} is normal
+     * @param scene  the scene to show
+     * @return the wired pair
+     */
+    public static VoyagerEmbed forScene(Composite parent, int style, RenderScene scene) {
+        VoyagerView view = new VoyagerView(parent, style, scene);
+        return new VoyagerEmbed(view, scene);
+    }
+
+    /**
+     * The scene being shown. Not a copy: this is the scene the widgets draw and the tree edits.
+     *
+     * @return the scene
+     */
+    public RenderScene scene() {
+        return scene;
+    }
+
+    /**
+     * The whole surface: tree and drawing widget in their split pane.
+     *
+     * @return the widgets
+     */
+    public VoyagerView view() {
+        return view;
+    }
+
+    /**
+     * The drawing widget on its own, for a host that wants it in a different layout.
+     *
+     * @return the widget
+     */
+    public Viewer3DPanel viewer() {
+        return view.viewer();
+    }
+
+    /**
+     * The tree on its own.
+     *
+     * @return the tree
+     */
+    public SceneGraphPanel sceneGraph() {
+        return view.sceneGraph();
+    }
+
+    /**
+     * The renderer behind the widget, for a host that drives the camera or picks at pixels itself.
+     * It belongs to the widget; {@link #close()} closes it.
+     *
+     * @return the renderer, or {@code null} before the widget has drawn its first frame
+     */
+    public RendererHandle renderer() {
+        return view.viewer().renderer();
+    }
+
+    /**
+     * Hides or shows the tree, leaving the drawing widget the whole width.
+     *
+     * @param show {@code true} to show the tree
+     */
+    public void showSceneGraph(boolean show) {
+        view.sceneGraph().setVisible(show);
+        view.requestLayout();
+    }
+
+    // ---------------------------------------------------------------- camera
+
+    /**
+     * @return the camera as an orbit: pivot, angles, and a zoom relative to the scene's size
+     */
+    public OrbitPose orbitPose() {
+        return requireRenderer().orbitPose();
+    }
+
+    /**
+     * @return the camera in the host's own notation, distances in scene units
+     */
+    public CameraPose cameraPose() {
+        return requireRenderer().cameraPose();
+    }
+
+    /**
+     * @return how the scene is being flattened right now
+     */
+    public Projection projection() {
+        return requireRenderer().projection();
+    }
+
+    /**
+     * @return who owns the camera at the moment
+     */
+    public FramingMode framingMode() {
+        return requireRenderer().framingMode();
+    }
+
+    /**
+     * Says who owns the camera. {@link FramingMode#AUTO} reframes on every draw.
+     *
+     * @param mode the framing to use
+     */
+    public void setFramingMode(FramingMode mode) {
+        requireRenderer().setFramingMode(mode);
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * Puts the camera where the host asked, and stops reframing it.
+     *
+     * @param pose       the camera
+     * @param projection the projection, or {@code null} to leave it alone
+     */
+    public void setCamera(CameraPose pose, Projection projection) {
+        requireRenderer().setCamera(pose, projection);
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * Switches between perspective and orthographic. An orthographic camera is sized by the height
+     * it shows, so switching keeps the picture the same size rather than the same zoom.
+     *
+     * @param projection the projection to use
+     */
+    public void setProjection(Projection projection) {
+        RendererHandle renderer = requireRenderer();
+        renderer.setCamera(renderer.cameraPose(), projection);
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * Puts the camera back where it started.
+     */
+    public void resetView() {
+        view.viewer().resetView();
+    }
+
+    /**
+     * Frames the whole scene from wherever the camera is now.
+     */
+    public void fitAll() {
+        view.viewer().fitAll();
+    }
+
+    /**
+     * Frames the selection. With nothing selected this frames the whole scene.
+     */
+    public void fitSelection() {
+        view.viewer().fitSelection();
+    }
+
+    // ---------------------------------------------------------------- appearance
+
+    /**
+     * Says how the part is lit. Any number of lights may be registered.
+     *
+     * @param lights the lights for the scene
+     */
+    public void setLights(List<Light> lights) {
+        scene.setLights(lights);
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * @return the lights registered on the scene
+     */
+    public List<Light> lights() {
+        return scene.lights();
+    }
+
+    /**
+     * Says how many lights contribute to a frame. Which ones is decided every frame by distance
+     * from the middle of what is being drawn.
+     *
+     * @param count between 0 and 16
+     */
+    public void setMaxLights(int count) {
+        scene.setMaxLights(count);
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * @return how many lights contribute to a frame
+     */
+    public int maxLights() {
+        return scene.maxLights();
+    }
+
+    /**
+     * Turns the shaded triangles, the edges, the vertices and the axis colours on or off together.
+     *
+     * @param faces          shaded triangles
+     * @param edges          triangle edges
+     * @param vertices       vertex points
+     * @param coordinateColors colour geometry by model axis instead of shading it
+     */
+    public void setDisplayStyle(boolean faces, boolean edges, boolean vertices,
+            boolean coordinateColors) {
+        Viewer3DPanel viewer = view.viewer();
+        viewer.setFaces(faces);
+        viewer.setEdges(edges);
+        viewer.setVertices(vertices);
+        viewer.setCoordinateColors(coordinateColors);
+    }
+
+    /**
+     * Says what a frame is cleared to, alpha included. The alpha only matters offscreen, where it
+     * is how a cut-out of the part is written out.
+     *
+     * @param red   in [0,1]
+     * @param green in [0,1]
+     * @param blue  in [0,1]
+     * @param alpha in [0,1]
+     */
+    public void setBackgroundColor(float red, float green, float blue, float alpha) {
+        requireRenderer().setBackgroundColor(red, green, blue, alpha);
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * Says what the bare numbers in the file mean, as a factor from millimetres. Kept apart from
+     * the orientation on purpose: one is a length, the other a turn.
+     *
+     * @param scale the factor to apply
+     */
+    public void setModelScale(float scale) {
+        scene.setModelScale(scale);
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * @return the current factor from millimetres
+     */
+    public float modelScale() {
+        return scene.modelScale();
+    }
+
+    // ---------------------------------------------------------------- view state
+
+    /**
+     * Asks what is currently on screen: camera, lights, up axis and the scene's own ids. The host
+     * writes the result wherever it likes and hands it back to {@link #apply(PlmxmlViewState)} on
+     * the next start.
+     *
+     * @return the view state
+     */
+    public PlmxmlViewState viewState() {
+        return PlmxmlViewStateBridge.read(scene, view.viewer().renderer());
+    }
+
+    /**
+     * Puts back what was saved. Empty fields are skipped, so a state that only holds a camera
+     * leaves lights and orientation as they are.
+     *
+     * @param state the saved state
+     */
+    public void apply(PlmxmlViewState state) {
+        PlmxmlViewStateBridge.apply(scene, view.viewer().renderer(), state);
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * Throws the widgets away. The renderer goes with them; the scene stays alive for the host.
+     */
+    @Override
+    public void close() {
+        if (!view.isDisposed()) {
+            view.dispose();
+        }
+    }
+
+    /**
+     * The renderer, once there is one. Before the first frame the widget has no context, so a host
+     * that calls this too early is told what went wrong rather than handed a {@code null} to
+     * dereference.
+     */
+    private RendererHandle requireRenderer() {
+        RendererHandle renderer = view.viewer().renderer();
+        if (renderer == null) {
+            String reason = view.viewer().failureReason();
+            throw new IllegalStateException("The viewer has not drawn a frame yet"
+                    + (reason == null ? "" : ": " + reason));
+        }
+        return renderer;
+    }
+}

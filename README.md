@@ -260,7 +260,20 @@ RCP application can show them in its own views instead of launching the standalo
 standalone viewer is unaffected: nothing in `core` or `viewer` knows the module exists, and `voyager-swt`
 is never a dependency of either.
 
-the two halves are one split pane:
+the shortest route is the one object the host holds. it reads the file, builds the scene, lays the
+widgets out and keeps the camera, the lights and the saved view reachable from one place:
+
+```java
+try (VoyagerEmbed embed = VoyagerEmbed.open(parentComposite, SWT.NONE, path)) {
+    embed.setLights(List.of(Light.directional(0f, 0f, 1f, 1f, 1f, 1f)));
+    embed.fitAll();
+}
+```
+
+`VoyagerEmbed.forScene(parent, style, scene)` takes a scene the host built itself, and `close()`
+throws the widgets away — the renderer goes with them, the scene stays alive for the host.
+
+the two halves are one split pane, and the embed is that pane:
 
 ```java
 RenderScene scene = RenderScene.fromSession(SceneSession.of(JtFile.open(path)));
@@ -303,6 +316,79 @@ saving and exporting stay the host's business — it has its own dialogs and com
 behind them are in `core` so a host does not have to re-derive them: `SceneFiles.write(session, target)`
 picks the writer from the extension, and `SceneFiles.suggestedTarget(session)` says where a save would
 go without overwriting the file that is open.
+
+### the camera
+
+the camera has two notations, and both are readable and writable. `cameraPose()` and `setCamera(pose,
+projection)` speak the host's language: a pivot, a distance and two angles, all in scene units.
+`orbitPose()` answers the same camera as a zoom that is a multiple of the scene's own size, which is
+the useful form when a host wants two files of very different sizes to look the same.
+
+`framingMode()` says who owns the camera. `AUTO` reframes on every draw, which is what the standalone
+viewers do; `setCamera` switches to `MANUAL` on the caller's behalf, because a host that names a
+camera expects it to survive the next frame. `setFramingMode(FramingMode.AUTO)` hands it back.
+
+projection is either `Projection.perspective(fovDegrees)` or `Projection.orthographic(viewHeight)`.
+An orthographic camera is sized by the height it shows rather than by a distance, so switching keeps
+the part the same size on screen. The fit is measured in the camera's own axes, which is why an
+orthographic fit of a long thin assembly is correct from any angle. `fitSelection()` frames the
+selection and keeps the orbit where it was, so the part grows in place instead of sliding to the
+middle; with nothing selected it behaves like `fitAll()`.
+
+### lights
+
+lights are scene state, not view state: `scene.setLights(...)` and `scene.setMaxLights(...)`, reached
+from the embed as `setLights` and `setMaxLights`. Any number of lights may be registered; at most
+`maxLights` of them (0 to 16, default 8) contribute to a frame, and which ones is decided every frame
+by distance from the middle of what is being drawn. With zero lights the image is the flat one the
+viewer has always produced, so a host that says nothing about lighting sees no change.
+
+`Light.directional`, `Light.point` and `Light.spot` take no intensity — the colour carries it — and
+their direction always points *towards* the light source. A structure file's positional light means
+the other way round, so its direction has to be negated before it becomes a `Light`. In the shader the
+spot angles arrive as cosines (`uLightSpot` is a `vec2` of cosines, uploaded from java), because the
+comparison is a dot product.
+
+### the view state
+
+`viewState()` returns a `PlmxmlViewState`: the camera, the projection, the lights, the up axis and the
+scene's own two ids. Where it goes is the host's choice. Written into a structure file it lands in
+`UserValue` entries titled `voyager:camera`, `voyager:lights`, `voyager:upAxis`, `voyager:hostId`,
+`voyager:pathId` and `voyager:displayStyle`, which need no schema extension because they are ordinary
+named values; `PlmxmlDocument.viewState(element)` reads them back and `withViewState(element, state)`
+writes them. `apply(state)` skips empty fields, so a state that only holds a camera leaves the lights
+alone.
+
+Angles are stored in degrees and the perspective field of view in radians, because that is what the
+surrounding files do. The writer is a hand-written character writer rather than a stax one for one
+reason: a literal tab, newline or carriage return inside an attribute value is normalised to a space
+by any conforming reader, so the writer emits them as numeric character references, and the jdk's
+`XMLStreamWriter` cannot produce one inside an attribute at all.
+
+### without a window
+
+`OffscreenSurface` and `RenderFrame` in `io.github.tomusin.voyager.viewer.render` draw a frame into a
+framebuffer with no window anywhere and read the pixels back. Voyager never creates a gl context and
+never bundles a gl stack: the caller brings an already-current context, and the surface owns only its
+framebuffers. `new OffscreenSurface(4)` asks for msaa — 0, 2, 4 or 8, clamped to what the driver
+offers — and `setBackgroundColor(r, g, b, a)` decides what is between the triangles, where the alpha
+only shows up offscreen: a background at alpha 0 is how a cut-out of the part is written to a png.
+
+```java
+try (OffscreenSurface surface = new OffscreenSurface(4)) {
+    surface.resize(1600, 1200);
+    try (RendererHandle handle = factory.create(scene, surface)) {
+        handle.setBackgroundColor(0f, 0f, 0f, 0f);
+        handle.draw();
+        surface.writePng(new File("part.png"));
+    }
+}
+```
+
+there is no headless mode in the command line tool, and that is deliberate: on windows there is no
+`egl`, and creating a context without a window crashes the driver. the invisible-glfw-window route
+works but needs a desktop session, and the cpu route needs a 62 MB mesa stack that voyager will not
+ship. a host that wants pictures from a build agent brings its own context.
 
 what embedding needs to know:
 
