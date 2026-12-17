@@ -754,6 +754,112 @@ public final class RenderScene {
     }
 
     /**
+     * Where {@code node} sits now, in the space the scene draws in, including its edit delta but
+     * excluding the scene's own {@link #orientation()} and {@link #modelScale()}.
+     *
+     * <p>That is the same space {@link #moveBy(Collection, float, float, float)} measures a shift in,
+     * so a host can read a pose, change it, and write it back with
+     * {@link #setNodeGlobalTransform(RenderSceneNode, Matrix4x4f)}.</p>
+     */
+    public synchronized Matrix4x4f globalTransform(RenderSceneNode node) {
+        requireOwnedByThisScene(node);
+        Matrix4x4f edit = node.session().editTransform(node.sourceNode().id());
+        Matrix4x4f file = node.fileDisplayTransform();
+        return edit == null ? file : file.multiply(edit);
+    }
+
+    /**
+     * Where {@code node} sits relative to its parent in the scene graph, edit delta included.
+     *
+     * <p>A root node answers with its global transform. This is the pair to
+     * {@link #setNodeLocalTransform(RenderSceneNode, Matrix4x4f)}, and it is what a host writes back
+     * out when it saves a placement it read in.</p>
+     */
+    public synchronized Matrix4x4f localTransform(RenderSceneNode node) {
+        requireOwnedByThisScene(node);
+        Matrix4x4f global = globalTransform(node);
+        RenderSceneNode parent = node.parent();
+        if (parent == null) {
+            return global;
+        }
+        try {
+            return parentGlobal(parent).inverted().multiply(global);
+        } catch (IllegalArgumentException degeneratePlacement) {
+            return global;
+        }
+    }
+
+    /**
+     * Moves {@code node} so that it draws at {@code wanted}, given in the space the scene draws in.
+     *
+     * <p>Unlike {@link #moveBy(Collection, float, float, float)}, which slides a node by a step, this
+     * places it absolutely: a host that knows where a part belongs - a pose read from a saved session,
+     * a position computed from a measurement, a snap to a mate - states the pose and the part goes
+     * there. The pose is still stored as the node's edit delta, so it stays reversible with
+     * {@link #resetSelected()} and an export still writes the file's own matrix unless the edit is
+     * baked in.</p>
+     *
+     * @return false when the node's placement is degenerate and has no inverse to solve against
+     */
+    public synchronized boolean setNodeGlobalTransform(RenderSceneNode node, Matrix4x4f wanted) {
+        return setNodeTransform(node, Objects.requireNonNull(wanted, "wanted"), false);
+    }
+
+    /**
+     * Moves {@code node} to {@code wanted} relative to its parent in the scene graph. A root node is
+     * placed in the space the scene draws in, exactly as {@link #setNodeGlobalTransform}.
+     *
+     * @return false when the placement needed to solve the pose is degenerate
+     */
+    public synchronized boolean setNodeLocalTransform(RenderSceneNode node, Matrix4x4f wanted) {
+        return setNodeTransform(node, Objects.requireNonNull(wanted, "wanted"), true);
+    }
+
+    /**
+     * Solves the edit delta that puts {@code node} at {@code wanted} and stores it.
+     *
+     * <p>The node draws with {@code fileDisplay · edit}, so the delta wanted is
+     * {@code fileDisplay⁻¹ · wanted}. For a local pose, {@code wanted} is read relative to the parent,
+     * which is itself moved by its own edit, so the parent's current pose comes in first:
+     * {@code fileDisplay⁻¹ · parentPose · wanted}. Reading the parent's pose rather than the file's is
+     * what keeps a child glued to a parent that has already been dragged.</p>
+     *
+     * <p>A placement whose axes are degenerate has no inverse. Guessing at one would park the part
+     * somewhere plausible rather than not at all, so the write is refused and reported.</p>
+     */
+    private boolean setNodeTransform(RenderSceneNode node, Matrix4x4f wanted, boolean relative) {
+        requireOwnedByThisScene(node);
+        Matrix4x4f target = wanted;
+        if (relative) {
+            RenderSceneNode parent = node.parent();
+            if (parent != null) {
+                target = parentGlobal(parent).multiply(wanted);
+            }
+        }
+        Matrix4x4f file = node.fileDisplayTransform();
+        Matrix4x4f edit;
+        if (file.isIdentity()) {
+            edit = target;
+        } else {
+            try {
+                edit = file.inverted().multiply(target);
+            } catch (IllegalArgumentException degeneratePlacement) {
+                return false;
+            }
+        }
+        recordEdit(node, edit);
+        notifyListeners(new Change(Change.Kind.TRANSFORM, node));
+        return true;
+    }
+
+    /** The parent's pose as it draws now, which is what a child's local pose is measured against. */
+    private Matrix4x4f parentGlobal(RenderSceneNode parent) {
+        Matrix4x4f edit = parent.session().editTransform(parent.sourceNode().id());
+        Matrix4x4f file = parent.fileDisplayTransform();
+        return edit == null ? file : file.multiply(edit);
+    }
+
+    /**
      * Composes a scene-space shift into one node's edit delta.
      *
      * <p>The node draws with {@code fileWorld · edit}, and {@code fileWorld} is the node's axes written
@@ -819,20 +925,25 @@ public final class RenderScene {
      * direction the key was pressed rather than rotating into a new direction each time.</p>
      */
     private void applyEditTransform(RenderSceneNode node, Matrix4x4f nodeStep) {
-        SceneSession session = node.session();
-        NodeId id = node.sourceNode().id();
-        Matrix4x4f recorded = session.editTransform(id);
-        Matrix4x4f updated = recorded == null ? nodeStep : recorded.multiply(nodeStep);
-        session.setTransform(id, updated);
-        // A part that is currently spread out keeps its explosion: the hand move is folded into the
-        // pose the spread is measured from, so moving one part of an opened assembly does not close
-        // it and the slider still brings everything back to where the file places it.
+        Matrix4x4f recorded = node.session().editTransform(node.sourceNode().id());
+        recordEdit(node, recorded == null ? nodeStep : recorded.multiply(nodeStep));
+    }
+
+    /**
+     * Stores {@code edit} as the node's edit delta and keeps any explosion it belongs to coherent.
+     *
+     * <p>A part that is currently spread out keeps its explosion: the pose just written becomes the
+     * new home the spread is measured from, so moving one part of an opened assembly does not close
+     * it, and pushing the slider back to zero still brings it to where the file places it.</p>
+     */
+    private void recordEdit(RenderSceneNode node, Matrix4x4f edit) {
+        node.session().setTransform(node.sourceNode().id(), edit);
         int spread = indexOfExploded(node);
         if (spread >= 0 && explosionFactor != 0.0f) {
             float[] travel = explodedUnit[spread].storage();
             Matrix4x4f undo = sceneShift(node, -travel[12] * explosionFactor,
                     -travel[13] * explosionFactor, -travel[14] * explosionFactor);
-            explodedBaseline[spread] = undo == null ? updated : undo.multiply(updated);
+            explodedBaseline[spread] = undo == null ? edit : undo.multiply(edit);
         }
     }
 
