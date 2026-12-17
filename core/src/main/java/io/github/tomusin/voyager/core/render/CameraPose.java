@@ -59,8 +59,9 @@ public record CameraPose(float pivotX, float pivotY, float pivotZ, float distanc
         float dz = eyeZ - atZ;
         // The horizontal angle is read off the x/z pair first, because the turn is applied last.
         // atan2 handles the eye directly above or below the pivot, where x and z alone say nothing
-        // about the tilt.
-        float rotationY = (float) Math.toDegrees(Math.atan2(dx, dz));
+        // about the tilt. The x term is negated because the turn runs the other way round to the
+        // positive x direction the eye offset uses.
+        float rotationY = (float) Math.toDegrees(Math.atan2(-dx, dz));
         float horizontal = (float) Math.hypot(dx, dz);
         float rotationX = (float) Math.toDegrees(Math.atan2(dy, horizontal));
         float distance = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
@@ -117,7 +118,7 @@ public record CameraPose(float pivotX, float pivotY, float pivotZ, float distanc
 
     private float toEyeX() {
         float tilt = (float) Math.cos(Math.toRadians(rotationX));
-        return tilt * (float) Math.sin(Math.toRadians(rotationY));
+        return -tilt * (float) Math.sin(Math.toRadians(rotationY));
     }
 
     private float toEyeY() {

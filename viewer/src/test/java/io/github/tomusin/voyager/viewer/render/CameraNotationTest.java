@@ -172,6 +172,62 @@ class CameraNotationTest {
     }
 
     /**
+     * {@link CameraPose}'s own idea of where its eye is has to be the same point the view matrix puts
+     * it there. Both are public, and a host can read either: {@link Camera#eye} answers through the
+     * matrix, the pose accessors answer through their own trigonometry. If the two disagree on one
+     * axis, a view a host reads out of the renderer and writes back in through
+     * {@link CameraPose#ofEyeAtUp} comes back mirrored, which looks like a plausible picture of the
+     * part's left hand on the right.
+     */
+    @Test
+    void thePoseEyeAccessorsAgreeWithTheViewMatrix() {
+        for (float[] angles : new float[][] {{0.0f, 0.0f}, {25.0f, -35.0f}, {-20.0f, 60.0f},
+                {90.0f, 0.0f}, {0.0f, 180.0f}, {-70.0f, -170.0f}}) {
+            CameraPose pose = new CameraPose(3.0f, -8.0f, 5.0f, 40.0f, angles[0], angles[1]);
+            Camera camera = new Camera();
+            camera.frame(pose.pivotX(), pose.pivotY(), pose.pivotZ(), 30.0f);
+            camera.setFramingMode(FramingMode.MANUAL);
+            camera.setPose(pose);
+
+            Vector3f fromMatrix = camera.eye(new Vector3f());
+            assertEquals(pose.eyeX(), fromMatrix.x, 1e-3f,
+                    "the pose and the view matrix disagree about x at " + angles[0] + "," + angles[1]);
+            assertEquals(pose.eyeY(), fromMatrix.y, 1e-3f,
+                    "the pose and the view matrix disagree about y at " + angles[0] + "," + angles[1]);
+            assertEquals(pose.eyeZ(), fromMatrix.z, 1e-3f,
+                    "the pose and the view matrix disagree about z at " + angles[0] + "," + angles[1]);
+        }
+    }
+
+    /**
+     * A host hands over an eye, a target and an up vector; the up is the third thing it cares about,
+     * and the turntable has no roll, so the only up the renderer can honour is the one its own angles
+     * imply. That up is the second row of the view rotation, and it has to be the direction the eye
+     * offset was measured against: world {@code +y} at zero angles.
+     */
+    @Test
+    void theCameraUpIsTheSecondRowOfTheViewRotation() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 30.0f);
+        camera.setFramingMode(FramingMode.MANUAL);
+        camera.setPose(new CameraPose(0.0f, 0.0f, 0.0f, 30.0f, 25.0f, -35.0f));
+
+        Matrix4f view = camera.viewMatrix(new Matrix4f());
+        // The view matrix maps world directions onto camera axes, so its rows are the camera's axes
+        // in world space: row 1 is the camera's own y axis, which is its up.
+        Vector3f up = new Vector3f(view.m01(), view.m11(), view.m21()).normalize();
+        Vector3f eye = camera.eye(new Vector3f());
+
+        // The up must be perpendicular to the look direction and must lean towards the side of the
+        // world the eye is above, which is what a host comparing an up vector against a preset checks.
+        Vector3f towardsEye = eye.sub(new Vector3f(camera.pivotX(), camera.pivotY(), camera.pivotZ()))
+                .normalize();
+        assertEquals(0.0f, up.dot(towardsEye), 1e-3f, "the camera's up is not perpendicular to its look");
+        assertTrue(up.y > 0.0f, "a slight tilt keeps the camera's up close to world +y");
+        assertEquals(1.0f, up.length(), 1e-4f);
+    }
+
+    /**
      * The pivot is the point that stays put on screen while the camera orbits, so it must project to
      * the middle of the picture whatever the pose. A pivot that drifted would show up as the part
      * sliding sideways during an orbit.

@@ -87,7 +87,7 @@ class CameraPoseTest {
                 CameraPose.DEFAULT_ROTATION_X, CameraPose.DEFAULT_ROTATION_Y);
         assertTrue(pose.eyeY() > 0.0f, "the camera starts above the part");
         assertTrue(pose.eyeZ() > 0.0f, "the camera starts in front of the part");
-        assertTrue(pose.eyeX() < 0.0f, "the camera starts off to one side rather than dead centre");
+        assertTrue(pose.eyeX() > 0.0f, "the camera starts off to one side rather than dead centre");
     }
 
     @Test
