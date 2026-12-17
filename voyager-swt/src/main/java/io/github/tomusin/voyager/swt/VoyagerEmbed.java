@@ -11,6 +11,7 @@ import io.github.tomusin.voyager.core.GltfFile;
 import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.Light;
 import io.github.tomusin.voyager.core.NodeMaterial;
+import io.github.tomusin.voyager.core.PlmxmlFile;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.hub.SceneSession;
@@ -69,16 +70,20 @@ public final class VoyagerEmbed implements AutoCloseable {
 
     /**
      * Reads a file and builds the scene for it. The extension decides: {@code .gltf} and
-     * {@code .glb} go to the glTF reader, everything else to the JT reader.
+     * {@code .glb} go to the glTF reader, {@code .plmxml} to the structure-file reader, everything
+     * else to the JT reader.
      *
      * @param file the file on disk
      * @return the scene, without any widgets yet
-     * @throws IOException when the file cannot be read or is not a JT file
+     * @throws IOException when the file cannot be read or is not readable by any reader
      */
     public static RenderScene sceneFor(Path file) throws IOException {
-        var snapshot = GltfFile.isGltf(file.toString())
+        String name = file.toString();
+        var snapshot = GltfFile.isGltf(name)
                 ? GltfFile.open(file)
-                : JtFile.open(file);
+                : PlmxmlFile.isPlmxml(name)
+                        ? PlmxmlFile.open(file)
+                        : JtFile.open(file);
         return RenderScene.fromSession(SceneSession.of(snapshot));
     }
 

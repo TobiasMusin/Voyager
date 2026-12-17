@@ -24,6 +24,7 @@ import io.github.tomusin.voyager.core.JtSceneWriter;
 import io.github.tomusin.voyager.core.JtWriter;
 import io.github.tomusin.voyager.core.JtReadOptions;
 import io.github.tomusin.voyager.core.JtSnapshot;
+import io.github.tomusin.voyager.core.PlmxmlFile;
 import io.github.tomusin.voyager.core.RendererService;
 import io.github.tomusin.voyager.core.export.GltfExporter;
 import io.github.tomusin.voyager.core.geometry.MeshView;
@@ -317,13 +318,15 @@ public class Main {
 	}
 
 	/**
-	 * Picks the reader by extension. Both return the same snapshot type, so nothing downstream has
-	 * to know which door a scene came through.
+	 * Picks the reader by extension. All of them return the same snapshot type, so nothing
+	 * downstream has to know which door a scene came through.
 	 */
 	private static JtSnapshot openFile(String filePath, JtReadOptions options) throws IOException {
 		return GltfFile.isGltf(filePath)
 				? GltfFile.open(Path.of(filePath), options)
-				: JtFile.open(Path.of(filePath), options);
+				: PlmxmlFile.isPlmxml(filePath)
+						? PlmxmlFile.open(Path.of(filePath), options)
+						: JtFile.open(Path.of(filePath), options);
 	}
 
 	/**

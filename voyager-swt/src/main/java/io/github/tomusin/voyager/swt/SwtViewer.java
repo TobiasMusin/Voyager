@@ -26,6 +26,7 @@ import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.JtParseException;
 import io.github.tomusin.voyager.core.JtReadOptions;
 import io.github.tomusin.voyager.core.JtSnapshot;
+import io.github.tomusin.voyager.core.PlmxmlFile;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.SceneFiles;
 import io.github.tomusin.voyager.core.hub.SceneSession;
@@ -255,7 +256,9 @@ public final class SwtViewer {
         try {
             JtSnapshot snapshot = GltfFile.isGltf(file.toString())
                     ? GltfFile.open(file)
-                    : JtFile.open(file, JtReadOptions.defaults());
+                    : PlmxmlFile.isPlmxml(file.toString())
+                            ? PlmxmlFile.open(file)
+                            : JtFile.open(file, JtReadOptions.defaults());
             open.add(snapshot);
             RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
             if (view != null) {
