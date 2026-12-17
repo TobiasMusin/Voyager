@@ -148,8 +148,11 @@ Viewer controls:
 
 - Left drag: orbit the camera
 - Middle drag: slide the picture sideways, keeping the point under the cursor under the cursor
+- Alt drag: move the selected node, or nodes, with the cursor
+- Alt + Shift drag: move them towards or away from you, along the line of sight
 - Wheel: zoom
 - Left click: select the node under the cursor
+- Ctrl click: add a node to the selection, or take it out again
 - `C`: toggle coordinate-based colors
 - `F`: toggle filled faces
 - `E`: toggle triangle edges
@@ -157,6 +160,7 @@ Viewer controls:
 - `R`: reset the camera
 - `A`: fit the whole model into the window
 - `T`: fit the selected node into the window
+- `X`: spread the selected nodes apart, or put them back
 - `U`: flip the model upside down
 - Up/Down: select the previous/next scene node in tree order
 - Space: toggle visibility of the selected node and its rendered descendants
@@ -344,6 +348,36 @@ middle; with nothing selected it behaves like `fitAll()`.
 middle-drag does in both viewers. It moves the point the camera looks at rather than swinging around
 it, so the geometry under the cursor follows the cursor, and it takes the camera out of automatic
 framing for the same reason `setCamera` does.
+
+### selection, moving and spreading
+
+the selection is a group, not one node. `RenderScene.selection()` is every selected element in the
+order it was picked, and `selectedNode()` is the anchor the tree, the details label and the camera
+follow. `setSelection`, `addToSelection`, `toggleSelection` and `clearSelection` change the group;
+`setSelection` announces one change rather than one per element, which is what makes restoring a saved
+group cheap. In both viewers Ctrl-click adds an element to the group or takes it out again, and in the
+tree Shift-click selects the stretch of rows between the anchor and the row clicked.
+
+moving works in two units. `moveSelectedBy(dxPixels, dyPixels)` on the embed slides the group with the
+cursor, and the distance a pixel is worth is whatever the camera says at the current zoom, so the parts
+stay under the pointer at any magnitude; that is what an Alt-drag does in both viewers. Holding Shift
+during the same drag pushes along the line of sight instead, because depth is the one direction a drag
+in the view plane cannot express. `moveSelectedByUnits(dx, dy, dz)` speaks model units along the axes of
+the scene. Both are recorded as edits, so `resetSelected()` and `discardAllEdits()` undo them and an
+export of the edits carries them.
+
+A group moves as one rigid body: the step is applied in scene axes, not in each element's own axes, so
+a turned part does not fan off at an angle of its own.
+
+Spreading an assembly apart is a factor rather than a command, so it can be driven from a slider.
+`setExplosionFactor(0.0f)` draws the parts where the file places them; `1.0f` moves each one away from
+the middle of the group by roughly the gap between the two nearest parts, which is the separation that
+makes a stack readable without scattering it. `explodeSelected()` is the factor-1 shortcut and `X`
+toggles it in both viewers. `setExplosionFactor(factor, group)` spreads a particular group — pass
+`scene.roots()` for the whole assembly — which is how "explode everything" works without stealing the
+user's selection. The spread belongs to the group it was opened on: `explosionTargets()` names it, and
+a slider keeps working on those parts even after the user clicks something else. Opening a different
+group closes the one that was open first, so the distances are never measured across an open assembly.
 
 ### lights
 

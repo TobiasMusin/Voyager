@@ -1,7 +1,10 @@
 package io.github.tomusin.voyager.swt;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -20,6 +23,7 @@ import org.eclipse.swt.widgets.Combo;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Event;
 import org.eclipse.swt.widgets.Label;
+import org.eclipse.swt.widgets.Slider;
 import org.eclipse.swt.widgets.Tree;
 import org.eclipse.swt.widgets.TreeItem;
 
@@ -232,7 +236,7 @@ public final class SceneGraphPanel extends Composite {
     }
 
     private boolean isSelected(RenderSceneNode node) {
-        return scene.selectedNode() == node;
+        return scene.isSelected(node);
     }
 
     private String labelFor(RenderSceneNode node) {
@@ -280,7 +284,15 @@ public final class SceneGraphPanel extends Composite {
         }
         applyingSceneChange = true;
         try {
-            tree.setSelection(item);
+            TreeItem[] wanted = new TreeItem[scene.selectionSize()];
+            int at = 0;
+            for (RenderSceneNode selected : scene.selection()) {
+                TreeItem found = findItem(tree.getItems(), selected);
+                if (found != null) {
+                    wanted[at++] = found;
+                }
+            }
+            tree.setSelection(at == wanted.length ? wanted : new TreeItem[] { item });
         } finally {
             applyingSceneChange = false;
         }
@@ -306,7 +318,59 @@ public final class SceneGraphPanel extends Composite {
         }
         TreeItem[] selection = tree.getSelection();
         RenderSceneNode node = selection.length == 0 ? null : (RenderSceneNode) selection[0].getData();
-        scene.select(node);
+        if (node == null) {
+            scene.clearSelection();
+        } else if ((event.stateMask & SWT.MOD1) != 0) {
+            scene.toggleSelection(node);
+        } else if ((event.stateMask & SWT.MOD2) != 0) {
+            selectRangeFrom(node);
+        } else {
+            scene.select(node);
+        }
+    }
+
+    /**
+     * Shift-click selects the stretch of rows between the current anchor and the clicked row, which is
+     * what a range means to someone working down a list of parts. The anchor is the last node picked
+     * without a modifier, so it survives the modifier clicks that grow the group.
+     */
+    private void selectRangeFrom(RenderSceneNode node) {
+        RenderSceneNode anchor = scene.selectedNode();
+        if (anchor == null || anchor == node) {
+            scene.select(node);
+            return;
+        }
+        List<RenderSceneNode> visible = visibleNodes();
+        int from = visible.indexOf(anchor);
+        int to = visible.indexOf(node);
+        if (from < 0 || to < 0) {
+            scene.select(node);
+            return;
+        }
+        if (from > to) {
+            int swap = from;
+            from = to;
+            to = swap;
+        }
+        scene.setSelection(visible.subList(from, to + 1));
+    }
+
+    /** The rows the tree is actually showing, in display order. Collapsed branches are skipped. */
+    private List<RenderSceneNode> visibleNodes() {
+        List<RenderSceneNode> nodes = new ArrayList<>();
+        collectVisible(tree.getItems(), nodes);
+        return nodes;
+    }
+
+    private void collectVisible(TreeItem[] items, List<RenderSceneNode> into) {
+        for (TreeItem item : items) {
+            if (item.getData() instanceof RenderSceneNode node) {
+                into.add(node);
+            }
+            if (item.getExpanded()) {
+                collectVisible(item.getItems(), into);
+            }
+        }
     }
 
     /**
@@ -447,6 +511,85 @@ public final class SceneGraphPanel extends Composite {
             button.setText(axis[0]);
             button.addListener(SWT.Selection, event -> nudge(axis));
         }
+
+        new Label(this, SWT.NONE).setText("Spread");
+        spread = new Slider(this, SWT.HORIZONTAL);
+        spread.setMinimum(0);
+        spread.setMaximum(SPREAD_STEPS);
+        spread.setIncrement(SPREAD_STEPS / 20);
+        spread.setPageIncrement(SPREAD_STEPS / 4);
+        GridData spreadData = new GridData(SWT.FILL, SWT.CENTER, true, false);
+        spreadData.horizontalSpan = 6;
+        spread.setLayoutData(spreadData);
+        spread.addListener(SWT.Selection, event -> {
+            if (!applyingSpread) {
+                applySpread(spreadFactor());
+            }
+        });
+        spreadValue = new Label(this, SWT.NONE);
+        spreadValue.setLayoutData(fillHorizontally());
+        Button spreadReset = new Button(this, SWT.PUSH);
+        spreadReset.setText("Collapse");
+        spreadReset.addListener(SWT.Selection, event -> {
+            spread.setSelection(0);
+            applySpread(0.0f);
+        });
+        spreadAll = new Button(this, SWT.CHECK);
+        spreadAll.setText("Whole assembly");
+        spreadAll.addListener(SWT.Selection, event -> applySpread(spreadFactor()));
+    }
+
+    // ---------------------------------------------------------------- the spread
+
+    /** The slider runs from 0 to this, which stands for a spread factor of 2. */
+    private static final int SPREAD_STEPS = 200;
+
+    private Slider spread;
+    private Label spreadValue;
+    private Button spreadAll;
+    /** True while the slider is being set from the scene, so the two do not chase each other. */
+    private boolean applyingSpread;
+
+    private float spreadFactor() {
+        return spread.getSelection() / (SPREAD_STEPS / 2.0f);
+    }
+
+    /**
+     * Opens the spread the person asked for: the whole assembly when ticked, otherwise the group that
+     * is already open, otherwise the current selection. Nothing happens with an empty selection and the
+     * tick off, because then there is no group to open and guessing one would move parts nobody picked.
+     */
+    private void applySpread(float factor) {
+        Collection<RenderSceneNode> group = spreadGroup(factor);
+        if (group == null) {
+            syncSpread();
+            return;
+        }
+        scene.setExplosionFactor(factor, group);
+    }
+
+    private Collection<RenderSceneNode> spreadGroup(float factor) {
+        if (spreadAll.getSelection()) {
+            return scene.roots();
+        }
+        Collection<RenderSceneNode> opened = scene.explosionTargets();
+        if (!opened.isEmpty() && factor > 0.0f) {
+            return opened;
+        }
+        return scene.selection().isEmpty() ? null : scene.selection();
+    }
+
+    /** Puts the slider and its label in step with the scene. */
+    private void syncSpread() {
+        float factor = scene.explosionFactor();
+        applyingSpread = true;
+        try {
+            int position = Math.round(factor * (SPREAD_STEPS / 2.0f));
+            spread.setSelection(Math.max(spread.getMinimum(), Math.min(spread.getMaximum(), position)));
+            spreadValue.setText(Math.round(factor * 100.0f) + "%");
+        } finally {
+            applyingSpread = false;
+        }
     }
 
     /** Puts the combo in step with the scene, which matters after a flip or a host's own call. */
@@ -524,13 +667,17 @@ public final class SceneGraphPanel extends Composite {
             return;
         }
         RenderSceneNode selected = scene.selectedNode();
-        selectionLabel.setText(selected == null ? "No node selected" : selected.label());
+        int picked = scene.selectionSize();
+        selectionLabel.setText(picked == 0 ? "No node selected"
+                : picked == 1 ? selected.label()
+                : picked + " elements selected");
         detailsLabel.setText(selected == null ? " " : detailsFor(selected));
         int edits = scene.editCount();
         statusLabel.setText(edits == 0 ? "No edits" : edits + (edits == 1 ? " edited node" : " edited nodes"));
         // A flip from the 3D view's keyboard, or a host calling setUpAxis itself, has to show here too.
         selectUpAxis();
         selectFileUnit();
+        syncSpread();
         for (TreeItem item : tree.getItems()) {
             applyToSubtree(item);
         }

@@ -11,6 +11,7 @@ import io.github.tomusin.voyager.core.GltfFile;
 import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.Light;
 import io.github.tomusin.voyager.core.hub.RenderScene;
+import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.hub.SceneSession;
 import io.github.tomusin.voyager.core.plmxml.PlmxmlViewState;
 import io.github.tomusin.voyager.core.plmxml.PlmxmlViewStateBridge;
@@ -259,7 +260,114 @@ public final class VoyagerEmbed implements AutoCloseable {
         view.viewer().requestRedraw();
     }
 
-    // ---------------------------------------------------------------- appearance
+    // ---------------------------------------------------------------- selection and movement
+
+    /**
+     * Every selected element, in the order it was picked.
+     */
+    public List<RenderSceneNode> selection() {
+        return scene.selection();
+    }
+
+    /**
+     * Replaces the selection. The last element of {@code nodes} is the anchor the camera and the tree
+     * follow. An empty collection clears the selection.
+     */
+    public void setSelection(List<RenderSceneNode> nodes) {
+        scene.setSelection(nodes);
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * Adds one element to the selection, keeping what was already picked.
+     */
+    public void addToSelection(RenderSceneNode node) {
+        scene.addToSelection(node);
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * Picks an element up if it is not selected, puts it down if it is.
+     */
+    public void toggleSelection(RenderSceneNode node) {
+        scene.toggleSelection(node);
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * Puts down everything that is selected.
+     */
+    public void clearSelection() {
+        scene.clearSelection();
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * Slides the selected elements with the cursor, by device pixels of the drawing widget.
+     *
+     * <p>The distance a pixel is worth is whatever the camera says it is at the current zoom, so a
+     * drag moves the parts under the pointer at any zoom level.</p>
+     */
+    public void moveSelectedBy(float dxPixels, float dyPixels) {
+        requireRenderer().moveSelectedBy(dxPixels, dyPixels);
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * Pushes the selected elements along the line of sight, by device pixels. Positive brings them
+     * towards the viewer.
+     */
+    public void moveSelectedTowardsViewer(float pixels) {
+        requireRenderer().moveSelectedTowardsViewer(pixels);
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * Moves the selected elements by a distance in model units, along the axes of the scene.
+     */
+    public void moveSelectedByUnits(float dx, float dy, float dz) {
+        scene.moveSelected(dx, dy, dz);
+        view.viewer().requestRedraw();
+    }
+
+    // ---------------------------------------------------------------- the spread
+
+    /**
+     * Takes the selected elements apart. Equivalent to {@link #setExplosionFactor(float)} at 1.0.
+     */
+    public void explodeSelected() {
+        scene.explodeSelected();
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * How far the current spread is open, as a multiple of the gap between the parts. 0.0 is the
+     * assembly as the file places it.
+     */
+    public void setExplosionFactor(float factor) {
+        scene.setExplosionFactor(factor);
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * Spreads a particular group apart, leaving the selection alone. Pass {@link RenderScene#roots()}
+     * to open the whole assembly.
+     */
+    public void setExplosionFactor(float factor, List<RenderSceneNode> group) {
+        scene.setExplosionFactor(factor, group);
+        view.viewer().requestRedraw();
+    }
+
+    /** The current {@link #setExplosionFactor(float)}. */
+    public float explosionFactor() {
+        return scene.explosionFactor();
+    }
+
+    /** The elements the current spread is applied to, empty while nothing is spread. */
+    public List<RenderSceneNode> explosionTargets() {
+        return scene.explosionTargets();
+    }
+
 
     /**
      * Says how the part is lit. Any number of lights may be registered.

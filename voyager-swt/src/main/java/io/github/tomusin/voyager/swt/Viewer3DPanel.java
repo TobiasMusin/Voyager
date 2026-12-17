@@ -61,6 +61,20 @@ public final class Viewer3DPanel extends Canvas
     private static final int BUTTON_ORBIT = 1;
     private static final int BUTTON_PAN = 2;
 
+    /**
+     * Holding Alt while dragging the orbit button carries the selected parts with the cursor instead of
+     * turning the camera. Alt is the natural choice because it is the modifier the other gestures leave
+     * free: Ctrl and Shift belong to picking.
+     */
+    private static final int MOVE_MODIFIER = SWT.ALT;
+
+    /**
+     * Holding Shift during a move drag pushes the parts along the line of sight instead of across the
+     * screen. Depth is the one direction a drag in the view plane cannot reach, so it needs its own
+     * modifier rather than its own gesture.
+     */
+    private static final int DEPTH_MODIFIER = SWT.SHIFT;
+
     private final RenderScene scene;
     private final RendererFactory factory;
 
@@ -76,6 +90,12 @@ public final class Viewer3DPanel extends Canvas
     private double lastY;
     /** Which button started the current drag, or 0 when nothing is held down. */
     private int dragButton;
+    /**
+     * The modifier mask held when the current drag began. The gesture is decided at press rather than
+     * at each move: a user who starts orbiting and then reaches for Alt mid-drag should not have the
+     * camera handed over to the parts halfway through.
+     */
+    private int dragModifiers;
 
     // The panel mirrors the draw options so a key press can flip them; the handle keeps no readable
     // copy of them.
@@ -282,20 +302,28 @@ public final class Viewer3DPanel extends Canvas
         lastX = event.x;
         lastY = event.y;
         dragButton = event.button;
+        dragModifiers = event.stateMask;
     }
 
     @Override
     public void mouseUp(MouseEvent event) {
         dragButton = 0;
+        dragModifiers = 0;
         if (renderer == null || event.button != BUTTON_ORBIT) {
             return; // only a left release can pick
         }
         if (Math.hypot(event.x - pressX, event.y - pressY) > CLICK_TOLERANCE_PX) {
-            return; // the drag was a camera move, not a click
+            return; // the drag was a camera move or a part move, not a click
         }
         int[] pixel = toDevicePixels(event.x, event.y);
         RenderSceneNode picked = renderer.pickAt(pixel[0], pixel[1]);
-        scene.select(picked);
+        if ((event.stateMask & SWT.CONTROL) != 0) {
+            // Ctrl is the "and" key: clicking a part that is already in the group takes it out again,
+            // which is how a user corrects one mistake in a selection of twenty.
+            scene.toggleSelection(picked);
+        } else {
+            scene.select(picked);
+        }
     }
 
     @Override
@@ -308,10 +336,19 @@ public final class Viewer3DPanel extends Canvas
         if (dragButton == 0 || renderer == null) {
             return;
         }
-        float dx = (float) (event.x - lastX);
-        float dy = (float) (event.y - lastY);
+        float dx = (float) (event.x - lastX) * surfaceScaleX();
+        float dy = (float) (event.y - lastY) * surfaceScaleY();
         if (dragButton == BUTTON_PAN) {
-            renderer.panBy(dx * surfaceScaleX(), dy * surfaceScaleY());
+            renderer.panBy(dx, dy);
+        } else if ((dragModifiers & MOVE_MODIFIER) != 0) {
+            // Alt turns the drag into "move the part" rather than "turn the view". Depth is the one
+            // direction the screen cannot express, so Shift during the same drag switches the gesture
+            // to pushing along the line of sight; dragging up brings the parts towards the viewer.
+            if ((event.stateMask & DEPTH_MODIFIER) != 0) {
+                renderer.moveSelectedTowardsViewer(-dy);
+            } else {
+                renderer.moveSelectedBy(dx, dy);
+            }
         } else {
             renderer.rotateBy(dy * ROTATE_PER_PIXEL, dx * ROTATE_PER_PIXEL);
         }
@@ -387,6 +424,12 @@ public final class Viewer3DPanel extends Canvas
             case 'r' -> resetView();
             case 'a' -> fitAll();
             case 't' -> fitSelection();
+            case 'x' -> {
+                // One key opens the assembly out and closes it again, which is what makes the gesture
+                // usable at all: whoever is looking at a stack of plates wants it open, then shut.
+                scene.setExplosionFactor(scene.explosionFactor() > 0.0f ? 0.0f : 1.0f);
+                requestRedraw();
+            }
             case 'u' -> {
                 scene.flipUpsideDown();
                 fitAll();

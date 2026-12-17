@@ -224,18 +224,22 @@ public final class SwtViewer {
         MessageBox box = new MessageBox(shell, SWT.OK);
         box.setText("Keys");
         box.setMessage("""
-                drag          orbit
-                middle drag   slide the picture sideways
-                wheel         zoom
-                click         select the node under the cursor
-                F / E / V     filled faces, triangle edges, vertices
-                C             colour by coordinates
-                R             reset the camera
-                A             fit the scene to the window
-                T             fit the selection to the window
-                U             flip the model upside down
-                space         toggle the selected node
-                up/down       select the next node""");
+                drag           orbit
+                middle drag    slide the picture sideways
+                alt drag       move the selected elements with the cursor
+                alt+shift drag move them towards or away from you
+                wheel          zoom
+                click          select the node under the cursor
+                ctrl click     add or remove a node, to pick several at once
+                F / E / V      filled faces, triangle edges, vertices
+                C              colour by coordinates
+                R              reset the camera
+                A              fit the scene to the window
+                T              fit the selection to the window
+                X              spread the selection apart, or put it back
+                U              flip the model upside down
+                space          toggle the selected node
+                up/down        select the next node""");
         box.open();
     }
 
