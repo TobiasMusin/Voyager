@@ -240,14 +240,17 @@ public final class PlmxmlFile {
     private static void stagePart(SnapshotBuilder builder, PlmxmlElement part, String partRef,
             int partId, Counter ids, Path base, JtReadOptions options,
             Map<String, List<JtSnapshot>> opened, List<String> openOrder) {
+        Attributes partAttributes = attributesOf(part);
         int partIndex = builder.addNode(partId, NodeKind.PART, part.attribute("name").orElse(partRef),
-                PART_TYPE, PART_TYPE, attributesOf(part), null);
+                PART_TYPE, PART_TYPE, partAttributes, null);
 
         List<Integer> shapes = new ArrayList<>();
         for (PlmxmlElement representation : part.childrenNamed("Representation")) {
             if (!"JT".equalsIgnoreCase(representation.attribute("format").orElse(""))) {
                 continue;
             }
+            Attributes representationAttributes = Attributes.merged(partAttributes,
+                    attributesOf(representation));
             for (PlmxmlElement compound : representation.childrenNamed("CompoundRep")) {
                 String location = compound.attribute("location").orElse("");
                 if (location.isEmpty()) {
@@ -257,8 +260,10 @@ public final class PlmxmlFile {
                     continue;
                 }
                 Path jtFile = resolve(base, location);
+                Attributes shapeAttributes = Attributes.merged(representationAttributes,
+                        attributesOf(compound));
                 for (JtSnapshot jt : openGeometry(opened, openOrder, jtFile, options, builder)) {
-                    graft(builder, jt, jtFile, ids, shapes);
+                    graft(builder, jt, jtFile, ids, shapes, shapeAttributes);
                 }
             }
         }
@@ -278,7 +283,7 @@ public final class PlmxmlFile {
      * flattening every tier into siblings would draw the same shape several times in the same place.
      */
     private static void graft(SnapshotBuilder builder, JtSnapshot jt, Path jtFile, Counter ids,
-            List<Integer> shapes) {
+            List<Integer> shapes, Attributes shapeAttributes) {
         for (NodeHandle node : jt.nodes()) {
             if (!node.hasGeometry() || node.mesh() == null) {
                 continue;
@@ -292,8 +297,10 @@ public final class PlmxmlFile {
                 continue;
             }
             int id = ids.next();
+            Attributes attributes = Attributes.merged(shapeAttributes, node.attributes(),
+                    Attributes.of(Map.of(SOURCE_ATTRIBUTE, jtFile.toString())));
             int index = builder.addNode(id, NodeKind.SHAPE, node.name(), SHAPE_TYPE, SHAPE_TYPE,
-                    Attributes.of(Map.of(SOURCE_ATTRIBUTE, jtFile.toString())), ref);
+                    attributes, ref);
             BoundingBox box = node.bounds();
             if (box.isValid()) {
                 builder.setBounds(index, new float[] {box.minX(), box.minY(), box.minZ(),
@@ -301,6 +308,10 @@ public final class PlmxmlFile {
             }
             if (!node.visible()) {
                 builder.setNodeFlags(index, BaseNodeDataRecord.IGNORE_FLAG);
+            }
+            NodeMaterial colour = node.material();
+            if (colour != null && !colour.equals(NodeMaterial.DEFAULT)) {
+                builder.setMaterial(index, colour);
             }
             shapes.add(id);
         }

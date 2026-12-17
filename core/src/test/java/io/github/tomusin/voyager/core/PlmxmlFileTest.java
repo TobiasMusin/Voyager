@@ -267,6 +267,29 @@ final class PlmxmlFileTest {
         }
     }
 
+    @Test
+    void thePropertiesOfADefinitionReachTheGeometryCopiedInBelow() throws IOException {
+        Path file = document("eigenschaften", """
+                    <InstanceGraph rootRefs="rootNode">
+                     <ProductInstance id="rootNode" name="Baugruppe" partRef="ref_part1"/>
+                     <Part id="ref_part1" instanceRefs="" name="Block">
+                      <UserData id="ref_part1_ud">
+                       <UserValue class="Base" id="ref_part1_p1" title="Artikelnummer" value="A-1000"/>
+                      </UserData>
+                """ + jtRepresentation("ref_part1", EXAMPLE_JT) + """
+                     </Part>
+                    </InstanceGraph>
+                """);
+
+        try (JtSnapshot snapshot = PlmxmlFile.open(file)) {
+            NodeHandle shape = shapeOf(snapshot.roots().get(0));
+            assertEquals("A-1000", shape.attributes().get("Artikelnummer"),
+                    "the definition's properties did not reach the shape drawn below it");
+            assertTrue(shape.attributes().containsKey(PlmxmlFile.SOURCE_ATTRIBUTE),
+                    "the shape lost the geometry file it came from");
+        }
+    }
+
     /** The single shape under a placement, failing the test when there is not exactly one. */
     private static NodeHandle shapeOf(NodeHandle placement) {
         NodeHandle part = placement.children().get(0);

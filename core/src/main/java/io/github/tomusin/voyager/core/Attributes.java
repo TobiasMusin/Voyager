@@ -27,6 +27,21 @@ public final class Attributes {
         return new Attributes(Collections.unmodifiableMap(new LinkedHashMap<>(values)));
     }
 
+    /**
+     * Concatenates attributes left to right, so a later source wins on a repeated key. Used when a
+     * tree assembled from several files wants the outer element's properties to reach the geometry
+     * copied in from below.
+     */
+    public static Attributes merged(Attributes... sources) {
+        Map<String, String> combined = new LinkedHashMap<>();
+        for (Attributes source : sources) {
+            if (source != null) {
+                combined.putAll(source.values);
+            }
+        }
+        return of(combined);
+    }
+
     public Map<String, String> asMap() {
         return values;
     }
