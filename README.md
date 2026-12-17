@@ -146,12 +146,17 @@ The viewer also opens a **JT Scene Graph** control window. Select a node in the 
 
 Viewer controls:
 
+- Left drag: orbit the camera
+- Middle drag: slide the picture sideways, keeping the point under the cursor under the cursor
+- Wheel: zoom
+- Left click: select the node under the cursor
 - `C`: toggle coordinate-based colors
 - `F`: toggle filled faces
 - `E`: toggle triangle edges
 - `V`: toggle vertices
 - `R`: reset the camera
 - `A`: fit the whole model into the window
+- `T`: fit the selected node into the window
 - `U`: flip the model upside down
 - Up/Down: select the previous/next scene node in tree order
 - Space: toggle visibility of the selected node and its rendered descendants
@@ -334,6 +339,11 @@ the part the same size on screen. The fit is measured in the camera's own axes, 
 orthographic fit of a long thin assembly is correct from any angle. `fitSelection()` frames the
 selection and keeps the orbit where it was, so the part grows in place instead of sliding to the
 middle; with nothing selected it behaves like `fitAll()`.
+
+`panBy(dxPixels, dyPixels)` slides the picture sideways by a drag in device pixels, which is what a
+middle-drag does in both viewers. It moves the point the camera looks at rather than swinging around
+it, so the geometry under the cursor follows the cursor, and it takes the camera out of automatic
+framing for the same reason `setCamera` does.
 
 ### lights
 

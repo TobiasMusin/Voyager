@@ -57,6 +57,10 @@ public final class Viewer3DPanel extends Canvas
     /** Zoom factor per wheel notch. */
     private static final float ZOOM_PER_NOTCH = 0.1f;
 
+    /** The button that orbits, the one that slides the picture sideways. SWT numbers them from one. */
+    private static final int BUTTON_ORBIT = 1;
+    private static final int BUTTON_PAN = 2;
+
     private final RenderScene scene;
     private final RendererFactory factory;
 
@@ -70,7 +74,8 @@ public final class Viewer3DPanel extends Canvas
     private double pressY;
     private double lastX;
     private double lastY;
-    private boolean dragging;
+    /** Which button started the current drag, or 0 when nothing is held down. */
+    private int dragButton;
 
     // The panel mirrors the draw options so a key press can flip them; the handle keeps no readable
     // copy of them.
@@ -276,17 +281,17 @@ public final class Viewer3DPanel extends Canvas
         pressY = event.y;
         lastX = event.x;
         lastY = event.y;
-        dragging = true;
+        dragButton = event.button;
     }
 
     @Override
     public void mouseUp(MouseEvent event) {
-        dragging = false;
-        if (renderer == null) {
-            return;
+        dragButton = 0;
+        if (renderer == null || event.button != BUTTON_ORBIT) {
+            return; // only a left release can pick
         }
         if (Math.hypot(event.x - pressX, event.y - pressY) > CLICK_TOLERANCE_PX) {
-            return; // the drag was an orbit, not a click
+            return; // the drag was a camera move, not a click
         }
         int[] pixel = toDevicePixels(event.x, event.y);
         RenderSceneNode picked = renderer.pickAt(pixel[0], pixel[1]);
@@ -300,11 +305,16 @@ public final class Viewer3DPanel extends Canvas
 
     @Override
     public void mouseMove(MouseEvent event) {
-        if (!dragging || renderer == null) {
+        if (dragButton == 0 || renderer == null) {
             return;
         }
-        renderer.rotateBy((float) (event.y - lastY) * ROTATE_PER_PIXEL,
-                (float) (event.x - lastX) * ROTATE_PER_PIXEL);
+        float dx = (float) (event.x - lastX);
+        float dy = (float) (event.y - lastY);
+        if (dragButton == BUTTON_PAN) {
+            renderer.panBy(dx * surfaceScaleX(), dy * surfaceScaleY());
+        } else {
+            renderer.rotateBy(dy * ROTATE_PER_PIXEL, dx * ROTATE_PER_PIXEL);
+        }
         lastX = event.x;
         lastY = event.y;
         requestRedraw();
@@ -333,6 +343,18 @@ public final class Viewer3DPanel extends Canvas
         }
         return new int[] {(int) Math.round(pointX * surface.width() / area.width),
                 (int) Math.round(pointY * surface.height() / area.height)};
+    }
+
+    /** How many device pixels one SWT point is worth across the frame that was drawn. */
+    private float surfaceScaleX() {
+        Rectangle area = getClientArea();
+        return area.width > 0 ? (float) surface.width() / area.width : 1.0f;
+    }
+
+    /** How many device pixels one SWT point is worth down the frame that was drawn. */
+    private float surfaceScaleY() {
+        Rectangle area = getClientArea();
+        return area.height > 0 ? (float) surface.height() / area.height : 1.0f;
     }
 
     // ---------------------------------------------------------------- the keys

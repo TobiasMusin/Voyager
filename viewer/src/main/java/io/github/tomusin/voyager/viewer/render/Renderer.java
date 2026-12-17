@@ -387,6 +387,17 @@ public final class Renderer implements AutoCloseable {
     }
 
     /**
+     * Slides the picture sideways by a drag measured in device pixels.
+     *
+     * <p>The pixel counts are converted to world units against the frame last drawn, which is the only
+     * frame the user can see the drag in. Before the first {@link #render} there is no window, so this
+     * leaves the camera alone rather than guessing at one.</p>
+     */
+    public void pan(Camera camera, float dxPixels, float dyPixels) {
+        camera.panBy(dxPixels, dyPixels, lastHeight);
+    }
+
+    /**
      * The node drawn at a pixel of the frame just drawn, or null when the pixel is off the geometry.
      *
      * <p>The viewport size is the one {@link #render} used, so a click cannot be answered against a

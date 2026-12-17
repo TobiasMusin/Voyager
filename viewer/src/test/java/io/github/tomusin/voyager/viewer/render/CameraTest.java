@@ -449,4 +449,134 @@ class CameraTest {
         assertEquals(Camera.DEFAULT_ZOOM, camera.zoom());
         assertTrue(camera.distance() > 0.0f);
     }
+
+    /**
+     * The whole point of a pan: the bit of the part under the cursor follows the cursor. A pivot moved
+     * along the wrong axis, or with the wrong sign, still moves the picture, so only measuring the
+     * pixel a point lands on catches it. The point is chosen level with the pivot — a point nearer or
+     * further away is magnified differently by the perspective, which is a fact about the projection
+     * rather than about the pan.
+     */
+    @Test
+    void aPanCarriesThePictureWithTheCursor() {
+        for (float[] pose : new float[][] {{0.0f, 0.0f}, {25.0f, -35.0f}, {70.0f, 130.0f}}) {
+            for (float[] drag : new float[][] {{40.0f, 0.0f}, {0.0f, 25.0f}, {-18.0f, 31.0f}}) {
+                Camera camera = new Camera();
+                camera.frame(0.0f, 0.0f, 0.0f, 120.0f, 100.0f, 40.0f, 60.0f);
+                camera.rotateBy(pose[0], pose[1]);
+
+                org.joml.Vector3f eye = camera.eye(new org.joml.Vector3f());
+                // A world direction that lies across the view rather than along it, so the point sits
+                // at the pivot's depth.
+                org.joml.Vector3f across = new org.joml.Vector3f(eye.x, eye.y, eye.z)
+                        .cross(0.0f, 1.0f, 0.0f);
+                if (across.lengthSquared() < 1e-6f) {
+                    across = new org.joml.Vector3f(eye.x, eye.y, eye.z).cross(1.0f, 0.0f, 0.0f);
+                }
+                across.normalize().mul(6.0f);
+
+                float[] before = pixelOf(camera, 1000.0f, 700.0f, across.x, across.y, across.z);
+                camera.panBy(drag[0], drag[1], 700.0f);
+                float[] after = pixelOf(camera, 1000.0f, 700.0f, across.x, across.y, across.z);
+
+                assertEquals(before[0] + drag[0], after[0], 0.02f,
+                        "a drag of " + drag[0] + "," + drag[1] + " at pose " + pose[0] + "," + pose[1]
+                                + " did not carry the picture with the cursor");
+                assertEquals(before[1] + drag[1], after[1], 0.02f,
+                        "a drag of " + drag[0] + "," + drag[1] + " at pose " + pose[0] + "," + pose[1]
+                                + " did not carry the picture with the cursor");
+            }
+        }
+    }
+
+    /**
+     * A pan slides the picture, it never pushes the camera through the scene. The pivot's travel has
+     * to lie in the plane the user is looking at and be exactly as long as the drag is worth — a pan
+     * that leaked into the depth axis would zoom the picture without the user touching the wheel.
+     */
+    @Test
+    void aPanMovesThePivotInPlaneOnly() {
+        for (float[] pose : new float[][] {{0.0f, 0.0f}, {25.0f, -35.0f}, {70.0f, 130.0f}}) {
+            Camera camera = new Camera();
+            camera.frame(4.0f, -9.0f, 2.0f, 120.0f);
+            camera.rotateBy(pose[0], pose[1]);
+            float pivotX = camera.pivotX(), pivotY = camera.pivotY(), pivotZ = camera.pivotZ();
+            org.joml.Vector3f eye = camera.eye(new org.joml.Vector3f());
+            // The axis the camera looks down, from the eye to what it is looking at.
+            float towardsX = pivotX - eye.x, towardsY = pivotY - eye.y, towardsZ = pivotZ - eye.z;
+
+            camera.panBy(40.0f, -15.0f, 700.0f);
+            float dx = camera.pivotX() - pivotX, dy = camera.pivotY() - pivotY, dz = camera.pivotZ() - pivotZ;
+
+            float travelled = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+            float expected = (float) Math.hypot(40.0, -15.0) * camera.worldUnitsPerPixel(700.0f);
+            assertEquals(expected, travelled, 1e-3f, "the pivot slid the wrong distance for the drag");
+
+            float along = Math.abs(dx * towardsX + dy * towardsY + dz * towardsZ) / (float) Math
+                    .sqrt(towardsX * towardsX + towardsY * towardsY + towardsZ * towardsZ);
+            assertEquals(0.0f, along, 1e-3f, "a pan pushed the camera along its own view axis");
+        }
+    }
+
+    /**
+     * A parallel projection has no eye, so the world a pixel is worth comes out of the visible height
+     * alone. If a pan used the distance instead, the same drag would slide a zoomed-in orthographic
+     * view by a different amount than a zoomed-out one, which is not how a drawing behaves.
+     */
+    @Test
+    void anOrthographicPanSlidesTheSameWorldAtEveryZoom() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 120.0f);
+        camera.setProjection(Projection.orthographic(120.0f));
+        float perZoom = camera.worldUnitsPerPixel(600.0f);
+        assertEquals(0.2f, perZoom, 1e-5f, "a pixel is not the slice of world the visible height implies");
+
+        camera.zoomBy(0.25f);
+        assertEquals(0.05f, camera.worldUnitsPerPixel(600.0f), 1e-5f,
+                "an orthographic pixel changed size without the visible height changing");
+
+        float pivotX = camera.pivotX();
+        float pivotY = camera.pivotY();
+        float pivotZ = camera.pivotZ();
+        camera.panBy(60.0f, 0.0f, 600.0f);
+        float moved = (float) Math.sqrt((camera.pivotX() - pivotX) * (camera.pivotX() - pivotX)
+                + (camera.pivotY() - pivotY) * (camera.pivotY() - pivotY)
+                + (camera.pivotZ() - pivotZ) * (camera.pivotZ() - pivotZ));
+        assertEquals(3.0f, moved, 1e-4f,
+                "a 60 pixel drag did not slide the world by the 3 units the visible height implies");
+    }
+
+    /** Panning is how a user reaches what is off the edge, so nothing may clamp it. */
+    @Test
+    void aPanIsNotClamped() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 10.0f);
+        for (int i = 0; i < 200; i++) {
+            camera.panBy(50.0f, 0.0f, 500.0f);
+        }
+        assertTrue(Math.abs(camera.pivotX()) + Math.abs(camera.pivotY()) + Math.abs(camera.pivotZ()) > 10.0f,
+                "a long pan stopped short of the scene's own size");
+    }
+
+    /** Without a window there is no pixel size to convert, so a pan must change nothing. */
+    @Test
+    void panningWithoutAWindowLeavesTheCameraAlone() {
+        Camera camera = new Camera();
+        camera.frame(1.0f, 2.0f, 3.0f, 10.0f);
+        camera.panBy(40.0f, -20.0f, 0.0f);
+        assertEquals(1.0f, camera.pivotX());
+        assertEquals(2.0f, camera.pivotY());
+        assertEquals(3.0f, camera.pivotZ());
+    }
+
+    /**
+     * Where a world point lands on screen, in device pixels of a window {@code width} by
+     * {@code height}. The same pair of matrices the renderer hands to the GPU.
+     */
+    private static float[] pixelOf(Camera camera, float width, float height, float x, float y, float z) {
+        Matrix4f clip = camera.projectionMatrix(new Matrix4f(), width / height)
+                .mul(camera.viewMatrix(new Matrix4f()));
+        org.joml.Vector4f p = clip.transform(new org.joml.Vector4f(x, y, z, 1.0f));
+        return new float[] {(p.x / p.w * 0.5f + 0.5f) * width, (1.0f - (p.y / p.w * 0.5f + 0.5f)) * height};
+    }
 }

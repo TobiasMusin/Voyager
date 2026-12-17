@@ -5,6 +5,7 @@ import io.github.tomusin.voyager.core.hub.RenderMesh;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.hub.SceneSession;
+import io.github.tomusin.voyager.core.render.FramingMode;
 import io.github.tomusin.voyager.viewer.render.Camera;
 import io.github.tomusin.voyager.viewer.render.DrawList;
 import io.github.tomusin.voyager.viewer.render.DrawOptions;
@@ -36,6 +37,7 @@ import static org.lwjgl.glfw.GLFW.GLFW_KEY_U;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_UP;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_V;
 import static org.lwjgl.glfw.GLFW.GLFW_MOUSE_BUTTON_LEFT;
+import static org.lwjgl.glfw.GLFW.GLFW_MOUSE_BUTTON_MIDDLE;
 import static org.lwjgl.glfw.GLFW.GLFW_OPENGL_CORE_PROFILE;
 import static org.lwjgl.glfw.GLFW.GLFW_OPENGL_FORWARD_COMPAT;
 import static org.lwjgl.glfw.GLFW.GLFW_OPENGL_PROFILE;
@@ -83,6 +85,10 @@ public class JTGeometryViewer {
      */
     private static final double CLICK_TOLERANCE_PX = 3.0;
 
+    /** The buttons that move the camera: left orbits, middle slides the picture sideways. */
+    private static final int BUTTON_ORBIT = GLFW_MOUSE_BUTTON_LEFT;
+    private static final int BUTTON_PAN = GLFW_MOUSE_BUTTON_MIDDLE;
+
     private long window;
     private GraphicsSurface surface;
     private Renderer renderer;
@@ -97,7 +103,8 @@ public class JTGeometryViewer {
     private DrawOptions options = DrawOptions.DEFAULT;
 
     private double lastMouseX, lastMouseY;
-    private boolean dragging;
+    /** Which button is held down: 0 none, {@link #BUTTON_ORBIT} orbits, {@link #BUTTON_PAN} slides. */
+    private int dragButton;
     /** Where the left button went down, so a click can be told from a drag. */
     private double pressX, pressY;
     /** The frame on screen, which is what a click is measured against. */
@@ -210,18 +217,18 @@ public class JTGeometryViewer {
             double[] x = new double[1];
             double[] y = new double[1];
             glfwGetCursorPos(w, x, y);
-            if (button != GLFW_MOUSE_BUTTON_LEFT) {
+            if (button != BUTTON_ORBIT && button != BUTTON_PAN) {
                 return;
             }
             if (action == GLFW_PRESS) {
-                dragging = true;
+                dragButton = button;
                 lastMouseX = pressX = x[0];
                 lastMouseY = pressY = y[0];
                 return;
             }
-            dragging = false;
-            // A release near where the press happened is a click, not the end of an orbit.
-            if (renderScene == null || Math.abs(x[0] - pressX) > CLICK_TOLERANCE_PX
+            dragButton = 0;
+            // A release near where the press happened is a click, not the end of a camera move.
+            if (button != BUTTON_ORBIT || renderScene == null || Math.abs(x[0] - pressX) > CLICK_TOLERANCE_PX
                     || Math.abs(y[0] - pressY) > CLICK_TOLERANCE_PX) {
                 return;
             }
@@ -231,11 +238,18 @@ public class JTGeometryViewer {
             System.out.println(picked == null ? "Nothing selected" : "Selected " + picked.label());
         });
         glfwSetCursorPosCallback(window, (w, x, y) -> {
-            if (dragging) {
+            if (dragButton == BUTTON_PAN) {
+                // A pan owns the pivot, so framing stops being automatic: otherwise the next frame
+                // would re-centre on the scene and the drag would vanish.
+                camera.setFramingMode(FramingMode.MANUAL);
+                pan((float) (x - lastMouseX), (float) (y - lastMouseY));
+            } else if (dragButton == BUTTON_ORBIT) {
                 camera.rotateBy((float) (y - lastMouseY) * 0.4f, (float) (x - lastMouseX) * 0.4f);
-                lastMouseX = x;
-                lastMouseY = y;
+            } else {
+                return;
             }
+            lastMouseX = x;
+            lastMouseY = y;
         });
         glfwSetScrollCallback(window, (w, xoff, yoff) -> camera.zoomBy(1.0f - (float) yoff * 0.1f));
 
@@ -306,6 +320,27 @@ public class JTGeometryViewer {
             }
             return new int[] {(int) Math.round(windowX * surface.width() / windowW),
                     (int) Math.round(windowY * surface.height() / windowH)};
+        }
+    }
+
+    /**
+     * Slides the picture by a cursor movement in window coordinates.
+     *
+     * <p>The pan is measured in framebuffer pixels, because that is what the viewport is measured in;
+     * on a scaled display the two differ, so the same conversion a click uses is applied here.</p>
+     */
+    private void pan(float dxWindow, float dyWindow) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            IntBuffer width = stack.mallocInt(1);
+            IntBuffer height = stack.mallocInt(1);
+            glfwGetWindowSize(window, width, height);
+            int windowW = width.get(0);
+            int windowH = height.get(0);
+            if (windowW <= 0 || windowH <= 0) {
+                return;
+            }
+            camera.panBy(dxWindow * surface.width() / windowW, dyWindow * surface.height() / windowH,
+                    surface.height());
         }
     }
 

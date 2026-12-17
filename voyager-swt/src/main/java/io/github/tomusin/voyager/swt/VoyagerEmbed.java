@@ -245,6 +245,20 @@ public final class VoyagerEmbed implements AutoCloseable {
         view.viewer().fitSelection();
     }
 
+    /**
+     * Slides the picture sideways, as a middle-drag would.
+     *
+     * <p>The distances are device pixels of the drawing widget. Like a pan there, this takes the
+     * camera out of automatic framing, so the view stays where it was put.</p>
+     *
+     * @param dxPixels how far to the right
+     * @param dyPixels how far down
+     */
+    public void panBy(float dxPixels, float dyPixels) {
+        requireRenderer().panBy(dxPixels, dyPixels);
+        view.viewer().requestRedraw();
+    }
+
     // ---------------------------------------------------------------- appearance
 
     /**

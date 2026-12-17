@@ -51,6 +51,19 @@ public interface RendererHandle extends AutoCloseable {
      */
     void zoomBy(float factor);
 
+    /**
+     * Slide the picture sideways by a drag of {@code dxPixels} to the right and {@code dyPixels} down,
+     * measured in device pixels.
+     *
+     * <p>Unlike an orbit, this moves the point the camera looks at, so the geometry under the cursor
+     * follows the cursor. The pixel counts are converted to world units against the frame last drawn,
+     * which is why a pan before the first {@link #draw()} does nothing: there is no window whose pixel
+     * size could be used. Panning hands the camera over to the caller the same way
+     * {@link #setCamera(CameraPose, Projection)} does — the framing stops being automatic, or the next
+     * draw would pull the view back to the scene's centre and the drag would be lost.</p>
+     */
+    void panBy(float dxPixels, float dyPixels);
+
     /** Return the view to the pose it started in, keeping the current framing. */
     void resetView();
 

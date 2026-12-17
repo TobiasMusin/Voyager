@@ -60,6 +60,14 @@ final class EmbeddedRenderer implements RendererHandle {
     }
 
     @Override
+    public void panBy(float dxPixels, float dyPixels) {
+        // A pan is an act of ownership of the pivot, exactly as setting a camera is: in automatic
+        // framing the next draw would re-centre on the scene and the drag would vanish.
+        camera.setFramingMode(FramingMode.MANUAL);
+        renderer.pan(camera, dxPixels, dyPixels);
+    }
+
+    @Override
     public void resetView() {
         camera.reset();
     }

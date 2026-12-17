@@ -279,6 +279,64 @@ public final class Camera {
     }
 
     /**
+     * Slides the picture sideways by a drag measured in device pixels.
+     *
+     * <p>The pivot moves with the picture, so the point that was under the cursor stays under it: the
+     * scene follows the hand instead of the camera swinging about a fixed centre. Nothing is clamped —
+     * panning is how a user reaches the part that is currently off the edge, so a limit here would
+     * defeat the gesture.</p>
+     *
+     * <p>The world distance a pixel is worth depends on the projection, which is why the camera does
+     * the arithmetic rather than the caller: see {@link #worldUnitsPerPixel(float)}. A camera that has
+     * not been given geometry yet has no scale to pan in and does nothing.</p>
+     *
+     * @param dxPixels      how far the cursor moved to the right, in device pixels
+     * @param dyPixels      how far the cursor moved down, in device pixels
+     * @param viewportHeightPx the height of the window being drawn into, in device pixels
+     */
+    public void panBy(float dxPixels, float dyPixels, float viewportHeightPx) {
+        float perPixel = worldUnitsPerPixel(viewportHeightPx);
+        if (perPixel <= 0.0f) {
+            return;
+        }
+        // The picture has to follow the cursor, so the camera moves the other way: dragging right
+        // slides the pivot left along the camera's own right axis. Screen y grows downwards while the
+        // camera's up axis points up, which is the other sign flip.
+        float along = -dxPixels * perPixel;
+        float up = dyPixels * perPixel;
+
+        // The view matrix is the camera's orientation inverted, so the columns of this rotation are
+        // the camera's axes written in world coordinates -- the same trick fit() uses.
+        Matrix4f rotation = new Matrix4f().identity()
+                .rotateX((float) Math.toRadians(rotationX))
+                .rotateY((float) Math.toRadians(rotationY));
+        movePivotBy(rotation.m00() * along + rotation.m01() * up,
+                rotation.m10() * along + rotation.m11() * up,
+                rotation.m20() * along + rotation.m21() * up);
+    }
+
+    /**
+     * How much of the world one device pixel is worth at the pivot.
+     *
+     * <p>Perspective: the frustum is {@value #FIELD_OF_VIEW_DEGREES} degrees wide vertically, so the
+     * slice of world in view at the pivot is {@code 2 · distance · tan(fov/2)}. Orthographic: the
+     * visible height is stored outright, and there is no distance that changes it — which is exactly
+     * why a pan at a fixed zoom looks the same size however far in the camera is.</p>
+     *
+     * @param viewportHeightPx the height of the window being drawn into, in device pixels
+     * @return world units per pixel, or zero when there is nothing to scale against
+     */
+    public float worldUnitsPerPixel(float viewportHeightPx) {
+        if (viewportHeightPx <= 0.0f) {
+            return 0.0f;
+        }
+        if (projection instanceof Projection.Orthographic(float viewHeight)) {
+            return viewHeight / viewportHeightPx;
+        }
+        return 2.0f * distance() * (float) Math.tan(fieldOfViewRadians() * 0.5) / viewportHeightPx;
+    }
+
+    /**
      * Adopts a pose the application supplied, in scene units.
      *
      * <p>The distance is converted into the zoom this camera stores, so a later
