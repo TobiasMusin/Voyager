@@ -111,6 +111,80 @@ public record Matrix4x4f(float m00, float m10, float m20, float m30,
                 r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
     }
 
+    /**
+     * The transform that undoes this one: {@code multiply(m).multiply(m.inverted())} is identity.
+     *
+     * <p>Needed to turn a placement given as an absolute pose into the hierarchy-relative form
+     * Voyager stores: a node whose global matrix is {@code g} under a parent whose global matrix is
+     * {@code p} sits at {@code p.inverted().multiply(g)}.</p>
+     *
+     * <p>Solved by Gauss-Jordan elimination with partial pivoting, which is accurate enough for a
+     * placement matrix and needs no matrix library. A matrix that collapses space onto a plane, a
+     * line or a point has no inverse - a scale of zero, or two axes pointing the same way - and that
+     * is reported rather than answered with the near-inverse a least-squares solve would hand back,
+     * because such a matrix is a mistake in the file and silently placing the part somewhere plausible
+     * is worse than saying the placement could not be read.</p>
+     *
+     * @throws IllegalArgumentException if the matrix is singular
+     */
+    public Matrix4x4f inverted() {
+        // Row r, column c of the matrix lives in storage slot 4*c + r. The working array is the
+        // matrix with the identity appended, so it ends up holding the inverse on the right.
+        double[][] work = new double[4][8];
+        float[] source = storage();
+        for (int row = 0; row < 4; row++) {
+            for (int col = 0; col < 4; col++) {
+                work[row][col] = source[4 * col + row];
+            }
+            work[row][4 + row] = 1.0;
+        }
+        for (int col = 0; col < 4; col++) {
+            int pivot = col;
+            for (int row = col + 1; row < 4; row++) {
+                if (Math.abs(work[row][col]) > Math.abs(work[pivot][col])) {
+                    pivot = row;
+                }
+            }
+            // A pivot this small relative to the matrix means the rows are dependent. Comparing
+            // against the largest value in the whole matrix keeps the test scale-free: a placement
+            // written in metres and one written in microns are both judged on their own size.
+            double largest = 0.0;
+            for (int row = 0; row < 4; row++) {
+                for (int c = 0; c < 4; c++) {
+                    largest = Math.max(largest, Math.abs(work[row][c]));
+                }
+            }
+            if (Math.abs(work[pivot][col]) <= largest * 1.0e-9) {
+                throw new IllegalArgumentException("Diese Transformation hat keine Umkehrung; "
+                        + "ihre Achsen sind entartet: " + this);
+            }
+            double[] swap = work[col];
+            work[col] = work[pivot];
+            work[pivot] = swap;
+
+            double divisor = work[col][col];
+            for (int c = 0; c < 8; c++) {
+                work[col][c] /= divisor;
+            }
+            for (int row = 0; row < 4; row++) {
+                if (row == col || work[row][col] == 0.0) {
+                    continue;
+                }
+                double factor = work[row][col];
+                for (int c = 0; c < 8; c++) {
+                    work[row][c] -= factor * work[col][c];
+                }
+            }
+        }
+        float[] out = new float[16];
+        for (int row = 0; row < 4; row++) {
+            for (int col = 0; col < 4; col++) {
+                out[4 * col + row] = (float) work[row][4 + col];
+            }
+        }
+        return Matrix4x4f.fromStorage(out);
+    }
+
     /** The sixteen components in column-major storage order, ready to copy into a table. */
     public float[] storage() {
         return new float[] { m00, m10, m20, m30, m01, m11, m21, m31,

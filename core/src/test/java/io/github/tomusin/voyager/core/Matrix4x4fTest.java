@@ -129,6 +129,67 @@ class Matrix4x4fTest {
                 () -> Matrix4x4f.fromStorage(new float[16], 1));
     }
 
+    /**
+     * The inverse is what turns a file's global placement into the
+     * hierarchy-relative placement Voyager stores, so a round trip through it has
+     * to land back on the original matrix rather than somewhere near it.
+     */
+    @Test
+    void inverseUndoesTheMatrix() {
+        assertEquals(Matrix4x4f.IDENTITY, Matrix4x4f.IDENTITY.inverted());
+
+        Matrix4x4f move = Matrix4x4f.translation(2, -3, 4);
+        assertArrayEquals(new float[] { 1, 2, 3 }, apply(move.inverted(), apply(move, new float[] { 1, 2, 3 })),
+                1e-6f);
+
+        // A placement built the way a structure file states one: turn, then shift.
+        Matrix4x4f placement = Matrix4x4f.translation(10, 20, 30)
+                .multiply(Matrix4x4f.rotationX(37.0f))
+                .multiply(Matrix4x4f.rotationZ(-64.0f))
+                .multiply(Matrix4x4f.scale(2.0f));
+        Matrix4x4f back = placement.multiply(placement.inverted());
+        float[] identity = Matrix4x4f.IDENTITY.storage();
+        for (int i = 0; i < 16; i++) {
+            assertEquals(identity[i], back.storage()[i], 1e-5f, "Komponente " + i);
+        }
+    }
+
+    /**
+     * The conversion the PLMXML reader depends on: with a parent at
+     * {@code parent} and an instance at {@code instance}, the relative placement
+     * has to reproduce the instance's global position when the parent is applied
+     * to it.
+     */
+    @Test
+    void relativePlacementComposesBackIntoTheGlobalOne() {
+        Matrix4x4f parent = Matrix4x4f.translation(5, 0, 0).multiply(Matrix4x4f.rotationY(90.0f));
+        Matrix4x4f instance = Matrix4x4f.translation(8, 4, -2).multiply(Matrix4x4f.rotationZ(15.0f));
+
+        Matrix4x4f local = parent.inverted().multiply(instance);
+        Matrix4x4f composed = parent.multiply(local);
+        for (int i = 0; i < 16; i++) {
+            assertEquals(instance.storage()[i], composed.storage()[i], 1e-5f);
+        }
+    }
+
+    /**
+     * A flattened matrix has no inverse. Returning a near-inverse would put the
+     * part somewhere plausible and quietly wrong, so the caller is told instead.
+     */
+    @Test
+    void singularMatricesAreReported() {
+        Matrix4x4f flattened = new Matrix4x4f(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+        IllegalArgumentException flat = assertThrows(IllegalArgumentException.class, flattened::inverted);
+        org.junit.jupiter.api.Assertions.assertTrue(flat.getMessage().contains("entartet"));
+
+        assertThrows(IllegalArgumentException.class, () -> new Matrix4x4f(
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0).inverted());
+
+        // Two identical axes are degenerate even though no entry is zero.
+        assertThrows(IllegalArgumentException.class, () -> new Matrix4x4f(
+                1, 1, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1).inverted());
+    }
+
     /** Multiplies the matrix by a point, returning the transformed x, y, z. */
     private static float[] apply(Matrix4x4f m, float[] p) {
         float[] s = m.storage();
