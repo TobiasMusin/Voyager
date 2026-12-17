@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.JtSnapshot;
 import io.github.tomusin.voyager.core.Matrix4x4f;
+import io.github.tomusin.voyager.core.NodeMaterial;
 import io.github.tomusin.voyager.core.Units;
 import io.github.tomusin.voyager.core.hub.SceneSession;
 import io.github.tomusin.voyager.core.hub.RenderMesh;
@@ -125,6 +126,42 @@ class DrawListTest {
                     "every entry carries the same colour");
             assertTrue(list.entries().stream().noneMatch(entry -> java.util.Arrays.equals(entry.rgba(),
                     DrawList.DEFAULT_RGBA)), "a part reached the driver still wearing the fallback grey");
+        }
+    }
+
+    /**
+     * A host repaints through the scene, so the override - not the file's attribute - is what has to
+     * reach the entry the driver uploads.
+     */
+    @Test
+    void anOverrideInTheSceneReachesTheEntry() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            RenderSceneNode node = scene.nodes().stream()
+                    .filter(part -> part.mesh() != null && part.visible())
+                    .findFirst()
+                    .orElseThrow(() -> new AssertionError("the fixture has nothing to draw"));
+            NodeMaterial override = new NodeMaterial(0.05f, 0.95f, 0.05f, 0.5f);
+
+            scene.setMaterial(node, override);
+            DrawList list = DrawList.from(scene);
+
+            DrawList.Entry entry = list.entries().stream()
+                    .filter(candidate -> candidate.node() == node)
+                    .findFirst()
+                    .orElseThrow(() -> new AssertionError("the repainted node left the draw list"));
+            assertEquals(0.05f, entry.rgba()[0], 1e-5f);
+            assertEquals(0.95f, entry.rgba()[1], 1e-5f);
+            assertTrue(entry.translucent(), "a see-through override still drew as opaque");
+
+            scene.clearMaterial(node);
+            DrawList restored = DrawList.from(scene);
+            DrawList.Entry again = restored.entries().stream()
+                    .filter(candidate -> candidate.node() == node)
+                    .findFirst()
+                    .orElseThrow();
+            assertTrue(java.util.Arrays.equals(node.material().rgba(), again.rgba()),
+                    "clearing the override did not bring the file's colour back");
         }
     }
 

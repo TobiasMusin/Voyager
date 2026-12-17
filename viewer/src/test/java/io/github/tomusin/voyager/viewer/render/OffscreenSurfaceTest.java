@@ -24,6 +24,7 @@ import org.lwjgl.opengl.GL30;
 import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.Light;
 import io.github.tomusin.voyager.core.JtSnapshot;
+import io.github.tomusin.voyager.core.NodeMaterial;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.SceneSession;
 
@@ -326,6 +327,44 @@ class OffscreenSurfaceTest {
                         "a green lamp did not add green: " + greenLamp[1] + " against " + redLamp[1]);
             } finally {
                 scene.setLights(List.of());
+            }
+        }
+    }
+
+    /**
+     * The acceptance for repainting: a colour the host asked the scene for reaches the pixels, not just
+     * the draw list. Painting everything red and then everything blue leaves the geometry, the camera
+     * and the lights untouched, so the only thing that can move the channel sums is the colour.
+     */
+    @Test
+    void aColourTheHostAskedForReachesThePixels() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface surface = new OffscreenSurface()) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            surface.resize(64, 64);
+            try (Renderer renderer = new Renderer(Shaders.DEFAULT);
+                    RenderFrame frame = new RenderFrame()) {
+                renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 1.0f);
+                scene.setLights(List.of());
+
+                scene.setMaterial(scene.nodes(), new NodeMaterial(1.0f, 0.0f, 0.0f, 1.0f));
+                renderer.render(DrawList.from(scene), new Camera(), DrawOptions.DEFAULT, surface);
+                surface.readInto(frame);
+                long[] red = channelSums(frame);
+
+                scene.setMaterial(scene.nodes(), new NodeMaterial(0.0f, 0.0f, 1.0f, 1.0f));
+                renderer.render(DrawList.from(scene), new Camera(), DrawOptions.DEFAULT, surface);
+                surface.readInto(frame);
+                long[] blue = channelSums(frame);
+
+                assertTrue(red[0] > blue[0] * 4,
+                        "painting the scene red did not make it red: " + red[0] + " against " + blue[0]);
+                assertTrue(blue[2] > red[2] * 4,
+                        "painting the scene blue did not make it blue: " + blue[2] + " against " + red[2]);
+
+                scene.clearAllMaterials();
+                assertEquals(0, scene.materialOverrideCount(), "clearing left overrides behind");
             }
         }
     }

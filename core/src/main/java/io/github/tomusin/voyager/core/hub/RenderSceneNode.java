@@ -131,6 +131,16 @@ public final class RenderSceneNode {
         return session;
     }
 
+    /**
+     * The scene this node is part of.
+     *
+     * <p>A host that was handed a node - by a pick, or by a lookup by id - needs the scene to change
+     * anything about it, and the scene is what refuses a node that belongs to a different one.</p>
+     */
+    public RenderScene scene() {
+        return scene;
+    }
+
     /** True unless the user hid this node or the file hid it (or either of them hid an ancestor). */
     public boolean visible() {
         // The display path, not the file's parent chain: a part definition sits outside the assembly

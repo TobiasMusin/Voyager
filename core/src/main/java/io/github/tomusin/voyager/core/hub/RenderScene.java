@@ -2,6 +2,7 @@ package io.github.tomusin.voyager.core.hub;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -60,7 +61,9 @@ public final class RenderScene {
             /** The whole scene draws differently: the {@link RenderScene#modelScale()} changed. */
             SCALE,
             /** The scene's {@link RenderScene#lights()} changed, or how many of them are evaluated. */
-            LIGHTS
+            LIGHTS,
+            /** A {@link RenderScene#setMaterial material override} was set or cleared. */
+            MATERIAL
         }
     }
 
@@ -158,6 +161,17 @@ public final class RenderScene {
 
     /** How many of {@link #lights} a frame may evaluate. Between 0 and {@link #MAX_EVALUATED_LIGHTS}. */
     private int maxLights = DEFAULT_MAX_LIGHTS;
+
+    /**
+     * Colours the host asked for, in the order they were set, empty when the file's own colours are all
+     * still in use.
+     *
+     * <p>Kept here rather than on the node because the node's material is resolved once, from the file,
+     * while a scene is what a viewer is allowed to repaint. It is deliberately <b>not</b> an edit: a
+     * colour is how the thing looks, not where it sits, so it survives "reset the parts" and never
+     * appears in a patch written back to the file.</p>
+     */
+    private Map<RenderSceneNode, NodeMaterial> materialOverrides = Map.of();
 
     /**
      * The elements an explosion is currently spread out, empty while nothing is exploded.
@@ -1399,6 +1413,105 @@ public final class RenderScene {
         }
         this.maxLights = maxLights;
         notifyListeners(new Change(Change.Kind.LIGHTS, null));
+    }
+
+    /**
+     * The colour this node draws with: the host's override if there is one, otherwise the file's.
+     *
+     * <p>The one accessor a renderer should use. A node's own {@link RenderSceneNode#material()} is what
+     * the file said; this is what the picture should show.</p>
+     */
+    public synchronized NodeMaterial materialFor(RenderSceneNode node) {
+        NodeMaterial override = materialOverrides.get(node);
+        return override != null ? override : node.material();
+    }
+
+    /**
+     * Repaints one node, and tells the listeners.
+     *
+     * <p>Only the node named changes: colour does not travel down a subtree on its own, because a file
+     * that colours an assembly's children individually would be overwritten by a host that recoloured
+     * the assembly. A host that wants the whole subtree painted says so by passing the subtree.</p>
+     *
+     * @throws NullPointerException     if either argument is null
+     * @throws IllegalArgumentException if {@code node} belongs to another scene
+     */
+    public synchronized void setMaterial(RenderSceneNode node, NodeMaterial material) {
+        setMaterial(java.util.List.of(node), material);
+    }
+
+    /**
+     * Repaints several nodes at once, and tells the listeners <b>once</b>.
+     *
+     * <p>Passing {@link NodeMaterial#DEFAULT} is not the same as clearing: it pins the node to that grey,
+     * so a later clear still leaves it grey rather than returning the file's colour. Use
+     * {@link #clearMaterial(RenderSceneNode)} to let the file's colour back in.</p>
+     *
+     * @param nodes    the nodes to repaint; every element must belong to this scene
+     * @param material the colour to draw them with
+     * @throws NullPointerException     if either argument, or any element of {@code nodes}, is null
+     * @throws IllegalArgumentException if any node belongs to another scene
+     */
+    public synchronized void setMaterial(Collection<? extends RenderSceneNode> nodes, NodeMaterial material) {
+        Objects.requireNonNull(nodes, "nodes");
+        Objects.requireNonNull(material, "material");
+        RenderSceneNode[] targets = nodes.toArray(new RenderSceneNode[0]);
+        for (RenderSceneNode node : targets) {
+            requireOwnedByThisScene(node);
+        }
+        Map<RenderSceneNode, NodeMaterial> next = new LinkedHashMap<>(materialOverrides);
+        for (RenderSceneNode node : targets) {
+            next.put(node, material);
+        }
+        if (next.equals(materialOverrides)) {
+            return;
+        }
+        materialOverrides = Collections.unmodifiableMap(next);
+        notifyListeners(new Change(Change.Kind.MATERIAL, targets.length == 1 ? targets[0] : null));
+    }
+
+    /**
+     * Lets the file's own colour back in for one node, and tells the listeners.
+     *
+     * <p>Does nothing when the node was never overridden, and announces nothing either, so a host can
+     * offer "reset colour" on any row without checking first.</p>
+     */
+    public synchronized void clearMaterial(RenderSceneNode node) {
+        Objects.requireNonNull(node, "node");
+        if (!materialOverrides.containsKey(node)) {
+            return;
+        }
+        Map<RenderSceneNode, NodeMaterial> next = new LinkedHashMap<>(materialOverrides);
+        next.remove(node);
+        materialOverrides = Map.copyOf(next);
+        notifyListeners(new Change(Change.Kind.MATERIAL, node));
+    }
+
+    /** Drops every override, so the whole scene wears the colours the files gave it. */
+    public synchronized void clearAllMaterials() {
+        if (materialOverrides.isEmpty()) {
+            return;
+        }
+        materialOverrides = Map.of();
+        notifyListeners(new Change(Change.Kind.MATERIAL, null));
+    }
+
+    /** How many nodes are currently overridden. Zero means the scene is entirely the file's colours. */
+    public synchronized int materialOverrideCount() {
+        return materialOverrides.size();
+    }
+
+    /**
+     * Fails unless {@code node} is one of this scene's nodes.
+     *
+     * <p>A scene keys its overrides by node identity, so a node from another scene would be accepted,
+     * stored, and never drawn - a silent no-op that looks like a broken colour picker.</p>
+     */
+    private void requireOwnedByThisScene(RenderSceneNode node) {
+        Objects.requireNonNull(node, "node");
+        if (node.scene() != this) {
+            throw new IllegalArgumentException("the node belongs to another scene");
+        }
     }
 
     /**

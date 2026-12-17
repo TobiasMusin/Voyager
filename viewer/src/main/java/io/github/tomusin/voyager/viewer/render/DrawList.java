@@ -120,7 +120,7 @@ public record DrawList(List<Entry> entries, float centerX, float centerY, float 
             float[] model = scene.modelTransform(node).storage();
             bounds.addAll(mesh.positions(), model);
             if (node.visible()) {
-                entries.add(new Entry(node, mesh, node.selected(), model, node.material().rgba()));
+                entries.add(new Entry(node, mesh, node.selected(), model, scene.materialFor(node).rgba()));
             }
         }
 
