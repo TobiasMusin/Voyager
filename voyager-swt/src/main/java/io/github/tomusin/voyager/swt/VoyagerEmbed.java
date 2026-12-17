@@ -61,7 +61,7 @@ import io.github.tomusin.voyager.core.render.RendererHandle;
 public final class VoyagerEmbed implements AutoCloseable {
 
     private final VoyagerView view;
-    private final RenderScene scene;
+    private RenderScene scene;
 
     private VoyagerEmbed(VoyagerView view, RenderScene scene) {
         this.view = view;
@@ -156,6 +156,26 @@ public final class VoyagerEmbed implements AutoCloseable {
      */
     public RenderScene scene() {
         return scene;
+    }
+
+    /**
+     * Shows a different scene in this embed — the tree, the drawing widget and the renderer all move
+     * over to it together.
+     *
+     * <p>This is how a host opens one file after another without tearing the view down: read the next
+     * file with {@link #sceneFor(Path)}, hand it here, and the widgets, the layout and the OpenGL
+     * context stay exactly as they are. The scene being replaced is not closed or modified, so a host
+     * that built one can keep using it elsewhere.</p>
+     *
+     * <p>The camera starts fresh, because a pose chosen to frame the previous part says nothing about
+     * this one; the next frame frames the new scene by itself.</p>
+     *
+     * @param scene the scene to show from now on
+     * @throws IllegalStateException when the widgets have been disposed
+     */
+    public void setScene(RenderScene scene) {
+        this.scene = scene;
+        view.setScene(scene);
     }
 
     /**

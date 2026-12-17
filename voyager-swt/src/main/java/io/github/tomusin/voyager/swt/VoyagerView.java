@@ -87,4 +87,22 @@ public final class VoyagerView extends Composite {
     public Viewer3DPanel viewer() {
         return viewer;
     }
+
+    /**
+     * Shows a different scene in both halves.
+     *
+     * <p>The tree and the drawing widget are pointed at the new scene together, which is the whole
+     * point: the two halves only agree with each other because they share one scene, and a host that
+     * swapped one without the other would be left with a tree of the previous part. The widgets, the
+     * layout and the OpenGL context all stay as they are, so opening another file costs a geometry
+     * upload rather than a rebuilt view. The camera starts fresh, since a pose chosen to frame the
+     * old part says nothing about the new one.</p>
+     *
+     * @param scene the scene to show from now on
+     */
+    public void setScene(RenderScene scene) {
+        RenderScene next = java.util.Objects.requireNonNull(scene, "scene");
+        sceneGraph.setScene(next);
+        viewer.setScene(next);
+    }
 }

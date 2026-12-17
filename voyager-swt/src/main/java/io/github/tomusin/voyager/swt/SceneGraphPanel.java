@@ -55,7 +55,7 @@ public final class SceneGraphPanel extends Composite {
     /** Move steps offered to the host, in model units. A spinner would do, but SWT's is integer-only. */
     private static final String[] MOVE_STEPS = {"0.1", "0.5", "1", "5", "25", "100"};
 
-    private final RenderScene scene;
+    private RenderScene scene;
     private final Consumer<RenderScene.Change> changeListener;
 
     private Tree tree;
@@ -128,6 +128,30 @@ public final class SceneGraphPanel extends Composite {
     /** The scene being shown. */
     public RenderScene scene() {
         return scene;
+    }
+
+    /**
+     * Shows {@code scene} instead of the scene the panel was built with.
+     *
+     * <p>The tree is rebuilt from the new scene and the listener moves over with it, so a host that
+     * swaps the part being drawn keeps one panel for all of them. The old scene is left alone and the
+     * new one starts with the tree collapsed to its roots.</p>
+     *
+     * @param scene the scene to show from now on
+     * @throws IllegalStateException when the panel has been disposed
+     */
+    public void setScene(RenderScene scene) {
+        if (isDisposed()) {
+            throw new IllegalStateException("This scene graph panel has been disposed");
+        }
+        RenderScene next = java.util.Objects.requireNonNull(scene, "scene");
+        if (next == this.scene) {
+            return;
+        }
+        this.scene.removeListener(changeListener);
+        this.scene = next;
+        next.addListener(changeListener);
+        refreshTree();
     }
 
     /**

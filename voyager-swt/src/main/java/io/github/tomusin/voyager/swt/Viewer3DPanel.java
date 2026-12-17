@@ -76,7 +76,7 @@ public final class Viewer3DPanel extends Canvas
      */
     private static final int DEPTH_MODIFIER = SWT.SHIFT;
 
-    private final RenderScene scene;
+    private RenderScene scene;
     private final RendererFactory factory;
 
     private GlContext context;
@@ -179,6 +179,49 @@ public final class Viewer3DPanel extends Canvas
      */
     public RendererHandle renderer() {
         return renderer;
+    }
+
+    /**
+     * Draws {@code scene} instead of the scene the widget was built with.
+     *
+     * <p>This is what a host that opens one file after another wants: the widget, its OpenGL context
+     * and everything wired to it — the mouse gestures, the layout, any tree showing the same scene —
+     * stay in place while the part being drawn changes underneath. The old scene is not closed or
+     * cleared; a host that built it keeps it. Nothing is asked of the new scene beyond what a
+     * constructor would ask.</p>
+     *
+     * <p>The renderer goes with the old scene, because it holds GPU objects for that scene's meshes
+     * and a draw list built from it. It is replaced here, on the same context, so the switch costs an
+     * upload rather than a new context. The camera starts fresh: a pose chosen to frame the previous
+     * part says nothing about this one, so the next frame frames the new scene on its own.</p>
+     *
+     * @param scene the scene to draw from now on
+     * @throws IllegalStateException when the widget has been disposed
+     */
+    public void setScene(RenderScene scene) {
+        if (isDisposed()) {
+            throw new IllegalStateException("This viewer has been disposed");
+        }
+        RenderScene next = java.util.Objects.requireNonNull(scene, "scene");
+        if (next == this.scene) {
+            return;
+        }
+        this.scene = next;
+        if (renderer != null) {
+            context.makeCurrent();
+            renderer.close();
+            surface.close();
+            surface = new CanvasSurface(context);
+            renderer = factory.create(next, surface);
+            // The draw options live on the handle, which was just replaced, while the panel keeps the
+            // mirror the key shortcuts flip. Carrying the mirror over is what keeps a part that was
+            // showing edges still showing edges after the swap.
+            renderer.setFaces(faces);
+            renderer.setEdges(edges);
+            renderer.setVertices(vertices);
+            renderer.setCoordinateColors(coordinateColors);
+        }
+        requestRedraw();
     }
 
     /** Whether the widget has an OpenGL context and can draw. */
