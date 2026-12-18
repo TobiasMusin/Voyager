@@ -390,8 +390,8 @@ class CameraTest {
             }
             // The box's reach along the view axis is never more than its longest side, so the nearest
             // face is at least one extent short of the pivot and the furthest is at most one extent
-            // past it.
-            assertTrue(camera.nearDistance() <= distance - extent,
+            // past it. The plane may tuck in towards that face, but never past it.
+            assertTrue(camera.nearDistance() <= distance - reachTowardsViewer(camera, extent, extent, extent),
                     "the near plane cut into the scene at a distance of " + distance);
             assertTrue(camera.farDistance() >= distance + extent,
                     "the far plane stopped short of the scene at a distance of " + distance);
@@ -415,6 +415,80 @@ class CameraTest {
         float far = camera.farDistance();
         assertTrue(near > 0.0f && Float.isFinite(near), "the near plane collapsed at the closest zoom");
         assertTrue(far > near && Float.isFinite(far), "the depth range collapsed at the closest zoom");
+    }
+
+    /**
+     * A thin assembly fitted to the window leaves the eye several extents away from its nearest
+     * surface. A near plane a fixed fraction of that distance sits in the empty air well in front of
+     * the part, and the little precision left over is shared by every surface of the part, which shows
+     * up as surfaces flickering over each other while the view turns. The plane has to follow the box.
+     */
+    @Test
+    void theNearPlaneTracksTheNearestGeometryRatherThanTheDistance() {
+        // A plate a metre across and a millimetre thick, seen from the default pose.
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 1000.0f, 1000.0f, 1000.0f, 1.0f);
+        camera.fitAll(1.6f);
+
+        float distance = camera.distance();
+        float near = camera.nearDistance();
+        float far = camera.farDistance();
+        // The box leans towards the viewer, so the nearest point of the part is that much closer than
+        // the pivot. Everything in the empty air in front of it is guaranteed to hold nothing.
+        float gap = distance - reachTowardsViewer(camera, 1000.0f, 1000.0f, 1.0f);
+
+        assertTrue(near <= gap, "the near plane cut the nearest corner off: distance " + distance
+                + ", near " + near + ", nearest geometry at " + gap);
+        assertTrue(near > 0.9f * gap,
+                "the near plane left most of the empty air in front of the part: distance " + distance
+                        + ", near " + near + ", nearest geometry at " + gap);
+        // The whole point of the tighter plane: the depth buffer is spent on the part rather than on
+        // the empty air between the eye and it.
+        assertTrue(far - near < 0.75f * far, "the depth range is still dominated by empty space: "
+                + "near " + near + ", far " + far);
+    }
+
+    /**
+     * Tucking the plane in must never cut a corner off a box the eye is outside of, at any window shape
+     * or orientation. A corner behind the near plane projects to nothing, which is exactly the symptom
+     * the tighter plane is meant to avoid.
+     */
+    @Test
+    void aTighterNearPlaneStillLeavesTheFramedBoxInFrontOfIt() {
+        for (float aspect : new float[] {0.5f, 1.0f, 2.5f}) {
+            for (float[] pose : new float[][] {{0.0f, 0.0f}, {25.0f, -35.0f}, {70.0f, 130.0f}}) {
+                for (float[] size : new float[][] {{1000.0f, 1000.0f, 1.0f}, {1.0f, 1000.0f, 1000.0f},
+                        {12.0f, 4.0f, 12.0f}}) {
+                    Camera camera = new Camera();
+                    camera.frame(0.0f, 0.0f, 0.0f, 1000.0f, size[0], size[1], size[2]);
+                    camera.rotateBy(pose[0], pose[1]);
+                    camera.fitAll(aspect);
+
+                    Matrix4f clip = camera.projectionMatrix(new Matrix4f(), aspect)
+                            .mul(camera.viewMatrix(new Matrix4f()));
+                    for (int corner = 0; corner < 8; corner++) {
+                        float x = ((corner & 1) == 0 ? -size[0] : size[0]) * 0.5f;
+                        float y = ((corner & 2) == 0 ? -size[1] : size[1]) * 0.5f;
+                        float z = ((corner & 4) == 0 ? -size[2] : size[2]) * 0.5f;
+                        org.joml.Vector4f p = clip.transform(new org.joml.Vector4f(x, y, z, 1.0f));
+                        assertTrue(p.w > 0.0f, "a corner was cut at aspect " + aspect + " pose "
+                                + pose[0] + "," + pose[1] + " size " + size[0] + "," + size[1] + ","
+                                + size[2]);
+                    }
+                }
+            }
+        }
+    }
+
+    /** A scene with no size at all still has to answer with a usable depth range. */
+    @Test
+    void theNearPlaneStaysUsableOnADegenerateScene() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+
+        float near = camera.nearDistance();
+        assertTrue(near > 0.0f && Float.isFinite(near), "an unmeasured scene collapsed the near plane");
+        assertTrue(camera.farDistance() > near, "an unmeasured scene collapsed the depth range");
     }
 
     /**
@@ -688,6 +762,18 @@ class CameraTest {
     private static org.joml.Vector3f screenUp(Camera camera) {
         org.joml.Matrix4f view = camera.viewMatrix(new org.joml.Matrix4f());
         return new org.joml.Vector3f(view.m01(), view.m11(), view.m21()).normalize();
+    }
+
+    /**
+     * How far an axis-aligned box of these sizes leans towards the viewer, measured along the view
+     * axis from the pivot. The view matrix maps world directions onto camera axes, so its third column
+     * is the camera's z axis in world coordinates, and the box's worst corner projects to half the sum
+     * of the sizes' magnitudes onto that axis.
+     */
+    private static float reachTowardsViewer(Camera camera, float sizeX, float sizeY, float sizeZ) {
+        org.joml.Matrix4f view = camera.viewMatrix(new org.joml.Matrix4f());
+        return 0.5f * (Math.abs(view.m02() * sizeX) + Math.abs(view.m12() * sizeY)
+                + Math.abs(view.m22() * sizeZ));
     }
 
     /**

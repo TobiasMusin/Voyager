@@ -68,17 +68,25 @@ public final class Camera {
     public static final float FIT_MARGIN = 1.06f;
 
     /**
-     * How close the near plane may come, as a fraction of the shorter of the camera's distance and
-     * the scene's extent.
+     * The near plane's fallback, as a fraction of the camera's distance, for when the eye has moved
+     * inside the enclosing box.
      *
-     * <p>A plane measured only against the distance is the wrong shape for a model: zoom in on one
-     * bolt of a car and the distance collapses to the bolt's size while the rest of the car is still
-     * in the picture, so a near plane of one hundredth of the distance ends up far inside the part
-     * and the far plane, ten distances away, never reaches its back. Tying the near plane to the
-     * scene's extent as well keeps it outside whatever is being drawn, and lets the far plane sit just
-     * behind the model rather than at an arbitrary multiple.</p>
+     * <p>Once the eye is among the geometry no plane can avoid cutting something, so the plane stops
+     * tracking the box and merely keeps the depth range from collapsing to nothing. The same fraction
+     * is what {@link #fitAll(float)} uses to guarantee that a corner leaning towards the eye still
+     * clears the plane.</p>
      */
     public static final float NEAR_PLANE_FRACTION = 0.002f;
+
+    /**
+     * How much of the empty space in front of the enclosing box the near plane keeps.
+     *
+     * <p>Measured along the view axis, the box's nearest point is this fraction of its own reach short
+     * of the plane. Depth precision is spent between the two planes, so a plane parked a fixed fraction
+     * of the distance away wastes most of it on the empty air in front of a thin part, and the surfaces
+     * of the part then flicker over each other as the view turns.</p>
+     */
+    public static final float NEAR_PLANE_SLACK = 0.02f;
 
     /**
      * How much room past the pivot the far plane leaves, as a multiple of the scene's extent.
@@ -282,9 +290,10 @@ public final class Camera {
             float towards = rotation.m02() * wx + rotation.m12() * wy + rotation.m22() * wz;
             required = Math.max(required, Math.max(Math.abs(x) / (aspect * tanVertical),
                     Math.abs(y) / tanVertical) * FIT_MARGIN + towards);
-            // The near plane sits at a fraction of the distance once the eye is among the geometry,
-            // so a corner leaning towards the eye must still stay behind it.
-            required = Math.max(required, towards / (1.0f - NEAR_PLANE_FRACTION));
+            // The near plane tracks the box rather than the distance, so a corner leaning towards the
+            // eye is only NEAR_PLANE_SLACK of the box's own reach from the plane at any zoom. Pulling
+            // back by that much keeps the corner behind the plane however far in the fit went.
+            required = Math.max(required, towards / (1.0f - NEAR_PLANE_SLACK));
         }
         zoom = clampZoom(required / extent);
     }
@@ -535,22 +544,55 @@ public final class Camera {
     }
 
     /**
-     * The near plane, chosen so that zooming in cannot cut the model open.
+     * The near plane, tucked in close behind whatever of the scene is nearest the eye.
      *
      * <p>A plane measured only against the distance is the wrong shape: zoomed in, the distance
      * shrinks to the size of the detail being inspected while the rest of the part is still in the
      * picture, and a plane a fixed fraction of that distance ends up inside the geometry. So the
      * plane is pulled back whenever the whole enclosing box still lies in front of it, and only
      * approaches the eye once the eye has moved into the box.</p>
+     *
+     * <p>Pulling it back is worth just as much as keeping it out: a thin assembly fitted to the window
+     * has the eye several extents away from its nearest surface, and a plane a fixed fraction of that
+     * distance spends most of the depth buffer on empty air. The surfaces left over share the rest, and
+     * z-fighting looks like the part is being cut open whenever the view turns.</p>
      */
     public float nearDistance() {
         float d = distance();
-        // The box's reach along the view axis is never more than its longest side, so anything closer
-        // than this is guaranteed empty space. Halving it leaves room for an orbit that swings a
-        // corner closer.
-        float empty = d - Math.max(extent, DrawList.MINIMUM_EXTENT);
-        float limit = empty > DrawList.MINIMUM_EXTENT ? empty * 0.5f : d * NEAR_PLANE_FRACTION;
-        return Math.max(DrawList.MINIMUM_EXTENT, Math.min(d * 0.05f, limit));
+        // The empty air between the eye and the nearest point of the box. Everything in front of that
+        // point is guaranteed to hold nothing, so the plane belongs at its far edge.
+        float gap = d - reachTowardsViewer();
+        if (gap <= DrawList.MINIMUM_EXTENT) {
+            // The eye has moved among the geometry, so no plane can avoid cutting something. A fraction
+            // of the distance keeps the depth range sane instead of collapsing it to nothing.
+            return Math.max(DrawList.MINIMUM_EXTENT, d * NEAR_PLANE_FRACTION);
+        }
+        return Math.max(DrawList.MINIMUM_EXTENT, gap * (1.0f - NEAR_PLANE_SLACK));
+    }
+
+    /**
+     * How far the enclosing box leans towards the viewer, measured along the view axis from the pivot
+     * and never more than the box's own reach.
+     *
+     * <p>The box is axis-aligned in the world, so its nearest point along the view axis is half the
+     * projection of its sizes onto that axis: {@code 0.5 * (|sizeX·m02| + |sizeY·m12| + |sizeZ·m22|)},
+     * where the rotation matrix's third column is the camera's own z axis in world space. That is the
+     * exact worst corner, and cheaper and steadier than testing the eight of them, which would let the
+     * plane jump whenever a different corner took over. A camera that has never measured a scene has no
+     * box and answers zero, which leaves the plane where the distance alone puts it.</p>
+     */
+    private float reachTowardsViewer() {
+        if (extent <= 0.0f) {
+            return 0.0f;
+        }
+        // The angles are stored in degrees while joml works in radians, and the view matrix is the
+        // camera's orientation inverted, so this rotation is the one that maps world directions onto
+        // the camera's axes -- the same matrix fit() measures the box with.
+        Matrix4f rotation = new Matrix4f().identity()
+                .rotateX((float) Math.toRadians(rotationX))
+                .rotateY((float) Math.toRadians(rotationY));
+        return 0.5f * (Math.abs(rotation.m02() * sizeX) + Math.abs(rotation.m12() * sizeY)
+                + Math.abs(rotation.m22() * sizeZ));
     }
 
     /**
