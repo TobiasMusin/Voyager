@@ -67,6 +67,27 @@ public final class Camera {
      */
     public static final float FIT_MARGIN = 1.06f;
 
+    /**
+     * How close the near plane may come, as a fraction of the shorter of the camera's distance and
+     * the scene's extent.
+     *
+     * <p>A plane measured only against the distance is the wrong shape for a model: zoom in on one
+     * bolt of a car and the distance collapses to the bolt's size while the rest of the car is still
+     * in the picture, so a near plane of one hundredth of the distance ends up far inside the part
+     * and the far plane, ten distances away, never reaches its back. Tying the near plane to the
+     * scene's extent as well keeps it outside whatever is being drawn, and lets the far plane sit just
+     * behind the model rather than at an arbitrary multiple.</p>
+     */
+    public static final float NEAR_PLANE_FRACTION = 0.002f;
+
+    /**
+     * How much room past the pivot the far plane leaves, as a multiple of the scene's extent.
+     *
+     * <p>The enclosing box's diagonal is a little under its longest side, so one and a half extents
+     * clears every corner of the scene with slack for an explosion or a part the host moved.</p>
+     */
+    public static final float FAR_PLANE_EXTENTS = 1.5f;
+
     private Projection projection = new Projection.Perspective(FIELD_OF_VIEW_DEGREES);
     private FramingMode framingMode = FramingMode.AUTO;
     /** Reused by {@link #panBy(float, float, float)} so a drag allocates nothing. */
@@ -261,9 +282,9 @@ public final class Camera {
             float towards = rotation.m02() * wx + rotation.m12() * wy + rotation.m22() * wz;
             required = Math.max(required, Math.max(Math.abs(x) / (aspect * tanVertical),
                     Math.abs(y) / tanVertical) * FIT_MARGIN + towards);
-            // The near plane sits at one hundredth of the distance, so a corner leaning towards the
-            // eye must still stay behind it.
-            required = Math.max(required, towards / 0.99f);
+            // The near plane sits at a fraction of the distance once the eye is among the geometry,
+            // so a corner leaning towards the eye must still stay behind it.
+            required = Math.max(required, towards / (1.0f - NEAR_PLANE_FRACTION));
         }
         zoom = clampZoom(required / extent);
     }
@@ -513,12 +534,35 @@ public final class Camera {
         return requestedDistance > 0.0f ? requestedDistance : 1.0f;
     }
 
+    /**
+     * The near plane, chosen so that zooming in cannot cut the model open.
+     *
+     * <p>A plane measured only against the distance is the wrong shape: zoomed in, the distance
+     * shrinks to the size of the detail being inspected while the rest of the part is still in the
+     * picture, and a plane a fixed fraction of that distance ends up inside the geometry. So the
+     * plane is pulled back whenever the whole enclosing box still lies in front of it, and only
+     * approaches the eye once the eye has moved into the box.</p>
+     */
     public float nearDistance() {
-        return distance() * 0.01f;
+        float d = distance();
+        // The box's reach along the view axis is never more than its longest side, so anything closer
+        // than this is guaranteed empty space. Halving it leaves room for an orbit that swings a
+        // corner closer.
+        float empty = d - Math.max(extent, DrawList.MINIMUM_EXTENT);
+        float limit = empty > DrawList.MINIMUM_EXTENT ? empty * 0.5f : d * NEAR_PLANE_FRACTION;
+        return Math.max(DrawList.MINIMUM_EXTENT, Math.min(d * 0.05f, limit));
     }
 
+    /**
+     * The far plane, which has to clear the whole scene rather than a multiple of the distance.
+     *
+     * <p>A multiple of the distance fails the moment the camera moves in: at a twentieth of the
+     * scene's size, ten distances still ends short of the geometry behind the pivot, and the back
+     * half of the part vanishes as soon as the view is turned.</p>
+     */
     public float farDistance() {
-        return distance() * 10.0f;
+        float d = distance();
+        return d + Math.max(FAR_PLANE_EXTENTS * Math.max(extent, DrawList.MINIMUM_EXTENT), d * 0.5f);
     }
 
     /** Fill the view matrix for the current pose. */

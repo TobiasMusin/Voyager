@@ -370,6 +370,54 @@ class CameraTest {
     }
 
     /**
+     * A depth range measured only against the camera's distance is the wrong shape for a model. Zoomed
+     * in, the distance shrinks to the size of the detail being inspected while the rest of the part is
+     * still in the picture, so the far plane stops short of the geometry behind the pivot and the back
+     * half of the part disappears the moment the view is turned. While the eye is outside the enclosing
+     * box, both planes have to stay outside it.
+     */
+    @Test
+    void zoomingInKeepsTheWholeSceneBetweenThePlanes() {
+        float extent = 100.0f;
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, extent);
+
+        for (int step = 0; step < 10; step++) {
+            camera.zoomBy(0.8f);
+            float distance = camera.distance();
+            if (distance <= extent) {
+                break;
+            }
+            // The box's reach along the view axis is never more than its longest side, so the nearest
+            // face is at least one extent short of the pivot and the furthest is at most one extent
+            // past it.
+            assertTrue(camera.nearDistance() <= distance - extent,
+                    "the near plane cut into the scene at a distance of " + distance);
+            assertTrue(camera.farDistance() >= distance + extent,
+                    "the far plane stopped short of the scene at a distance of " + distance);
+        }
+    }
+
+    /**
+     * Once the eye has moved among the geometry no plane can avoid cutting something, but the range
+     * still has to stay finite and ordered - a far plane derived from a distance alone can end up in
+     * front of the near plane at the closest zoom.
+     */
+    @Test
+    void theDepthRangeSurvivesTheClosestZoom() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 100.0f);
+        for (int step = 0; step < 12; step++) {
+            camera.zoomBy(0.5f);
+        }
+
+        float near = camera.nearDistance();
+        float far = camera.farDistance();
+        assertTrue(near > 0.0f && Float.isFinite(near), "the near plane collapsed at the closest zoom");
+        assertTrue(far > near && Float.isFinite(far), "the depth range collapsed at the closest zoom");
+    }
+
+    /**
      * The specular highlight is measured from the viewer, and a parallel projection has no eye to
      * measure from. The direction back to the viewer is the view axis, and it must be the exact
      * opposite of the way the camera looks - get this wrong and the highlight lands on the back of
