@@ -48,6 +48,8 @@ public class LSGDataSegment extends DataSegment{
 	
 	private static final Set<Integer> EMPTY_INT_SET = Set.of();
 	private static final String END_OF_ELEMENTS_SIGNIFIER = "{FFFFFFFF-FFFF-FFFF-FF-FF-FF-FF-FF-FF-FF-FF}";
+	/** Length field, GUID, base type byte and object ID of a logical element header. */
+	private static final int ELEMENT_HEADER_BYTES = 25;
 	ByteOrder fileByteOrder;
 
 	/** Root nodes of the scene graph (nodes that are not children of any other node) */
@@ -94,7 +96,9 @@ public class LSGDataSegment extends DataSegment{
 				int startIndex = 0;
 				Set<String> guidsUsed = new HashSet<>();
 				String lastGUID = "";
-				while (startIndex < decompressedLSGSegmentBuffer.capacity()) {
+				// The property table follows the last element, so a payload may end with fewer bytes
+				// than an element header needs. Peeking one then would run past the end.
+				while (startIndex + ELEMENT_HEADER_BYTES <= decompressedLSGSegmentBuffer.capacity()) {
 					LogicalElementHeaderRecord logicalElementHeaderRecord = ReadNodesFromBufferUtils.readLogicalElementHeader(decompressedLSGSegmentBuffer, startIndex);
 					if (!END_OF_ELEMENTS_SIGNIFIER.equals(logicalElementHeaderRecord.objectTypeID())){
 						String objectTypeID = logicalElementHeaderRecord.objectTypeID();
