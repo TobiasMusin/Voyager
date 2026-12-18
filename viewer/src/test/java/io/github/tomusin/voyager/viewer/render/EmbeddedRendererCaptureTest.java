@@ -174,6 +174,35 @@ class EmbeddedRendererCaptureTest {
         }
     }
 
+    /**
+     * A fit has to measure the scene as it is now. Rescaling a file and fitting straight away, with no
+     * draw in between, used to answer with the box from the last frame: the zoom stayed put while the
+     * geometry grew around it, and the eye ended up inside the part looking at inner faces.
+     */
+    @Test
+    void aFitAfterARescaleFramesTheSceneThatExistsNow() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface widget = new OffscreenSurface();
+                EmbeddedRenderer renderer = new EmbeddedRenderer(RenderScene.fromSession(SceneSession.of(snapshot)),
+                        widget)) {
+            widget.resize(120, 90);
+            renderer.draw();
+            renderer.fitAll();
+            float before = renderer.cameraPose().distance();
+            assertTrue(before > 0.0f, "a fitted view has a distance");
+
+            renderer.scene().setModelScale(1000.0f);
+            renderer.fitAll();
+            float after = renderer.cameraPose().distance();
+            // The scene is a thousand times larger, so a fit that measured it has moved a thousand
+            // times further out. A fit that measured the old box would leave this ratio at one.
+            float ratio = after / before;
+            assertTrue(ratio > 100.0f && ratio < 1000.0f * 10.0f,
+                    "the fit moved by " + ratio + "x for a 1000x rescale");
+        }
+    }
+
     @Test
     void aCaptureNeedsAPositiveSize() throws Exception {
         assumeTrue(haveContext());

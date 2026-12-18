@@ -108,12 +108,35 @@ final class EmbeddedRenderer implements RendererHandle {
     @Override
     public void fitAll() {
         // The renderer knows the viewport the last frame went into, which is what decides the fit.
+        frameScene();
         renderer.fitAll(camera);
     }
 
     @Override
     public void fitSelection() {
+        frameScene();
         renderer.fitSelection(camera, scene.selectedNode());
+    }
+
+    /**
+     * Lets the camera learn the scene's box before a fit measures against it.
+     *
+     * <p>A draw refreshes that box, but a host that rescales or turns the scene and fits straight away
+     * has not drawn since. Fitting the box from the last frame then answers a question about a scene
+     * that no longer exists: a millimetre file switched to metres grows a thousandfold around its
+     * pivot, and the unchanged zoom leaves the eye inside the part with nothing but inner faces in
+     * front of it.</p>
+     *
+     * <p>Only worth doing once there is a viewport, because a fit without one does nothing at all and
+     * a host that wires its buttons before the first paint expects them to leave the camera alone.</p>
+     */
+    private void frameScene() {
+        if (renderer.viewportAspect() <= 0.0f) {
+            return;
+        }
+        DrawList frame = DrawList.from(scene);
+        camera.frame(frame.centerX(), frame.centerY(), frame.centerZ(), frame.extent(),
+                frame.sizeX(), frame.sizeY(), frame.sizeZ());
     }
 
     @Override
