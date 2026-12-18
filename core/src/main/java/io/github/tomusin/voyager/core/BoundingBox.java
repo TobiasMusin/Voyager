@@ -32,6 +32,30 @@ public record BoundingBox(float minX, float minY, float minZ,
         return (minZ + maxZ) * 0.5f;
     }
 
+    /** Size along x. Zero for an empty box, negative when the box is inverted. */
+    public float sizeX() {
+        return maxX - minX;
+    }
+
+    /** Size along y. Zero for an empty box, negative when the box is inverted. */
+    public float sizeY() {
+        return maxY - minY;
+    }
+
+    /** Size along z. Zero for an empty box, negative when the box is inverted. */
+    public float sizeZ() {
+        return maxZ - minZ;
+    }
+
+    /**
+     * The longest side, which is what a camera sizes itself against: the number a scene's extent is
+     * measured in. Zero for a box that is a single point, and at or below zero for {@link #EMPTY},
+     * which is why callers that need a usable size check {@link #isValid()} first.
+     */
+    public float extent() {
+        return Math.max(sizeX(), Math.max(sizeY(), sizeZ()));
+    }
+
     /** Smallest box containing both boxes. */
     public BoundingBox merge(BoundingBox other) {
         return new BoundingBox(Math.min(minX, other.minX), Math.min(minY, other.minY),

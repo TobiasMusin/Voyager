@@ -15,6 +15,7 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
+import io.github.tomusin.voyager.core.BoundingBox;
 import io.github.tomusin.voyager.core.Light;
 import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.NodeId;
@@ -1351,6 +1352,63 @@ public final class RenderScene {
             collectVisibleGeometry(root, geometryNodes);
         }
         return geometryNodes;
+    }
+
+    /**
+     * The box around everything that would be drawn right now, in scene units.
+     *
+     * <p>This is the question a camera has to answer before it can place itself: how big is the thing,
+     * and where is its middle. A renderer only measures it as a by-product of assembling a frame, so a
+     * host that wants the answer before the first frame - to place a saved camera, to report a
+     * measurement, to decide what a "fit" would do - otherwise has to walk the tree and multiply the
+     * matrices itself.</p>
+     *
+     * <p>Hidden parts are left out, because that is what "what I can see" means; a part the user hid
+     * should not drag the framing with it. Moved parts count where they now sit, since the box is
+     * measured through the same matrices the draw uses.</p>
+     *
+     * @return the box, or {@link BoundingBox#EMPTY} when nothing visible holds geometry
+     */
+    public synchronized BoundingBox visibleGeometryBounds() {
+        BoundingBox bounds = BoundingBox.EMPTY;
+        for (RenderSceneNode node : visibleGeometryNodes()) {
+            RenderMesh mesh = node.mesh();
+            if (mesh == null) {
+                continue;
+            }
+            bounds = bounds.merge(boundsOf(mesh.positions(), modelTransform(node).storage()));
+        }
+        return bounds;
+    }
+
+    /**
+     * The box around {@code positions} as drawn under {@code model}, both column-major.
+     *
+     * <p>Done by hand rather than through a maths library because core carries no vector type: the
+     * three rows of the matrix are written out, which is the same arithmetic a shader applies.</p>
+     */
+    private static BoundingBox boundsOf(float[] positions, float[] model) {
+        float minX = Float.MAX_VALUE;
+        float minY = Float.MAX_VALUE;
+        float minZ = Float.MAX_VALUE;
+        float maxX = -Float.MAX_VALUE;
+        float maxY = -Float.MAX_VALUE;
+        float maxZ = -Float.MAX_VALUE;
+        for (int i = 0; i + 2 < positions.length; i += 3) {
+            float x = positions[i];
+            float y = positions[i + 1];
+            float z = positions[i + 2];
+            float wx = model[0] * x + model[4] * y + model[8] * z + model[12];
+            float wy = model[1] * x + model[5] * y + model[9] * z + model[13];
+            float wz = model[2] * x + model[6] * y + model[10] * z + model[14];
+            minX = Math.min(minX, wx);
+            minY = Math.min(minY, wy);
+            minZ = Math.min(minZ, wz);
+            maxX = Math.max(maxX, wx);
+            maxY = Math.max(maxY, wy);
+            maxZ = Math.max(maxZ, wz);
+        }
+        return new BoundingBox(minX, minY, minZ, maxX, maxY, maxZ);
     }
 
     /**
