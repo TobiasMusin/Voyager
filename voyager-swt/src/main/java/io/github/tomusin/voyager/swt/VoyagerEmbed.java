@@ -216,6 +216,36 @@ public final class VoyagerEmbed implements AutoCloseable {
     }
 
     /**
+     * Whether the widget has managed to start drawing. A host that reports its own health wants to
+     * know this: a viewer that never drew a frame is not broken because of something the host did,
+     * and saying so early beats a stack trace from the first call that needed a measurement.
+     *
+     * @return {@code true} once the widget has a renderer
+     */
+    public boolean isRealized() {
+        return view.viewer().isRealized();
+    }
+
+    /**
+     * Why the widget cannot draw, if it cannot.
+     *
+     * @return the reason, or {@code null} while there is nothing to report
+     */
+    public String failureReason() {
+        return view.viewer().failureReason();
+    }
+
+    /**
+     * Draws a frame straight away instead of queueing one, so a host can find out on the spot whether
+     * this viewer is able to draw at all.
+     *
+     * @return {@code true} if a frame was drawn
+     */
+    public boolean drawNow() {
+        return view.viewer().drawNow();
+    }
+
+    /**
      * Hides or shows the tree, leaving the drawing widget the whole width.
      *
      * @param show {@code true} to show the tree

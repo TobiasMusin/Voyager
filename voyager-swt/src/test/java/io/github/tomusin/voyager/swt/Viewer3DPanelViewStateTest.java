@@ -105,6 +105,20 @@ class Viewer3DPanelViewStateTest {
     }
 
     @Test
+    void askingForAFrameTellsTheHostWhetherTheViewCanDraw() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            Viewer3DPanel panel = new Viewer3DPanel(shell, openFixture(), new ViewerRendererFactory());
+
+            boolean drawn = panel.drawNow();
+
+            Assumptions.assumeTrue(panel.failureReason() == null,
+                    "no OpenGL context available here: " + panel.failureReason());
+            assertTrue(drawn, "a canvas the platform accepted still answered that it could not draw");
+            assertTrue(panel.isRealized(), "drawing a frame left the canvas reporting no renderer");
+        }
+    }
+
+    @Test
     void aCameraTheHostSetWinsOverTheOneGuessedFromTheScene() throws IOException {
         try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
             Viewer3DPanel panel = new Viewer3DPanel(shell, openFixture(), new ViewerRendererFactory());

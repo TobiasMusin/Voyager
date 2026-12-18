@@ -329,6 +329,17 @@ public final class Viewer3DPanel extends Canvas
         return failureReason;
     }
 
+    /**
+     * Draws a frame straight away instead of queueing one, so a host can find out on the spot whether
+     * this widget is able to draw at all.
+     *
+     * @return {@code true} if a frame was drawn
+     */
+    public boolean drawNow() {
+        drawFrame();
+        return renderer != null;
+    }
+
     /** Asks for another frame. Safe from any thread. */
     public void requestRedraw() {
         if (isDisposed()) {
