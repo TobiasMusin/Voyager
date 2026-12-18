@@ -53,12 +53,19 @@ public final class PlmxmlFile {
 
     /** Node type of a structure-file instance that only groups. Chosen so {@link LodSelector} never sees an LOD node. */
     static final String NODE_TYPE = "PLMXML_INSTANCE";
-    /** Node type of the definition a repeated instance points at. */
-    static final String PART_TYPE = "PLMXML_PART";
+    /**
+     * Node type of the definition a repeated instance points at. Public because a writer telling a
+     * branch apart from a geometry holder has to ask the same question the reader answered.
+     */
+    public static final String PART_TYPE = "PLMXML_PART";
     /** Node type of a node holding one tessellation copied out of a JT file. */
     static final String SHAPE_TYPE = "PLMXML_SHAPE";
-    /** Attribute naming the JT file a shape's tessellation was copied from. */
-    static final String SOURCE_ATTRIBUTE = "plmxml.geometrySource";
+    /**
+     * Attribute naming the JT file a shape's tessellation was copied from. Public because a writer
+     * deciding whether geometry can be reused rather than rewritten has to ask the same question the
+     * reader answered.
+     */
+    public static final String SOURCE_ATTRIBUTE = "plmxml.geometrySource";
 
     private PlmxmlFile() {
     }

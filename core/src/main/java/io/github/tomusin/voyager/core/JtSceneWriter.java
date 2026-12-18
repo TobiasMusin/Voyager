@@ -175,6 +175,70 @@ public final class JtSceneWriter {
         return writeSnapshot(snapshot, target, Map.of());
     }
 
+    /**
+     * Writes the shapes one branch of a scene carries, as a file of their own.
+     *
+     * <p>A structure file names geometry files rather than holding them, and it hangs every shape of
+     * a named file off the entry that names it. So a branch whose shapes were edited cannot point at
+     * the file they came from - that file still describes the old positions - and needs a file of its
+     * own holding exactly its own shapes. Those shapes are written relative to the branch, which lets
+     * the structure file keep naming the branch's own placement above them.</p>
+     *
+     * @param session the hub scene holding the edits
+     * @param branch  the node the shapes hang off, or null when they stand on their own
+     * @param shapes  the shapes to write, each taken from {@code session}
+     * @param target  the file to write
+     * @return what was written
+     * @throws IOException if the file cannot be written
+     */
+    public static Result writeShapes(SceneSession session, SceneSession.SceneNode branch,
+            List<SceneSession.SceneNode> shapes, Path target) throws IOException {
+        if (session == null) {
+            throw new IOException("no scene to write");
+        }
+        if (target == null) {
+            throw new IOException("no target file");
+        }
+        Matrix4x4f above = branch == null ? Matrix4x4f.IDENTITY : branch.fileWorldTransform();
+        if (above == null) {
+            above = Matrix4x4f.IDENTITY;
+        }
+        try {
+            above = above.inverted();
+        } catch (IllegalArgumentException singular) {
+            // A branch that collapses space has no placement to divide out, so the shapes keep the
+            // pose they have, which is at least the pose they are drawn with.
+            above = Matrix4x4f.IDENTITY;
+        }
+        List<Plan> plans = new ArrayList<>();
+        Plan root = new Plan(null, null, true);
+        root.elementType = NodeElementType.PARTITION_NODE;
+        root.name = "Voyager";
+        plans.add(root);
+        for (SceneSession.SceneNode shape : shapes == null ? List.<SceneSession.SceneNode>of() : shapes) {
+            NodeHandle handle = shape == null ? null : shape.fileNode();
+            if (handle == null || !handle.hasGeometry()) {
+                continue;
+            }
+            Matrix4x4f local = above.multiply(shape.worldTransform());
+            if (local.isIdentity()) {
+                local = null;
+            }
+            Plan plan = new Plan(handle, new NodeEditPatch(!shape.visible(), local), false);
+            plan.elementType = elementTypeOf(handle);
+            plan.name = handle.name();
+            plan.lodTier = handle.lodTier();
+            plan.lodSpan = handle.lodSpan();
+            plans.add(plan);
+            root.children.add(plan);
+        }
+        if (root.children.isEmpty()) {
+            throw new IOException("the scene has no shapes to write");
+        }
+        String identity = identityOf(session.snapshot()) + '|' + target.getFileName();
+        return writePlans(plans, target, identity);
+    }
+
     private static Result writeSnapshot(JtSnapshot snapshot, Path target, Map<Integer, NodeEditPatch> edits)
             throws IOException {
         if (snapshot == null) {
@@ -183,17 +247,22 @@ public final class JtSceneWriter {
         if (target == null) {
             throw new IOException("no target file");
         }
-        ByteOrder order = ByteOrder.LITTLE_ENDIAN;
         List<Plan> plans = plan(snapshot, edits);
         if (plans.isEmpty()) {
             throw new IOException("the scene has no nodes to write");
         }
+        return writePlans(plans, target, identityOf(snapshot));
+    }
+
+    /** Encodes a planned scene and writes it. */
+    private static Result writePlans(List<Plan> plans, Path target, String identity) throws IOException {
+        ByteOrder order = ByteOrder.LITTLE_ENDIAN;
         List<String> skipped = new ArrayList<>();
         measure(plans, skipped);
         synthesizeShapes(plans, order, skipped);
         Keys keys = allocateIds(plans);
 
-        String lsgGuid = JtGuid.deterministic(identityOf(snapshot), SALT_LSG);
+        String lsgGuid = JtGuid.deterministic(identity, SALT_LSG);
         byte[] payload = buildLsgPayload(plans, keys, order);
         byte[] lsg = compress(payload, lsgGuid, order);
 
@@ -207,7 +276,7 @@ public final class JtSceneWriter {
         // A file whose table of contents holds nothing but the scene graph is refused outright by
         // the reference reader, so every authored file also carries the info segment that names this
         // writer. It is the segment the format added for exactly this purpose.
-        extras.add(writeInfoSegment(identityOf(snapshot), order));
+        extras.add(writeInfoSegment(identity, order));
         byte[] file = assembleFile(lsg, lsgGuid, extras, order);
         if (target.getParent() != null) {
             Files.createDirectories(target.getParent());
