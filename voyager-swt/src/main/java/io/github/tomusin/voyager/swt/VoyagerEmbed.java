@@ -235,45 +235,50 @@ public final class VoyagerEmbed implements AutoCloseable {
     }
 
     /**
-     * @return the camera in the host's own notation, distances in scene units
+     * @return the camera in the host's own notation, distances in scene units; never null, because a
+     *         view that has not drawn yet answers with the camera its first frame would build
      */
     public CameraPose cameraPose() {
-        return requireRenderer().cameraPose();
+        return view.viewer().cameraPose();
     }
 
     /**
      * @return how the scene is being flattened right now
      */
     public Projection projection() {
-        return requireRenderer().projection();
+        return view.viewer().projection();
     }
 
     /**
      * @return who owns the camera at the moment
      */
     public FramingMode framingMode() {
-        return requireRenderer().framingMode();
+        return view.viewer().framingMode();
     }
 
     /**
      * Says who owns the camera. {@link FramingMode#AUTO} reframes on every draw.
      *
+     * <p>Said before the widget has been shown, it still counts: the widget remembers it and says it
+     * again to the renderer that the first frame brings.</p>
+     *
      * @param mode the framing to use
      */
     public void setFramingMode(FramingMode mode) {
-        requireRenderer().setFramingMode(mode);
-        view.viewer().requestRedraw();
+        view.viewer().setFramingMode(mode);
     }
 
     /**
      * Puts the camera where the host asked, and stops reframing it.
      *
+     * <p>The distance is in scene units and the renderer only learns the scene's size from the first
+     * frame, so a camera set at startup is held until that frame rather than being framed away.</p>
+     *
      * @param pose       the camera
      * @param projection the projection, or {@code null} to leave it alone
      */
     public void setCamera(CameraPose pose, Projection projection) {
-        requireRenderer().setCamera(pose, projection);
-        view.viewer().requestRedraw();
+        view.viewer().setCamera(pose, projection);
     }
 
     /**
@@ -283,9 +288,7 @@ public final class VoyagerEmbed implements AutoCloseable {
      * @param projection the projection to use
      */
     public void setProjection(Projection projection) {
-        RendererHandle renderer = requireRenderer();
-        renderer.setCamera(renderer.cameraPose(), projection);
-        view.viewer().requestRedraw();
+        view.viewer().setProjection(projection);
     }
 
     /**
@@ -572,8 +575,7 @@ public final class VoyagerEmbed implements AutoCloseable {
      * @param alpha in [0,1]
      */
     public void setBackgroundColor(float red, float green, float blue, float alpha) {
-        requireRenderer().setBackgroundColor(red, green, blue, alpha);
-        view.viewer().requestRedraw();
+        view.viewer().setBackgroundColor(red, green, blue, alpha);
     }
 
     /**
@@ -601,20 +603,36 @@ public final class VoyagerEmbed implements AutoCloseable {
      * writes the result wherever it likes and hands it back to {@link #apply(PlmxmlViewState)} on
      * the next start.
      *
+     * <p>The camera comes from the drawing widget rather than from the renderer directly, so asking
+     * before the first frame still answers: a camera the host set at startup is worth saving even
+     * though nothing has been drawn from it yet.</p>
+     *
      * @return the view state
      */
     public PlmxmlViewState viewState() {
-        return PlmxmlViewStateBridge.read(scene, view.viewer().renderer());
+        Viewer3DPanel viewer = view.viewer();
+        return PlmxmlViewStateBridge.read(scene, viewer.cameraPose(), viewer.projection());
     }
 
     /**
      * Puts back what was saved. Empty fields are skipped, so a state that only holds a camera
      * leaves lights and orientation as they are.
      *
+     * <p>The camera goes to the drawing widget, which holds it until a renderer exists to be driven
+     * by it, so restoring a view at startup works whether or not the widget has been shown.</p>
+     *
      * @param state the saved state
      */
     public void apply(PlmxmlViewState state) {
+        if (state == null) {
+            return;
+        }
         PlmxmlViewStateBridge.apply(scene, view.viewer().renderer(), state);
+        if (state.pose() != null) {
+            view.viewer().setCamera(state.pose(), state.projection());
+        } else if (state.projection() != null) {
+            view.viewer().setProjection(state.projection());
+        }
         view.viewer().requestRedraw();
     }
 
@@ -629,17 +647,22 @@ public final class VoyagerEmbed implements AutoCloseable {
     }
 
     /**
-     * The renderer, once there is one. Before the first frame the widget has no context, so a host
-     * that calls this too early is told what went wrong rather than handed a {@code null} to
-     * dereference.
+     * The renderer, once there is one. Only the calls that measure something against a frame drawn
+     * need it: a pan is worth a distance because a pixel of a particular window is worth a particular
+     * distance, so there is nothing to answer before the first frame. Everything that is merely view
+     * state — the draw options, the background, the camera — is held by the widget instead and never
+     * comes through here.
      */
     private RendererHandle requireRenderer() {
         RendererHandle renderer = view.viewer().renderer();
         if (renderer == null) {
-            String reason = view.viewer().failureReason();
-            throw new IllegalStateException("The viewer has not drawn a frame yet"
-                    + (reason == null ? "" : ": " + reason));
+            throw new IllegalStateException(notDrawnYet());
         }
         return renderer;
+    }
+
+    private String notDrawnYet() {
+        String reason = view.viewer().failureReason();
+        return "The viewer has not drawn a frame yet" + (reason == null ? "" : ": " + reason);
     }
 }

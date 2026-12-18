@@ -45,13 +45,25 @@ public final class PlmxmlViewStateBridge {
      * @return der Zustand, der sich in eine Datei schreiben lässt
      */
     public static PlmxmlViewState read(RenderScene scene, RendererHandle renderer) {
+        return read(scene,
+                renderer == null ? null : renderer.cameraPose(),
+                renderer == null ? null : renderer.projection());
+    }
+
+    /**
+     * Fragt ab, was gerade zu sehen ist, mit einer Kamera, die der Aufrufer schon hält.
+     *
+     * <p>Die Variante für einen Wirt, dessen Kamera nicht (oder noch nicht) auf einem Renderer
+     * liegt: eine SWT-Oberfläche merkt sich eine gesetzte Kamera, bis der erste Frame eine Größe
+     * hat, auf die sich eine Distanz in Einheiten der Szene beziehen kann.</p>
+     *
+     * @param scene      die Szene
+     * @param pose       die Kamera, oder {@code null} wenn keine bekannt ist
+     * @param projection die Projektion, oder {@code null} wenn keine bekannt ist
+     * @return der Zustand, der sich in eine Datei schreiben lässt
+     */
+    public static PlmxmlViewState read(RenderScene scene, CameraPose pose, Projection projection) {
         RenderSceneNode root = onlyRoot(scene);
-        CameraPose pose = null;
-        Projection projection = null;
-        if (renderer != null) {
-            pose = renderer.cameraPose();
-            projection = renderer.projection();
-        }
         return new PlmxmlViewState(
                 root == null ? null : root.hostId(),
                 root == null ? null : root.pathId(),

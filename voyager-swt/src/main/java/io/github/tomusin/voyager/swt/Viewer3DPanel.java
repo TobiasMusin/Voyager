@@ -13,8 +13,13 @@ import org.eclipse.swt.widgets.Canvas;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Event;
 
+import io.github.tomusin.voyager.core.BoundingBox;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
+import io.github.tomusin.voyager.core.render.CameraPose;
+import io.github.tomusin.voyager.core.render.FramingMode;
+import io.github.tomusin.voyager.core.render.OrbitPose;
+import io.github.tomusin.voyager.core.render.Projection;
 import io.github.tomusin.voyager.core.render.RenderCapture;
 import io.github.tomusin.voyager.core.render.RendererFactory;
 import io.github.tomusin.voyager.core.render.RendererHandle;
@@ -76,6 +81,13 @@ public final class Viewer3DPanel extends Canvas
      */
     private static final int DEPTH_MODIFIER = SWT.SHIFT;
 
+    /**
+     * The distance a camera keeps before it has measured anything, which is the distance a renderer
+     * reports for a scene with no geometry. A view whose scene is empty answers with it so that the
+     * answer never depends on whether a renderer happens to exist yet.
+     */
+    private static final float UNMEASURED_DISTANCE = 1.0f;
+
     private RenderScene scene;
     private final RendererFactory factory;
 
@@ -104,6 +116,31 @@ public final class Viewer3DPanel extends Canvas
     private boolean edges;
     private boolean vertices;
     private boolean coordinateColors;
+    /**
+     * The clear colour the host asked for, or {@code null} for the renderer's own default. Held here
+     * rather than only on the handle so a request made before the first frame, or before a scene
+     * swap, is not lost.
+     */
+    private float[] background;
+    /**
+     * The framing the host asked for, or {@code null} to leave the renderer's choice alone. A handle
+     * is built with automatic framing, so a host that says "I own the camera" before the widget has
+     * been shown would otherwise have that said to it twice: once now, once again when the first
+     * frame arrives.
+     */
+    private FramingMode framing;
+    /**
+     * A camera the host chose, kept until a renderer exists to be driven by it.
+     *
+     * <p>A handle cannot place a camera on its own: the distance a host asks for is in scene units,
+     * and the renderer only learns how big the scene is from the first frame it draws. The camera
+     * module holds the requested distance until then (see
+     * {@link RendererHandle#setCamera(CameraPose, Projection)}), so the pose is handed over as soon
+     * as there is a handle to hand it to and takes effect the moment the scene has a size.</p>
+     */
+    private CameraPose camera;
+    /** How the scene is flattened, or {@code null} for the renderer's default. */
+    private Projection projection;
 
     /**
      * Creates the view over {@code scene}, taking the renderer from the first
@@ -182,6 +219,68 @@ public final class Viewer3DPanel extends Canvas
     }
 
     /**
+     * The camera the view is showing, or will show once it can.
+     *
+     * <p>With no renderer yet and no camera the host chose, the answer is the camera the first frame
+     * would build: the middle of what is on screen, at the starting angles, far enough back to hold it
+     * at the default zoom. A host that asks about its camera before the widget has been shown therefore
+     * gets the picture it is about to get rather than a failure, which matters because a camera is
+     * usually asked for in order to be nudged and set back.</p>
+     *
+     * @return the camera, which is never null: a scene with no geometry is looked at from the default
+     *         distance, and the frame that brings geometry replaces it
+     */
+    public CameraPose cameraPose() {
+        if (renderer != null) {
+            return renderer.cameraPose();
+        }
+        return camera != null ? camera : startingPose();
+    }
+
+    /**
+     * The camera a renderer would be holding on its first draw.
+     *
+     * <p>The framing a renderer applies on frame one is the centre of the geometry it measured, at the
+     * starting angles, at {@link OrbitPose#DEFAULT_ZOOM} times the longest side of that geometry.
+     * Reproducing that here keeps "where is the camera" answerable before the first frame without
+     * asking a renderer to measure something it has never seen.</p>
+     *
+     * <p>A scene with no geometry is answered the way a renderer answers it: looked at from the origin
+     * at a unit distance, because there is no size to be framed at. The frame that brings geometry
+     * replaces both the pivot and the distance.</p>
+     */
+    private CameraPose startingPose() {
+        BoundingBox bounds = scene.visibleGeometryBounds();
+        if (!bounds.isValid()) {
+            return new CameraPose(0.0f, 0.0f, 0.0f, UNMEASURED_DISTANCE,
+                    CameraPose.DEFAULT_ROTATION_X, CameraPose.DEFAULT_ROTATION_Y);
+        }
+        float extent = bounds.extent();
+        return new CameraPose(bounds.centerX(), bounds.centerY(), bounds.centerZ(),
+                extent > 0.0f ? OrbitPose.DEFAULT_ZOOM * extent : UNMEASURED_DISTANCE,
+                CameraPose.DEFAULT_ROTATION_X, CameraPose.DEFAULT_ROTATION_Y);
+    }
+
+    /**
+     * How the scene is being flattened, or {@code null} when nobody has said yet and no renderer exists
+     * to answer.
+     */
+    public Projection projection() {
+        return renderer != null ? renderer.projection() : projection;
+    }
+
+    /**
+     * Who owns the camera, or {@code null} when nobody has said yet and no renderer exists to answer.
+     * Handing over a camera counts as saying so.
+     */
+    public FramingMode framingMode() {
+        if (renderer != null) {
+            return renderer.framingMode();
+        }
+        return framing != null ? framing : (camera != null ? FramingMode.MANUAL : null);
+    }
+
+    /**
      * Draws {@code scene} instead of the scene the widget was built with.
      *
      * <p>This is what a host that opens one file after another wants: the widget, its OpenGL context
@@ -192,8 +291,10 @@ public final class Viewer3DPanel extends Canvas
      *
      * <p>The renderer goes with the old scene, because it holds GPU objects for that scene's meshes
      * and a draw list built from it. It is replaced here, on the same context, so the switch costs an
-     * upload rather than a new context. The camera starts fresh: a pose chosen to frame the previous
-     * part says nothing about this one, so the next frame frames the new scene on its own.</p>
+     * upload rather than a new context. Everything the host configured on the view — the draw options,
+     * the background, the framing mode and a camera it chose itself — is replayed onto the new
+     * renderer, because none of it says anything about which part is being drawn. A camera the host
+     * never chose is not replayed: the next frame frames the new scene on its own.</p>
      *
      * @param scene the scene to draw from now on
      * @throws IllegalStateException when the widget has been disposed
@@ -213,13 +314,7 @@ public final class Viewer3DPanel extends Canvas
             surface.close();
             surface = new CanvasSurface(context);
             renderer = factory.create(next, surface);
-            // The draw options live on the handle, which was just replaced, while the panel keeps the
-            // mirror the key shortcuts flip. Carrying the mirror over is what keeps a part that was
-            // showing edges still showing edges after the swap.
-            renderer.setFaces(faces);
-            renderer.setEdges(edges);
-            renderer.setVertices(vertices);
-            renderer.setCoordinateColors(coordinateColors);
+            applyViewState();
         }
         requestRedraw();
     }
@@ -246,21 +341,27 @@ public final class Viewer3DPanel extends Canvas
         });
     }
 
+    /** Show or hide the shaded triangles. */
     public void setFaces(boolean enabled) {
+        this.faces = enabled;
         if (renderer != null) {
             renderer.setFaces(enabled);
             requestRedraw();
         }
     }
 
+    /** Show or hide the triangle edges. */
     public void setEdges(boolean enabled) {
+        this.edges = enabled;
         if (renderer != null) {
             renderer.setEdges(enabled);
             requestRedraw();
         }
     }
 
+    /** Show or hide the vertices. */
     public void setVertices(boolean enabled) {
+        this.vertices = enabled;
         if (renderer != null) {
             renderer.setVertices(enabled);
             requestRedraw();
@@ -269,14 +370,89 @@ public final class Viewer3DPanel extends Canvas
 
     /** Colours geometry by its coordinates instead of shading it. */
     public void setCoordinateColors(boolean enabled) {
+        this.coordinateColors = enabled;
         if (renderer != null) {
             renderer.setCoordinateColors(enabled);
             requestRedraw();
         }
     }
 
+    /**
+     * Say what each frame is cleared to, alpha included.
+     *
+     * <p>Components are in [0,1]; see
+     * {@link RendererHandle#setBackgroundColor(float, float, float, float)} for what the alpha does.
+     * The colour is remembered by the widget, so asking for it before the widget has been shown, or
+     * before a scene swap, still takes effect.</p>
+     */
+    public void setBackgroundColor(float red, float green, float blue, float alpha) {
+        this.background = new float[] {red, green, blue, alpha};
+        if (renderer != null) {
+            renderer.setBackgroundColor(red, green, blue, alpha);
+            requestRedraw();
+        }
+    }
+
+    /**
+     * Says who owns the camera. {@link FramingMode#AUTO} reframes on every draw.
+     *
+     * <p>Remembered for the same reason the draw options are: a handle starts out framing itself, and
+     * a host that takes the camera over before the first frame means to keep it.</p>
+     */
+    public void setFramingMode(FramingMode mode) {
+        this.framing = java.util.Objects.requireNonNull(mode, "mode");
+        if (renderer != null) {
+            renderer.setFramingMode(mode);
+            requestRedraw();
+        }
+    }
+
+    /**
+     * Puts the camera where the host asked, and stops reframing it.
+     *
+     * <p>The pose is held until a renderer exists, and the renderer holds the distance until the first
+     * frame has told it how big the scene is, so a camera chosen at startup lands where the host meant
+     * it rather than being framed away.</p>
+     *
+     * @param pose       the camera
+     * @param projection the projection, or {@code null} to leave it alone
+     */
+    public void setCamera(CameraPose pose, Projection projection) {
+        this.camera = java.util.Objects.requireNonNull(pose, "pose");
+        if (projection != null) {
+            this.projection = projection;
+        }
+        if (renderer != null) {
+            renderer.setCamera(pose, projection);
+            requestRedraw();
+        }
+    }
+
+    /**
+     * Switches between perspective and orthographic.
+     *
+     * <p>An orthographic camera is sized by the height it shows, so a host switching projections is
+     * responsible for the height it asks for; {@link RendererHandle#setCamera(CameraPose, Projection)}
+     * explains the convention. Held until a renderer exists, like the camera itself.</p>
+     *
+     * @param projection the projection to use
+     */
+    public void setProjection(Projection projection) {
+        this.projection = java.util.Objects.requireNonNull(projection, "projection");
+        if (renderer != null) {
+            if (camera != null) {
+                renderer.setCamera(camera, projection);
+            } else {
+                renderer.setCamera(renderer.cameraPose(), projection);
+            }
+            requestRedraw();
+        }
+    }
+
     /** Frames the whole scene again, undoing every orbit and zoom. */
     public void resetView() {
+        this.camera = null;
+        this.framing = null;
         if (renderer != null) {
             renderer.resetView();
             requestRedraw();
@@ -386,7 +562,41 @@ public final class Viewer3DPanel extends Canvas
         context = created;
         surface = new CanvasSurface(context);
         renderer = factory.create(scene, surface);
+        applyViewState();
         return true;
+    }
+
+    /**
+     * Pushes everything the host configured on the view onto the renderer.
+     *
+     * <p>Called wherever a renderer appears: when the context is created, and when a scene swap
+     * replaces the handle. Draw options, background, camera and framing are view state — they say how
+     * the part is shown, not which part is shown — so they outlive both a late context and a file
+     * change, and a host that configured its viewer before showing it gets what it asked for.</p>
+     *
+     * <p>The camera goes before the framing mode on purpose. Handing over a camera implies that the
+     * host owns it, while {@link #setFramingMode(FramingMode)} is an explicit statement about who
+     * owns it, so an explicit statement has to be the last word.</p>
+     */
+    private void applyViewState() {
+        if (renderer == null) {
+            return;
+        }
+        renderer.setFaces(faces);
+        renderer.setEdges(edges);
+        renderer.setVertices(vertices);
+        renderer.setCoordinateColors(coordinateColors);
+        if (background != null) {
+            renderer.setBackgroundColor(background[0], background[1], background[2], background[3]);
+        }
+        if (camera != null) {
+            renderer.setCamera(camera, projection);
+        } else if (projection != null) {
+            renderer.setCamera(renderer.cameraPose(), projection);
+        }
+        if (framing != null) {
+            renderer.setFramingMode(framing);
+        }
     }
 
     /**
