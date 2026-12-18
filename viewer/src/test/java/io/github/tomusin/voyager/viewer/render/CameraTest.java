@@ -32,6 +32,66 @@ class CameraTest {
         }
     }
 
+    /**
+     * A host configures its view as soon as it creates it, which is before any geometry has told the
+     * camera how big the world is. Since a zoom is a multiple of the scene's size, the distance has to
+     * be held outright until the first frame can express it as a zoom.
+     */
+    @Test
+    void aPoseSetBeforeTheFirstFrameSurvivesTheFirstFrame() {
+        Camera camera = new Camera();
+        camera.setFramingMode(FramingMode.MANUAL);
+        camera.setPose(new CameraPose(10.0f, 20.0f, 30.0f, 250.0f, 25.0f, -35.0f));
+
+        assertEquals(250.0f, camera.distance(), 1e-4f, "no scale was known, so the distance had to be held");
+        assertEquals(0.0f, camera.extent(), "the camera claimed a scale it never measured");
+
+        camera.frame(0.0f, 0.0f, 0.0f, 100.0f, 100.0f, 40.0f, 10.0f);
+
+        assertEquals(250.0f, camera.distance(), 1e-3f, "the first frame threw away the distance the host set");
+        assertEquals(100.0f, camera.extent(), "the first frame did not learn the scene's size");
+        assertEquals(2.5f, camera.zoom(), 1e-4f, "the distance was not converted into a zoom");
+        assertEquals(10.0f, camera.pivotX(), "manual framing moved the pivot");
+    }
+
+    /** The same pose has to answer a query and build a matrix before anything has been drawn. */
+    @Test
+    void aPoseSetBeforeTheFirstFrameStillGivesAUsableProjection() {
+        Camera camera = new Camera();
+        camera.setFramingMode(FramingMode.MANUAL);
+        camera.setPose(new CameraPose(0.0f, 0.0f, 0.0f, 250.0f, 25.0f, -35.0f));
+
+        assertEquals(250.0f, camera.pose().distance(), 1e-4f, "the pose did not round-trip");
+        assertTrue(camera.nearDistance() > 0.0f && camera.farDistance() > camera.nearDistance(),
+                "the depth range collapsed before the first frame");
+        Matrix4f projection = camera.projectionMatrix(new Matrix4f(), 1.5f);
+        for (int row = 0; row < 4; row++) {
+            for (int column = 0; column < 4; column++) {
+                assertTrue(Float.isFinite(projection.get(row, column)),
+                        "projection element " + row + "," + column + " is not finite");
+            }
+        }
+    }
+
+    /**
+     * Automatic framing owns the zoom, so it only borrows a pending distance for the first frame. A
+     * later reset has to return to the default pose rather than to whatever the host asked for.
+     */
+    @Test
+    void automaticFramingAppliesAPendingDistanceOnce() {
+        Camera camera = new Camera();
+        camera.setPose(new CameraPose(0.0f, 0.0f, 0.0f, 20.0f, 25.0f, -35.0f));
+
+        camera.frame(0.0f, 0.0f, 0.0f, 10.0f);
+        assertEquals(20.0f, camera.distance(), 1e-3f, "the first frame ignored the distance the host set");
+
+        camera.frame(1.0f, 0.0f, 0.0f, 4.0f);
+        assertEquals(8.0f, camera.distance(), 1e-3f, "automatic framing kept re-applying the old distance");
+
+        camera.reset();
+        assertEquals(Camera.DEFAULT_ZOOM * 4.0f, camera.distance(), 1e-3f, "reset kept the pending distance");
+    }
+
     @Test
     void zoomIsClampedAtBothEnds() {
         Camera camera = new Camera();

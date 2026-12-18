@@ -39,6 +39,16 @@ public final class Camera {
     private float pivotX;
     private float pivotY;
     private float pivotZ;
+    /**
+     * The distance a host asked for, kept until geometry gives the camera a scale to express it in.
+     *
+     * <p>Zoom is a multiple of the {@linkplain #extent() scene's} size, so a pose set before the first
+     * frame has measured a scene cannot be stored as a zoom: there is nothing to multiply. The distance
+     * is remembered here instead, which is what lets {@link #frame(float, float, float, float, float,
+     * float, float)} turn it into a zoom as soon as the scene's size is known, and keeps the projection
+     * finite in the meantime.</p>
+     */
+    private float requestedDistance;
 
     /** The pose a camera starts in, and the pose {@link #reset()} returns it to. */
     public static final float DEFAULT_ROTATION_X = CameraPose.DEFAULT_ROTATION_X;
@@ -94,6 +104,9 @@ public final class Camera {
      * @param sizeZ  enclosing box's size along z
      */
     public void frame(float cx, float cy, float cz, float extent, float sizeX, float sizeY, float sizeZ) {
+        // Read before the extent is replaced: while the camera has never measured a scene, distance()
+        // answers with the distance a host asked for, and this is the frame that turns it into a zoom.
+        boolean learningScale = this.extent <= 0.0f;
         float heldDistance = distance();
         this.extent = extent;
         this.sizeX = sizeX;
@@ -105,12 +118,19 @@ public final class Camera {
             // the host set, so a scene that changes size never drags the camera with it.
             if (extent > 0.0f) {
                 zoom = heldDistance / extent;
+                requestedDistance = heldDistance;
             }
             return;
         }
         pivotX = cx;
         pivotY = cy;
         pivotZ = cz;
+        // Automatic framing owns the zoom, so it honours a pending distance exactly once, on the first
+        // frame that learns a scale. After that the zoom is the camera's own and stays put.
+        if (learningScale && requestedDistance > 0.0f && extent > 0.0f) {
+            zoom = clampZoom(heldDistance / extent);
+            requestedDistance = 0.0f;
+        }
     }
 
     /** Back to the default pose, keeping the current pivot and extent. */
@@ -118,6 +138,7 @@ public final class Camera {
         rotationX = DEFAULT_ROTATION_X;
         rotationY = DEFAULT_ROTATION_Y;
         zoom = DEFAULT_ZOOM;
+        requestedDistance = 0.0f;
     }
 
     /**
@@ -268,6 +289,12 @@ public final class Camera {
             return;
         }
         zoom = clampZoom(zoom * factor);
+        // Until a scene has been measured there is nothing for the zoom to multiply, so the pending
+        // distance is what distance() answers with. A zoom has to move it too, or the first frame
+        // would convert the old value and undo the gesture.
+        if (requestedDistance > 0.0f && extent <= 0.0f) {
+            requestedDistance = clampZoom(requestedDistance * factor);
+        }
     }
 
     private static float clampZoom(float value) {
@@ -382,6 +409,7 @@ public final class Camera {
         rotationY = pose.rotationY();
         float reference = extent > 0.0f ? extent : 1.0f;
         zoom = pose.distance() / reference;
+        requestedDistance = pose.distance();
     }
 
     /** The pose in the orbit notation: pivot, angles, and a zoom that is a multiple of the extent. */
@@ -474,10 +502,15 @@ public final class Camera {
 
     /** Distance from the pivot to the eye. */
     public float distance() {
-        // A scene with no geometry has no extent; a zero distance would collapse the projection
-        // matrix, so the camera falls back to a unit distance and simply draws nothing.
+        // A scene with no geometry has no extent, so there is nothing for the zoom to multiply. While
+        // that is true the camera answers with the distance a host asked for; a camera that was never
+        // given either falls back to a unit distance, which keeps the projection finite and simply
+        // draws nothing.
         float d = extent * zoom;
-        return d > 0.0f ? d : 1.0f;
+        if (d > 0.0f) {
+            return d;
+        }
+        return requestedDistance > 0.0f ? requestedDistance : 1.0f;
     }
 
     public float nearDistance() {
