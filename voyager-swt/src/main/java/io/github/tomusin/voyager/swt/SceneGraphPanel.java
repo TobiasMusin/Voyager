@@ -59,6 +59,10 @@ public final class SceneGraphPanel extends Composite {
     private final Consumer<RenderScene.Change> changeListener;
 
     private Tree tree;
+    /** Everything below the tree that acts on the selection, hidden as one block. */
+    private Composite controls;
+    private GridData controlsData;
+    private Button controlsToggle;
     private Label selectionLabel;
     private Label detailsLabel;
     private Label statusLabel;
@@ -92,6 +96,24 @@ public final class SceneGraphPanel extends Composite {
         tree = new Tree(this, SWT.MULTI | SWT.CHECK | SWT.HIDE_SELECTION | SWT.V_SCROLL | SWT.H_SCROLL);
         tree.setLayoutData(fillBoth());
         populate();
+
+        // Every control that acts on the selection lives under one composite, so it can be hidden as a
+        // block. The tree is the only thing in the panel that grows, and a wall of buttons under it
+        // would otherwise decide how much of the column the tree gets.
+        controlsToggle = new Button(this, SWT.CHECK);
+        controlsToggle.setText("Hide controls");
+        controlsToggle.setToolTipText("Give the room back to the tree");
+        controlsToggle.setLayoutData(fillHorizontally());
+
+        controls = new Composite(this, SWT.NONE);
+        GridLayout controlsLayout = new GridLayout(1, false);
+        controlsLayout.marginWidth = 0;
+        controlsLayout.marginHeight = 0;
+        controlsLayout.verticalSpacing = 6;
+        controls.setLayout(controlsLayout);
+        controlsData = fillHorizontally();
+        controls.setLayoutData(controlsData);
+        controlsToggle.addListener(SWT.Selection, event -> showControls(controlsToggle.getSelection()));
 
         createControls();
 
@@ -423,11 +445,53 @@ public final class SceneGraphPanel extends Composite {
 
     // ---------------------------------------------------------------- the controls
 
+    /**
+     * Builds a row of controls that wraps into as many lines as it needs.
+     *
+     * <p>A single wide line would ask the split pane for more width than it owns, and a split pane
+     * cannot drag its sash past a child's minimum size, so a panel of controls in one long row
+     * freezes the divider and pushes the tail of the row out of sight. Three columns keeps the panel
+     * narrower than the narrowest half of a normal window.</p>
+     */
+    private static GridLayout controlGrid() {
+        GridLayout grid = new GridLayout(CONTROL_COLUMNS, false);
+        grid.marginWidth = 0;
+        grid.marginHeight = 0;
+        return grid;
+    }
+
+    private static final int CONTROL_COLUMNS = 3;
+
+    /**
+     * Shows or hides the block of controls, giving the freed height to the tree.
+     *
+     * <p>Hiding them is not the same as disabling them: the keyboard shortcuts and the 3D view's own
+     * gestures keep working, so a person who has run out of room can reclaim it without losing the
+     * ability to act on a selection.</p>
+     */
+    private void showControls(boolean show) {
+        controls.setVisible(show);
+        // GridLayout keeps the room of an invisible child unless it is excluded, so hiding the block
+        // without this would leave a gap where the tree should have grown.
+        controlsData.exclude = !show;
+        controlsToggle.setText(show ? "Hide controls" : "Show controls");
+        layout(true);
+    }
+
+    /** True when the block of controls is on show. */
+    public boolean controlsVisible() {
+        return controls.getVisible();
+    }
+
+    /** Shows or hides the block of controls. They start visible. */
+    public void setControlsVisible(boolean show) {
+        controlsToggle.setSelection(show);
+        showControls(show);
+    }
+
     private void createControls() {
         Composite actions = new Composite(this, SWT.NONE);
-        GridLayout actionsLayout = new GridLayout(9, true);
-        actionsLayout.marginWidth = 0;
-        actions.setLayout(actionsLayout);
+        actions.setLayout(controlGrid());
         actions.setLayoutData(fillHorizontally());
 
         Button visibility = new Button(actions, SWT.PUSH);
@@ -521,10 +585,8 @@ public final class SceneGraphPanel extends Composite {
             }
         });
 
-        Composite move = new Composite(this, SWT.NONE);
-        GridLayout moveLayout = new GridLayout(8, true);
-        moveLayout.marginWidth = 0;
-        move.setLayout(moveLayout);
+        Composite move = new Composite(controls, SWT.NONE);
+        move.setLayout(controlGrid());
         move.setLayoutData(fillHorizontally());
 
         new Label(move, SWT.NONE).setText("Move");
@@ -539,36 +601,32 @@ public final class SceneGraphPanel extends Composite {
             button.addListener(SWT.Selection, event -> nudge(axis));
         }
 
-        new Label(this, SWT.NONE).setText("Spread");
-        spread = new Slider(this, SWT.HORIZONTAL);
+        new Label(controls, SWT.NONE).setText("Spread");
+        spread = new Slider(controls, SWT.HORIZONTAL);
         spread.setMinimum(0);
         spread.setMaximum(SPREAD_STEPS);
         spread.setIncrement(SPREAD_STEPS / 20);
         spread.setPageIncrement(SPREAD_STEPS / 4);
-        GridData spreadData = new GridData(SWT.FILL, SWT.CENTER, true, false);
-        spreadData.horizontalSpan = 6;
-        spread.setLayoutData(spreadData);
+        spread.setLayoutData(fillHorizontally());
         spread.addListener(SWT.Selection, event -> {
             if (!applyingSpread) {
                 applySpread(spreadFactor());
             }
         });
-        spreadValue = new Label(this, SWT.NONE);
+        spreadValue = new Label(controls, SWT.NONE);
         spreadValue.setLayoutData(fillHorizontally());
-        Button spreadReset = new Button(this, SWT.PUSH);
+        Button spreadReset = new Button(controls, SWT.PUSH);
         spreadReset.setText("Collapse");
         spreadReset.addListener(SWT.Selection, event -> {
             spread.setSelection(0);
             applySpread(0.0f);
         });
-        spreadAll = new Button(this, SWT.CHECK);
+        spreadAll = new Button(controls, SWT.CHECK);
         spreadAll.setText("Whole assembly");
         spreadAll.addListener(SWT.Selection, event -> applySpread(spreadFactor()));
 
-        Composite colour = new Composite(this, SWT.NONE);
-        GridLayout colourLayout = new GridLayout(4, true);
-        colourLayout.marginWidth = 0;
-        colour.setLayout(colourLayout);
+        Composite colour = new Composite(controls, SWT.NONE);
+        colour.setLayout(controlGrid());
         colour.setLayoutData(fillHorizontally());
 
         new Label(colour, SWT.NONE).setText("Colour");
