@@ -1,4 +1,4 @@
-package io.github.tomusin.voyager.core.codec;
+﻿package io.github.tomusin.voyager.core.codec;
 
 import org.tinylog.Logger;
 
@@ -38,7 +38,7 @@ public record CompressedAuxiliaryFieldsArrayRecord(
 		 */
 		public int getNumberOfComponents() {
 			if (fieldType < 1 || fieldType > 46) return 1;
-			// Types 1-36: groups of 4 → (fieldType-1)%4 + 1 components
+			// Types 1-36: groups of 4 â†’ (fieldType-1)%4 + 1 components
 			if (fieldType <= 36) return ((fieldType - 1) % 4) + 1;
 			// 37=2x2(4), 38=3x3(9), 39=4x4(16)
 			if (fieldType == 37) return 4;
@@ -63,7 +63,7 @@ public record CompressedAuxiliaryFieldsArrayRecord(
 
 	public static CompressedAuxiliaryFieldsArrayRecord fromByteBuffer(BitByteBuffer buffer, int startIndex) {
 		int numberOfAuxiliaryFields = buffer.getInt(startIndex);
-		Logger.debug("CompressedAuxiliaryFieldsArray: numberOfAuxiliaryFields={}", numberOfAuxiliaryFields);
+		Logger.trace("CompressedAuxiliaryFieldsArray: numberOfAuxiliaryFields={}", numberOfAuxiliaryFields);
 
 		if (numberOfAuxiliaryFields < 0 || numberOfAuxiliaryFields > 1000) {
 			Logger.error("CompressedAuxiliaryFieldsArray: invalid count={} at offset {}", numberOfAuxiliaryFields, startIndex);
@@ -87,7 +87,7 @@ public record CompressedAuxiliaryFieldsArrayRecord(
 			int numberOfSteps = ReadFromBufferUtils.readUnsignedByte(buffer, offset + 3);
 			offset += 4;
 
-			Logger.debug("AuxField[{}]: type={}, quantBits={}, steps={}", f, fieldType, quantizationBits, numberOfSteps);
+			Logger.trace("AuxField[{}]: type={}, quantBits={}, steps={}", f, fieldType, quantizationBits, numberOfSteps);
 
 			// Determine if 64-bit type
 			boolean is64Bit = (fieldType >= 25 && fieldType <= 32) || (fieldType >= 40 && fieldType <= 46);

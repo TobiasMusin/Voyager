@@ -1,4 +1,4 @@
-package io.github.tomusin.voyager.core.codec;
+﻿package io.github.tomusin.voyager.core.codec;
 
 import org.tinylog.Logger;
 
@@ -27,7 +27,7 @@ public record CompressedVertexColourArrayRecord(
 		int numberComponents = ReadFromBufferUtils.readUnsignedByte(buffer, startIndex + 4);
 		int quantizationBits = ReadFromBufferUtils.readUnsignedByte(buffer, startIndex + 5);
 
-		Logger.debug("CompressedVertexColourArray: colourCount={}, numberComponents={}, quantizationBits={}",
+		Logger.trace("CompressedVertexColourArray: colourCount={}, numberComponents={}, quantizationBits={}",
 				colourCount, numberComponents, quantizationBits);
 
 		if (colourCount < 0 || colourCount > 1_000_000 || numberComponents < 0 || numberComponents > 4) {

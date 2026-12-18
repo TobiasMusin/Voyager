@@ -1,4 +1,4 @@
-package io.github.tomusin.voyager.core.codec;
+﻿package io.github.tomusin.voyager.core.codec;
 
 
 import org.tinylog.Logger;
@@ -26,7 +26,7 @@ public record TopologicallyCompressedVertexRecordsRecord(
 		
 		QuantizationParametersRecord quantizationParameters = QuantizationParametersRecord.fromByteBuffer(buffer, startIndex + 8);
 		int numberOfTopologicalVertices = buffer.getInt(quantizationParameters.jtEndIndex());
-		Logger.debug("TopologicallyCompressedVertexRecords: vertexBindings=0x{}, topoVertices={}", Long.toHexString(vertexBindings), numberOfTopologicalVertices);
+		Logger.trace("TopologicallyCompressedVertexRecords: vertexBindings=0x{}, topoVertices={}", Long.toHexString(vertexBindings), numberOfTopologicalVertices);
 		
 		int currentOffset = quantizationParameters.jtEndIndex() + 4;
 		
@@ -42,7 +42,7 @@ public record TopologicallyCompressedVertexRecordsRecord(
 			numberOfVertexAttributes = buffer.getInt(currentOffset);
 			currentOffset += 4;
 			
-			// Coordinates (Bits 0–2)
+			// Coordinates (Bits 0â€“2)
 			if (hasCoordinateBindings(vertexBindings)) {
 				compressedVertexCoordinateArray = CompressedVertexCoordinateArrayRecord.fromByteBuffer(buffer, currentOffset);
 				currentOffset = compressedVertexCoordinateArray.jtEndIndex();
@@ -58,7 +58,7 @@ public record TopologicallyCompressedVertexRecordsRecord(
 				}
 			}
 			
-			// Colours (Bits 4–5)
+			// Colours (Bits 4â€“5)
 			if (hasColourBindings(vertexBindings)) {
 				try {
 					compressedVertexColourArray = CompressedVertexColourArrayRecord.fromByteBuffer(buffer, currentOffset);
@@ -68,7 +68,7 @@ public record TopologicallyCompressedVertexRecordsRecord(
 				}
 			}
 			
-			// Texture Coordinates (Bits 8–39)
+			// Texture Coordinates (Bits 8â€“39)
 			if (hasTextureCoordinateBindings(vertexBindings)) {
 				try {
 					compressedVertexTextureCoordinateArray = CompressedVertexTextureCoordinateArrayRecord.fromByteBuffer(buffer, currentOffset);

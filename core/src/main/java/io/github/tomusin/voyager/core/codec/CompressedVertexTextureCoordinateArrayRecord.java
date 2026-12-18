@@ -1,4 +1,4 @@
-package io.github.tomusin.voyager.core.codec;
+﻿package io.github.tomusin.voyager.core.codec;
 
 import org.tinylog.Logger;
 
@@ -9,7 +9,7 @@ import io.github.tomusin.voyager.utils.ReadFromBufferUtils;
 
 /**
  * Compressed vertex texture coordinate array.
- * quantizationBits == 0 → binary storage, quantizationBits > 0 → quantized with TextureQuantizerData.
+ * quantizationBits == 0 â†’ binary storage, quantizationBits > 0 â†’ quantized with TextureQuantizerData.
  */
 public record CompressedVertexTextureCoordinateArrayRecord(
 		int textureCoordCount,
@@ -27,7 +27,7 @@ public record CompressedVertexTextureCoordinateArrayRecord(
 		int numberComponents = ReadFromBufferUtils.readUnsignedByte(buffer, startIndex + 4);
 		int quantizationBits = ReadFromBufferUtils.readUnsignedByte(buffer, startIndex + 5);
 
-		Logger.debug("CompressedVertexTextureCoordinateArray: count={}, components={}, quantBits={}",
+		Logger.trace("CompressedVertexTextureCoordinateArray: count={}, components={}, quantBits={}",
 				textureCoordCount, numberComponents, quantizationBits);
 
 		if (textureCoordCount < 0 || textureCoordCount > 1_000_000 || numberComponents < 0 || numberComponents > 4) {

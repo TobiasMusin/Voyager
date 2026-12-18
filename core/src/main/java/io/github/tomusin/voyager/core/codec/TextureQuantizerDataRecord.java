@@ -1,4 +1,4 @@
-package io.github.tomusin.voyager.core.codec;
+﻿package io.github.tomusin.voyager.core.codec;
 
 import org.tinylog.Logger;
 
@@ -6,7 +6,7 @@ import io.github.tomusin.voyager.datastructures.BufferDeserializable;
 import io.github.tomusin.voyager.utils.BitByteBuffer;
 
 /**
- * Texture quantizer data — one UniformQuantizerData per texture component.
+ * Texture quantizer data â€” one UniformQuantizerData per texture component.
  */
 public record TextureQuantizerDataRecord(
 		UniformQuantizerDataRecord[] componentQuantizers,
@@ -20,7 +20,7 @@ public record TextureQuantizerDataRecord(
 			quantizers[i] = UniformQuantizerDataRecord.fromByteBuffer(buffer, offset, (char) ('u' + i));
 			offset = quantizers[i].jtEndIndex();
 		}
-		Logger.debug("TextureQuantizerData: {} components parsed", numberComponents);
+		Logger.trace("TextureQuantizerData: {} components parsed", numberComponents);
 		return new TextureQuantizerDataRecord(quantizers, offset);
 	}
 }

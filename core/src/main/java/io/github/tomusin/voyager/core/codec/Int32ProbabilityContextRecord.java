@@ -1,4 +1,4 @@
-package io.github.tomusin.voyager.core.codec;
+﻿package io.github.tomusin.voyager.core.codec;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -90,7 +90,7 @@ public record Int32ProbabilityContextRecord(
 			currentBitIndex += 32;
 		}
 		
-		Logger.debug("ProbCtx: mark2={}, entryCount={}, symBits={}, occBits={}, valBits={}, minValue={}", 
+		Logger.trace("ProbCtx: mark2={}, entryCount={}, symBits={}, occBits={}, valBits={}, minValue={}", 
 				isMark2, entryCount, symbolWidth, numberOccurrenceCountBits, numberValueBits, minValue);
 		
 		Int32ProbabilityContextRecord result;

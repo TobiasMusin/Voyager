@@ -1,4 +1,4 @@
-package io.github.tomusin.voyager.core.codec;
+﻿package io.github.tomusin.voyager.core.codec;
 
 import org.tinylog.Logger;
 
@@ -44,18 +44,18 @@ public record Int32ProbabilityContextTableEntryRecord(
 		// Read: U32{1} - Is Escape Symbol
 		boolean isEscapeSymbol = buffer.readBitsAt(currentBitIndex, 1) != 0;
 		currentBitIndex += 1;
-		Logger.debug("    Entry: isEscapeSymbol={}", isEscapeSymbol);
+		Logger.trace("    Entry: isEscapeSymbol={}", isEscapeSymbol);
 		
 		// Read: U32{numberOccurrenceCountBits} - Occurrence Count
 		int occurrenceCount = buffer.readBitsAt(currentBitIndex, numberOccurrenceCountBits);
 		currentBitIndex += numberOccurrenceCountBits;
-		Logger.debug("    Entry: occurrenceCount={}", occurrenceCount);
+		Logger.trace("    Entry: occurrenceCount={}", occurrenceCount);
 		
 		// Read: I32{numberValueBits} - Associated Value (stored with Min Value subtracted)
 		// Note: Will be added back to minValue when used
 		int associatedValue = buffer.readBitsAt(currentBitIndex, numberValueBits);
 		currentBitIndex += numberValueBits;
-		Logger.debug("    Entry: associatedValue={}", associatedValue);
+		Logger.trace("    Entry: associatedValue={}", associatedValue);
 		
 		// Calculate total bits for this entry: 1 + occurrenceCountBits + valueBits
 		int totalBits = 1 + numberOccurrenceCountBits + numberValueBits;
@@ -104,7 +104,7 @@ public record Int32ProbabilityContextTableEntryRecord(
 		currentBitIndex += symbolBits;
 		int symbol = symbolRaw - 2;
 		boolean isEscapeSymbol = (symbol == -2);
-		Logger.debug("    Entry(mark2): symbolRaw={}, symbol={}, isEscapeSymbol={}", symbolRaw, symbol, isEscapeSymbol);
+		Logger.trace("    Entry(mark2): symbolRaw={}, symbol={}, isEscapeSymbol={}", symbolRaw, symbol, isEscapeSymbol);
 		
 		// Read: U32{numberOccurrenceCountBits} - Occurrence Count
 		int occurrenceCount = buffer.readBitsAt(currentBitIndex, numberOccurrenceCountBits);

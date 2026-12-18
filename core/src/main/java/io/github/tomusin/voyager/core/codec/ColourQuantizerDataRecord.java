@@ -1,4 +1,4 @@
-package io.github.tomusin.voyager.core.codec;
+﻿package io.github.tomusin.voyager.core.codec;
 
 import org.tinylog.Logger;
 
@@ -37,7 +37,7 @@ public record ColourQuantizerDataRecord(
 			numberOfValueBits = ReadFromBufferUtils.readUnsignedByte(buffer, offset + 2);
 			numberOfAlphaBits = ReadFromBufferUtils.readUnsignedByte(buffer, offset + 3);
 			offset += 4;
-			Logger.debug("ColourQuantizerData: HSV mode, hueBits={}, satBits={}, valBits={}, alphaBits={}",
+			Logger.trace("ColourQuantizerData: HSV mode, hueBits={}, satBits={}, valBits={}, alphaBits={}",
 					numberOfHueBits, numberOfSaturationBits, numberOfValueBits, numberOfAlphaBits);
 		} else {
 			// RGBA uniform quantizers
@@ -46,7 +46,7 @@ public record ColourQuantizerDataRecord(
 			blueQ = UniformQuantizerDataRecord.fromByteBuffer(buffer, greenQ.jtEndIndex(), 'b');
 			alphaQ = UniformQuantizerDataRecord.fromByteBuffer(buffer, blueQ.jtEndIndex(), 'a');
 			offset = alphaQ.jtEndIndex();
-			Logger.debug("ColourQuantizerData: RGBA mode");
+			Logger.trace("ColourQuantizerData: RGBA mode");
 		}
 
 		return new ColourQuantizerDataRecord(hsvFlag, numberOfHueBits, numberOfSaturationBits,

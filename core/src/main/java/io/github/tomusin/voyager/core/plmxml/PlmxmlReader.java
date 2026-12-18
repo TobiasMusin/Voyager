@@ -133,7 +133,7 @@ final class PlmxmlReader {
                     }
                     return new PlmxmlElement(name, attributes, children, content);
                 }
-                case XMLStreamConstants.COMMENT, XMLStreamConstants.PROCESSING_INSTRUCTION -> Logger.debug(
+                case XMLStreamConstants.COMMENT, XMLStreamConstants.PROCESSING_INSTRUCTION -> Logger.trace(
                         "In <{}>: {} übergangen", name, kindName(xml.getEventType()));
                 case XMLStreamConstants.ENTITY_REFERENCE -> text.append(xml.getText());
                 default -> {

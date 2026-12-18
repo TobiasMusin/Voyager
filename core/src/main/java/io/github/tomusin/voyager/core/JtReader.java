@@ -179,7 +179,7 @@ class JtReader {
                     .toArray();
 	        
 	        Map<String, SegmentHeaderRecord> segmentHeaderMap = new ConcurrentHashMap<>();
-	        Logger.info("----------------------------------------------------------");
+	        Logger.trace("----------------------------------------------------------");
 
 	        // Segment headers and their payloads are independent per segment, and parsing a payload
 	        // is the bulk of the read, so this is the phase worth spreading over threads. Each row
@@ -323,7 +323,7 @@ class JtReader {
 			Logger.warn("TOC entry {} declares the unknown segment type {} at offset {}", segmentGUID,
 					tocRecord.getSegmentType(), segmentOffset);
 		}
-		Logger.info("Created TOCRecord: {} -> {}", tocRecord, segmentType.getContents());
+		Logger.trace("Created TOCRecord: {} -> {}", tocRecord, segmentType.getContents());
 	}
 	
 	/** The kinds of segment the reader parses, filled in by {@link #readSegmentHeaderEntry}. */
@@ -372,8 +372,8 @@ class JtReader {
 		String version = getVersionAndCheckForCorruption(buffer);
 		fileByteOrder = buffer.get(80) == 0 ? ByteOrder.LITTLE_ENDIAN : ByteOrder.BIG_ENDIAN;
 		boolean fileByteOrderIsSystemByteOrder = fileByteOrder.equals(ByteOrder.nativeOrder());
-		Logger.info(version);
-		Logger.info("File Byte order is {}. Byte order matches Systems ByteOrder: {}", fileByteOrder, fileByteOrderIsSystemByteOrder);
+		Logger.trace(version);
+		Logger.trace("File Byte order is {}. Byte order matches Systems ByteOrder: {}", fileByteOrder, fileByteOrderIsSystemByteOrder);
 		buffer.order(fileByteOrder);
 
 		int reservedField = buffer.getInt(81);
@@ -413,7 +413,7 @@ class JtReader {
 		);
 
 		// Print the file header data
-		Logger.info("FileHeaderRecord is: {}", fileHeaderRecord);
+		Logger.trace("FileHeaderRecord is: {}", fileHeaderRecord);
 	}
 
 	private int getTOCOffset(MappedByteBuffer buffer, boolean version10OrUp) {
@@ -457,11 +457,11 @@ class JtReader {
 		    if (versionParts.length > 1) {
 		        float versionNumber = Float.parseFloat(versionParts[1]);
 		        if (versionNumber >= 10) {
-		            Logger.info("Version greater than or equal to 10. Using U64 for TOC Offset");
-		            Logger.info("Please keep in mind that we currently only support files up to {} MiBytes ({} Megabytes)", Integer.MAX_VALUE / (1024 * 1024), Integer.MAX_VALUE / 1_000_000);
+		            Logger.trace("Version greater than or equal to 10. Using U64 for TOC Offset");
+		            Logger.trace("Please keep in mind that we currently only support files up to {} MiBytes ({} Megabytes)", Integer.MAX_VALUE / (1024 * 1024), Integer.MAX_VALUE / 1_000_000);
 		            return true;
 		        } else {
-		            Logger.info("Version smaller than 10. Using I32 for TOC Offset");
+		            Logger.trace("Version smaller than 10. Using I32 for TOC Offset");
 		            return false;
 		        }
 		    } else {
@@ -507,7 +507,7 @@ class JtReader {
 		if (corrupted) {
 			Logger.warn("Final version characters deviate from definition. JTFile might be corrupted.");
 		} else {
-			Logger.info("Final version characters check out. JTFile is probably not corrupted");
+			Logger.trace("Final version characters check out. JTFile is probably not corrupted");
 		}
 		return stringBuilder.toString();
 	}

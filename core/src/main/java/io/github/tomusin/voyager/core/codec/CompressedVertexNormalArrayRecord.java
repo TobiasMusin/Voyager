@@ -1,4 +1,4 @@
-package io.github.tomusin.voyager.core.codec;
+﻿package io.github.tomusin.voyager.core.codec;
 
 
 import org.tinylog.Logger;
@@ -222,7 +222,7 @@ public record CompressedVertexNormalArrayRecord(
 		int numberComponents = ReadFromBufferUtils.readUnsignedByte(buffer, startIndex + 4);
 		int quantizationBits = ReadFromBufferUtils.readUnsignedByte(buffer, startIndex + 5);
 		
-		Logger.debug("CompressedVertexNormalArray: normalCount={}, numberComponents={}, quantizationBits={}", 
+		Logger.trace("CompressedVertexNormalArray: normalCount={}, numberComponents={}, quantizationBits={}", 
 				normalCount, numberComponents, quantizationBits);
 		
 		// Sanity check to prevent OOM from wrong offsets

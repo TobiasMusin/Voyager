@@ -31,7 +31,7 @@ public class ShapeLOD0DataSegment extends DataSegment {
 		this.fileByteOrder = fileByteOrder;
 		buffer.order(fileByteOrder);
 
-		Logger.info("ShapeLOD0DataSegment: segmentStartIndex={}", segmentStartIndex);
+		Logger.trace("ShapeLOD0DataSegment: segmentStartIndex={}", segmentStartIndex);
 
 		try {
 			Set<String> validGUIDS = ReadFromBufferUtils.formatGUIDs();
@@ -58,7 +58,7 @@ public class ShapeLOD0DataSegment extends DataSegment {
 					break;
 				}
 			}
-			Logger.info("ShapeLOD0DataSegment: found {} logical elements", logicalElementHeaderRecordMap.size());
+			Logger.trace("ShapeLOD0DataSegment: found {} logical elements", logicalElementHeaderRecordMap.size());
 
 			for (LogicalElementHeaderRecord logicalElementHeaderRecord : logicalElementHeaderRecordMap.values()) {
 				if (validGUIDS.contains(logicalElementHeaderRecord.objectTypeID().toLowerCase())) {

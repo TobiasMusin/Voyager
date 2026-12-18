@@ -1,4 +1,4 @@
-package io.github.tomusin.voyager.core.codec;
+﻿package io.github.tomusin.voyager.core.codec;
 
 import java.util.Arrays;
 
@@ -259,7 +259,7 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 			endByte = startIndex + 9 + codeTextWordBytes;
 		}
 		
-		// Validate valueCount and codecType first — these are read before codeTextLengthBits,
+		// Validate valueCount and codecType first â€” these are read before codeTextLengthBits,
 		// so returning startIndex+5 (count+type) is the tightest safe recovery offset.
 		if (valueCount < 0 || valueCount > 1000000) {
 			Logger.error("CDP VALIDATION ERROR at byte {}: invalid valueCount={}", startIndex, valueCount);
@@ -346,7 +346,7 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 			
 		// ========== RESIDUAL UNPACKING ==========
 		// OOB CDPs carry raw residuals that will be accumulated by the parent
-		// sequence's unpackResiduals — do NOT accumulate them independently.
+		// sequence's unpackResiduals â€” do NOT accumulate them independently.
 		if (codecImplemented && valueCount > 0 && !isOobCall) {
 			unpackResiduals(decodedValues, predictorType);
 		}
@@ -365,7 +365,7 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 	 */
 	private static void decodeNullCodec(BitByteBuffer buffer, int startBit, int lengthBits,
 	                                     int[] outValues, int valueCount) {
-		Logger.debug("Decoding Null CODEC: {} values, {} bits encoded data", valueCount, lengthBits);
+		Logger.trace("Decoding Null CODEC: {} values, {} bits encoded data", valueCount, lengthBits);
 		
 		// Null codec stores raw 32-bit signed integers as LE words in code text.
 		// Use buffer.getInt() which reads LE (matching the ByteBuffer's byte order).
@@ -561,7 +561,7 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 		
 		// Ported from the I3S reference arithmetic decoder (as implemented by
 		// FerroJT codecs.rs::arithmetic). This is a *carryless* coder with
-		// variable multi-bit renormalisation shifts — NOT the textbook
+		// variable multi-bit renormalisation shifts â€” NOT the textbook
 		// one-bit E1/E2/E3 loop. All range/target arithmetic is done on
 		// 32-bit unsigned (wrapping) values, matching the reference's
 		// u32 promotions; low/high/code are kept as 16-bit values.
@@ -704,7 +704,7 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 				// Enough bits in current word
 				uOut = uVal >>> (32 - n);
 				if (n == 32) {
-					uVal = 0; // C++: _uVal &= (n==32)-1 → _uVal = 0
+					uVal = 0; // C++: _uVal &= (n==32)-1 â†’ _uVal = 0
 				} else {
 					uVal <<= n;
 				}
@@ -837,7 +837,7 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 		int decodeSymbol() {
 			// Check if we've reached the end of encoded data
 			if (bitReader.bitPosition >= endBit) {
-				Logger.debug("  Arithmetic codec reached end of encoded data at bit {}/{}", 
+				Logger.trace("  Arithmetic codec reached end of encoded data at bit {}/{}", 
 				             bitReader.bitPosition, endBit);
 				return 0;  // Return 0 to signal end of data
 			}
@@ -845,7 +845,7 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 			// Calculate remaining bits we can read
 			int bitsRemaining = endBit - bitReader.bitPosition;
 			if (bitsRemaining < 8) {
-				Logger.debug("  Only {} bits remaining (need 8), truncating symbol read", bitsRemaining);
+				Logger.trace("  Only {} bits remaining (need 8), truncating symbol read", bitsRemaining);
 			}
 			
 			// Placeholder: return a reasonable default
@@ -886,7 +886,7 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 		VecI32[] faceDegrees = new VecI32[8];
 		int byteOffset = startIndex;
 		
-		// Read 8 Face Degrees arrays (readInt32CDP: byte offset in → byte offset out)
+		// Read 8 Face Degrees arrays (readInt32CDP: byte offset in â†’ byte offset out)
 		try {
 			faceDegrees[0] = readInt32CDP(buffer, byteOffset, PredictorType.PredNULL);
 			for (int i = 1; i < 8; i++) {
@@ -894,7 +894,7 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 				byteOffset = faceDegrees[i - 1].jtEndIndex();
 				faceDegrees[i] = readInt32CDP(buffer, byteOffset, PredictorType.PredNULL);
 			}		
-			Logger.debug("Read 8 face-degree streams at byte {}; stream sizes={}", byteOffset,
+			Logger.trace("Read 8 face-degree streams at byte {}; stream sizes={}", byteOffset,
 					Arrays.stream(faceDegrees).map(VecI32::count).toList());
 		} catch (Exception e) {
 			Logger.error("Failed to read Face Degrees arrays with byte offset: {}", byteOffset);
@@ -926,7 +926,7 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 		int attrMasksLargeOffset = faceAttributeMask8.jtEndIndex();
 		if (buffer.getMajorVersion() < 10) {
 			masksExtra = readInt32CDP(buffer, faceAttributeMask8.jtEndIndex(), PredictorType.PredNULL);
-			Logger.debug("masks_extra (JT 9.x) count={}, endOffset={}", masksExtra.count(), masksExtra.jtEndIndex());
+			Logger.trace("masks_extra (JT 9.x) count={}, endOffset={}", masksExtra.count(), masksExtra.jtEndIndex());
 			attrMasksLargeOffset = masksExtra.jtEndIndex();
 		}
 
@@ -939,17 +939,17 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 		try {
 			// Use byte-aligned read since data is LE byte-aligned
 			highDegreeFaceAttributeMasks = VecU32.fromByteBufferAligned(buffer, attrMasksLargeOffset);
-			Logger.debug("highDegreeFaceAttributeMasks count={}, endOffset={}", highDegreeFaceAttributeMasks.count(), highDegreeFaceAttributeMasks.jtEndIndex());
+			Logger.trace("highDegreeFaceAttributeMasks count={}, endOffset={}", highDegreeFaceAttributeMasks.count(), highDegreeFaceAttributeMasks.jtEndIndex());
 			splitFaceSyms = readInt32CDP(buffer, highDegreeFaceAttributeMasks.jtEndIndex());
-			Logger.debug("splitFaceSyms count={}, endOffset={}", splitFaceSyms.count(), splitFaceSyms.jtEndIndex());
+			Logger.trace("splitFaceSyms count={}, endOffset={}", splitFaceSyms.count(), splitFaceSyms.jtEndIndex());
 			splitFacePositions = readInt32CDP(buffer, splitFaceSyms.jtEndIndex(), PredictorType.PredNULL);
-			Logger.debug("splitFacePositions count={}, endOffset={}", splitFacePositions.count(), splitFacePositions.jtEndIndex());
+			Logger.trace("splitFacePositions count={}, endOffset={}", splitFacePositions.count(), splitFacePositions.jtEndIndex());
 			
 			// U32: CompositeHash
 			int compositeHashOffset = splitFacePositions.jtEndIndex();
 			
 			compositeHash = ReadFromBufferUtils.readUnsignedInt(buffer, compositeHashOffset);
-			Logger.debug("CompositeHash = 0x{}", Long.toHexString(compositeHash));
+			Logger.trace("CompositeHash = 0x{}", Long.toHexString(compositeHash));
 			
 			// TopologicallyCompressedVertexRecords
 			topologicallyCompressedVertexRecords = 

@@ -309,7 +309,7 @@ public final class GeometryRef implements AutoCloseable {
         normals = normalCount > 0 ? GeometryCodec.putPlanarFloats(arena, norms, normalCount) : GeometryCodec.NULL;
         attributesDecoded = true;
 
-        Logger.debug("Decoded vertex attributes of node geometry: {} vertices, {} authored normals",
+        Logger.trace("Decoded vertex attributes of node geometry: {} vertices, {} authored normals",
                 vertexCount, normalCount);
     }
 
@@ -328,7 +328,7 @@ public final class GeometryRef implements AutoCloseable {
         cornerNormals = GeometryCodec.putInts(arena, cornerIndices.normalIndices());
         topologyDecoded = true;
 
-        Logger.debug("Decoded topology of node geometry: {} vertices, {} triangles, {} corners",
+        Logger.trace("Decoded topology of node geometry: {} vertices, {} triangles, {} corners",
                 vertexCount, triangleIndices.length / 3, cornerIndices.vertexIndices().length);
     }
 

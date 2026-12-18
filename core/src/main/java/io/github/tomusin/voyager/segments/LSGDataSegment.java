@@ -77,7 +77,7 @@ public class LSGDataSegment extends DataSegment{
 		this.fileByteOrder = fileByteOrder;
 		buffer.order(fileByteOrder);
 		// The compression envelope of a LSG segment tells us how the logical elements are stored.
-		Logger.info("Length in segment header: {}", segmentHeaderRecord.segmentLength());
+		Logger.trace("Length in segment header: {}", segmentHeaderRecord.segmentLength());
 
 		byte[] decompressedLSGSegment = SegmentCompression.readSegmentPayload(
 				buffer, segmentStartIndex, segmentHeaderRecord.segmentLength(),
@@ -88,7 +88,7 @@ public class LSGDataSegment extends DataSegment{
 				Set<String> validGUIDS = ReadFromBufferUtils.formatGUIDs();
 
 				long endTimeUntilDecompressed = System.nanoTime();
-				Logger.info("Time until decompressed: {}", (endTimeUntilDecompressed - startTime)/ 1_000_000);
+				Logger.trace("Time until decompressed: {}", (endTimeUntilDecompressed - startTime)/ 1_000_000);
 				BitByteBuffer decompressedLSGSegmentBuffer = new BitByteBuffer(ByteBuffer.wrap(decompressedLSGSegment).order(fileByteOrder));
 				decompressedLSGSegmentBuffer.setMajorVersion(majorVersion);
 				Map<Integer ,LogicalElementHeaderRecord> logicalElementHeaderRecordMap = new HashMap<>();
@@ -109,8 +109,8 @@ public class LSGDataSegment extends DataSegment{
 							guidsUsed.add(logicalElementHeaderRecord.objectTypeID().toLowerCase());
 						} else if (END_OF_ELEMENTS_SIGNIFIER.equals(lastGUID)) { // Unfortunately, there can be several End-Of-Elements signifier. Thats's why I need this workaround
 							lastGUID = "";
-							if (Logger.isInfoEnabled()) {
-								Logger.info("Unknown GUID: {}", logicalElementHeaderRecord.objectTypeID());								
+							if (Logger.isTraceEnabled()) {
+								Logger.trace("Unknown GUID: {}", logicalElementHeaderRecord.objectTypeID());								
 							}
 							break;
 						} else {
@@ -118,18 +118,18 @@ public class LSGDataSegment extends DataSegment{
 							startIndex += logicalElementHeaderRecord.elementLength() + 4;
 						}
 					} else if (END_OF_ELEMENTS_SIGNIFIER.equals(logicalElementHeaderRecord.objectTypeID())) { // Do not break here, there can be several End-Of-Elements signifier
-						Logger.info("Found identifier to signal End-Of-Elements");
+						Logger.trace("Found identifier to signal End-Of-Elements");
 						lastGUID = logicalElementHeaderRecord.objectTypeID();
 						startIndex += logicalElementHeaderRecord.elementLength() + 4;
 					}
 				}
 				long timeUntillogicalElementHeaderRecordMapIsBuilt = System.nanoTime();
-				Logger.info("Time until timeUntillogicalElementHeaderRecordMapIsBuilt: {}", (timeUntillogicalElementHeaderRecordMapIsBuilt - startTime)/ 1_000_000);
-				Logger.info("Time for timeUntillogicalElementHeaderRecordMapIsBuilt: {}", (timeUntillogicalElementHeaderRecordMapIsBuilt - endTimeUntilDecompressed)/ 1_000_000);
-				Logger.info("StartIndex is now: {}, capacity is: {}", startIndex, decompressedLSGSegmentBuffer.capacity());
+				Logger.trace("Time until timeUntillogicalElementHeaderRecordMapIsBuilt: {}", (timeUntillogicalElementHeaderRecordMapIsBuilt - startTime)/ 1_000_000);
+				Logger.trace("Time for timeUntillogicalElementHeaderRecordMapIsBuilt: {}", (timeUntillogicalElementHeaderRecordMapIsBuilt - endTimeUntilDecompressed)/ 1_000_000);
+				Logger.trace("StartIndex is now: {}, capacity is: {}", startIndex, decompressedLSGSegmentBuffer.capacity());
 
 				PropertyTableRecord propertyTableRecord = PropertyTableRecord.fromByteBuffer(decompressedLSGSegmentBuffer, startIndex);
-				Logger.info("PropertyTableRecord is: {}", propertyTableRecord);
+				Logger.trace("PropertyTableRecord is: {}", propertyTableRecord);
 				
 				Set<Integer> childObjectIDs = new HashSet<>();
 				Map<LogicalElementHeaderRecord, BufferDeserializable> elementMap = new ConcurrentHashMap<>();
@@ -153,29 +153,33 @@ public class LSGDataSegment extends DataSegment{
 			    });
 				
 				long timeUntilElementMapIsBuilt = System.nanoTime();
-				Logger.info("Time until timeUntilElementMapIsBuilt: {}", (timeUntilElementMapIsBuilt - startTime)/ 1_000_000);
-				Logger.info("Time for timeUntilElementMapIsBuilt: {}", (timeUntilElementMapIsBuilt -timeUntillogicalElementHeaderRecordMapIsBuilt)/ 1_000_000);
+				Logger.trace("Time until timeUntilElementMapIsBuilt: {}", (timeUntilElementMapIsBuilt - startTime)/ 1_000_000);
+				Logger.trace("Time for timeUntilElementMapIsBuilt: {}", (timeUntilElementMapIsBuilt -timeUntillogicalElementHeaderRecordMapIsBuilt)/ 1_000_000);
 
 				// First, create a scene node for each logical element
 
 				createNodeForEachLogicalElementParallel(logicalElementHeaderRecordMap, propertyTableRecord, nodeMap, elementMap, elementMap.size());
 				long nodesCreated = System.nanoTime();
-				Logger.info("Time until createNodeForEachLogicalElementParallel: {}", (nodesCreated - startTime)/ 1_000_000);
-				Logger.info("Time for createNodeForEachLogicalElementParallel: {}", (nodesCreated -timeUntilElementMapIsBuilt)/ 1_000_000);
+				Logger.trace("Time until createNodeForEachLogicalElementParallel: {}", (nodesCreated - startTime)/ 1_000_000);
+				Logger.trace("Time for createNodeForEachLogicalElementParallel: {}", (nodesCreated -timeUntilElementMapIsBuilt)/ 1_000_000);
 				attachAttributesToNodes(decompressedLSGSegmentBuffer, logicalElementHeaderRecordMap, nodeMap, elementMap);
 				long attributesAttached = System.nanoTime();
-				Logger.info("Time until attachAttributesToNodes: {}", (attributesAttached - startTime)/ 1_000_000);
-				Logger.info("Time for attachAttributesToNodes: {}", (attributesAttached -timeUntilElementMapIsBuilt)/ 1_000_000);
+				Logger.trace("Time until attachAttributesToNodes: {}", (attributesAttached - startTime)/ 1_000_000);
+				Logger.trace("Time for attachAttributesToNodes: {}", (attributesAttached -timeUntilElementMapIsBuilt)/ 1_000_000);
 				connectNodeHierarchy(logicalElementHeaderRecordMap, nodeMap, childObjectIDs, elementMap);
 				long hierarchyConnected = System.nanoTime();
-				Logger.info("Time until connectNodeHierarchy: {}", (hierarchyConnected - startTime)/ 1_000_000);
-				Logger.info("Time for connectNodeHierarchy: {}", (hierarchyConnected -attributesAttached)/ 1_000_000);
+				Logger.trace("Time until connectNodeHierarchy: {}", (hierarchyConnected - startTime)/ 1_000_000);
+				Logger.trace("Time for connectNodeHierarchy: {}", (hierarchyConnected -attributesAttached)/ 1_000_000);
 				
-				// Collect root nodes (nodes that are not children of any other node)
+				// Collect root nodes (nodes that have no parent). The dump is a debugging aid, so it
+				// only runs when someone asked for trace output; a real scene is thousands of lines.
+				boolean dumpTree = Logger.isTraceEnabled();
 				for (LsgNode node : nodeMap.values()) {
 				    if (!childObjectIDs.contains(node.objectID)) {
 				        rootNodes.add(node);
-				        printTree(node, "");
+				        if (dumpTree) {
+				            printTree(node, "");
+				        }
 				    }
 				}
 				
@@ -356,12 +360,12 @@ public class LSGDataSegment extends DataSegment{
 		if (node.nodeType.endsWith("ATOM_ELEMENT") || node.nodeType.equals("MATERIAL_ATTRIBUTE_ELEMENT")) {
 			return;
 		}
-	    System.out.println(indent + node.objectID + ":" + node.nodeType + 
+	    Logger.trace(indent + node.objectID + ":" + node.nodeType + 
 	        (node.nodeName != null ? " (" + node.nodeName + ")" : ""));
 
 	    if (!node.attributes.isEmpty()) {
 	        for (Map.Entry<String, String> entry : node.attributes.entrySet()) {
-	            System.out.println(indent + "  [Attr] " + entry.getKey() + " = " + entry.getValue());
+	            Logger.trace(indent + "  [Attr] " + entry.getKey() + " = " + entry.getValue());
 	        }
 	    }
 
