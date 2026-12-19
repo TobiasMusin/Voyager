@@ -55,6 +55,16 @@ public final class SceneGraphPanel extends Composite {
     /** Move steps offered to the host, in model units. A spinner would do, but SWT's is integer-only. */
     private static final String[] MOVE_STEPS = {"0.1", "0.5", "1", "5", "25", "100"};
 
+    /** Rows of tree the panel insists on, so the tree never disappears under the controls. */
+    private static final int MIN_TREE_ROWS = 5;
+
+    /**
+     * How many lines the description may take. It is one long run of attributes, and a wrapping label
+     * asked for its own height will claim enough for the whole paragraph, which is height the tree
+     * does not get. Two lines is enough to read an id and a type; the rest is on the tooltip.
+     */
+    private static final int MAX_DETAILS_LINES = 2;
+
     private RenderScene scene;
     private final Consumer<RenderScene.Change> changeListener;
 
@@ -94,7 +104,12 @@ public final class SceneGraphPanel extends Composite {
         selectionLabel.setText("No node selected");
 
         tree = new Tree(this, SWT.MULTI | SWT.CHECK | SWT.HIDE_SELECTION | SWT.V_SCROLL | SWT.H_SCROLL);
-        tree.setLayoutData(fillBoth());
+        GridData treeData = fillBoth();
+        // The tree is the only row that gives height back, so it is the row that loses every contest.
+        // A floor of a handful of rows keeps it readable however the column is resized, and it is also
+        // what stops a SashForm divider from being dragged until the tree has vanished.
+        treeData.minimumHeight = tree.getItemHeight() * MIN_TREE_ROWS;
+        tree.setLayoutData(treeData);
         populate();
 
         // Every control that acts on the selection lives under one composite, so it can be hidden as a
@@ -120,6 +135,10 @@ public final class SceneGraphPanel extends Composite {
         detailsLabel = new Label(this, SWT.WRAP);
         GridData detailsData = new GridData(SWT.FILL, SWT.CENTER, true, false);
         detailsData.horizontalIndent = 0;
+        // The description is one long run of attributes, and a wrapping label asked for its own height
+        // claims enough for the whole paragraph, which is height the tree does not get. Two lines is
+        // enough to read an id and a type; the rest is on the tooltip.
+        detailsData.heightHint = lineHeightOf(detailsLabel) * MAX_DETAILS_LINES;
         detailsLabel.setLayoutData(detailsData);
         detailsLabel.setText(" ");
 
@@ -601,8 +620,14 @@ public final class SceneGraphPanel extends Composite {
             button.addListener(SWT.Selection, event -> nudge(axis));
         }
 
-        new Label(controls, SWT.NONE).setText("Spread");
-        spread = new Slider(controls, SWT.HORIZONTAL);
+        // The spread belongs on one line of its own: hung straight off the block it would take a row per
+        // control, and every row here is height the tree does not get.
+        Composite spreadRow = new Composite(controls, SWT.NONE);
+        spreadRow.setLayout(controlGrid());
+        spreadRow.setLayoutData(fillHorizontally());
+
+        new Label(spreadRow, SWT.NONE).setText("Spread");
+        spread = new Slider(spreadRow, SWT.HORIZONTAL);
         spread.setMinimum(0);
         spread.setMaximum(SPREAD_STEPS);
         spread.setIncrement(SPREAD_STEPS / 20);
@@ -613,15 +638,17 @@ public final class SceneGraphPanel extends Composite {
                 applySpread(spreadFactor());
             }
         });
-        spreadValue = new Label(controls, SWT.NONE);
+        spreadValue = new Label(spreadRow, SWT.NONE);
         spreadValue.setLayoutData(fillHorizontally());
-        Button spreadReset = new Button(controls, SWT.PUSH);
+
+        Button spreadReset = new Button(spreadRow, SWT.PUSH);
         spreadReset.setText("Collapse");
+        spreadReset.setToolTipText("Undo the spread");
         spreadReset.addListener(SWT.Selection, event -> {
             spread.setSelection(0);
             applySpread(0.0f);
         });
-        spreadAll = new Button(controls, SWT.CHECK);
+        spreadAll = new Button(spreadRow, SWT.CHECK);
         spreadAll.setText("Whole assembly");
         spreadAll.addListener(SWT.Selection, event -> applySpread(spreadFactor()));
 
@@ -896,7 +923,10 @@ public final class SceneGraphPanel extends Composite {
         selectionLabel.setText(picked == 0 ? "No node selected"
                 : picked == 1 ? selected.label()
                 : picked + " elements selected");
-        detailsLabel.setText(selected == null ? " " : detailsFor(selected));
+        String details = selected == null ? " " : detailsFor(selected);
+        detailsLabel.setText(details);
+        // The label shows two lines at most, so the whole description goes on the tooltip.
+        detailsLabel.setToolTipText(selected == null ? null : details);
         int edits = scene.editCount();
         statusLabel.setText(edits == 0 ? "No edits" : edits + (edits == 1 ? " edited node" : " edited nodes"));
         // A flip from the 3D view's keyboard, or a host calling setUpAxis itself, has to show here too.
@@ -938,5 +968,22 @@ public final class SceneGraphPanel extends Composite {
 
     private static GridData fillBoth() {
         return new GridData(SWT.FILL, SWT.FILL, true, true);
+    }
+
+    /**
+     * The height of one line in {@code label}'s font.
+     *
+     * <p>SWT only hands out font metrics through a {@code GC}, which is more machinery than a single
+     * number deserves. A label of the same font asked for its own height answers the same question,
+     * because it holds no text and so wants exactly one line.</p>
+     */
+    private static int lineHeightOf(Label label) {
+        Label probe = new Label(label.getParent(), SWT.NONE);
+        try {
+            int height = probe.computeSize(SWT.DEFAULT, SWT.DEFAULT).y;
+            return height > 0 ? height : 16;
+        } finally {
+            probe.dispose();
+        }
     }
 }
