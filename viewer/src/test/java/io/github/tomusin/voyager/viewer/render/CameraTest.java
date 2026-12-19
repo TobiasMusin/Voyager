@@ -550,6 +550,49 @@ class CameraTest {
         }
     }
 
+    /**
+     * A wheel over empty space, or a long pan, leaves the pivot far from the part. Zooming about the
+     * pivot then narrows the view onto nothing and the picture goes blank; the only way back is a fit,
+     * and a fit that only resized a window around the part while the camera went on looking at the empty
+     * spot it was left pointing at would bring nothing back. That is the "I saw it for a second, then it
+     * went black and Fit all does not help" symptom.
+     */
+    @Test
+    void fitAllRecoversFromAGestureThatLeftTheCameraLookingAtNothing() {
+        float[] size = {1964.0f, 177.0f, 1377.0f};
+        for (float[] pan : new float[][] {{900.0f, 0.0f, 0.0f}, {0.0f, 800.0f, 0.0f},
+                {-1500.0f, 0.0f, 600.0f}}) {
+            for (float aspect : new float[] {0.5f, 1.6f}) {
+                Camera camera = new Camera();
+                camera.setFramingMode(FramingMode.MANUAL);
+                camera.frame(0.0f, 0.0f, 0.0f, 1964.0f, size[0], size[1], size[2]);
+                camera.fitAll(aspect);
+                camera.movePivotBy(pan[0], pan[1], pan[2]);
+                camera.zoomBy(0.25f);
+
+                camera.fitAll(aspect);
+
+                String where = " after panning " + pan[0] + "," + pan[1] + "," + pan[2];
+                assertEquals(0.0f, camera.pivotX(), 1e-3f, "a fit left the pivot off the scene" + where);
+                assertEquals(0.0f, camera.pivotY(), 1e-3f, "a fit left the pivot off the scene" + where);
+                assertEquals(0.0f, camera.pivotZ(), 1e-3f, "a fit left the pivot off the scene" + where);
+
+                Matrix4f clip = camera.projectionMatrix(new Matrix4f(), aspect)
+                        .mul(camera.viewMatrix(new Matrix4f()));
+                for (int corner = 0; corner < 8; corner++) {
+                    float x = ((corner & 1) == 0 ? -size[0] : size[0]) * 0.5f;
+                    float y = ((corner & 2) == 0 ? -size[1] : size[1]) * 0.5f;
+                    float z = ((corner & 4) == 0 ? -size[2] : size[2]) * 0.5f;
+                    org.joml.Vector4f p = clip.transform(new org.joml.Vector4f(x, y, z, 1.0f));
+                    assertTrue(p.w > 0.0f, "a corner was cut by the fitted view" + where);
+                    assertTrue(Math.abs(p.x) <= p.w && Math.abs(p.y) <= p.w,
+                            "a corner was outside the window after a fit" + where + ": corner at "
+                                    + p.x / p.w + "," + p.y / p.w);
+                }
+            }
+        }
+    }
+
     /** A scene with no size at all still has to answer with a usable depth range. */
     @Test
     void theNearPlaneStaysUsableOnADegenerateScene() {

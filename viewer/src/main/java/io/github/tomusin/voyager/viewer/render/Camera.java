@@ -203,9 +203,14 @@ public final class Camera {
      *               alone, because there is no window to fit into
      */
     public void fitAll(float aspect) {
-        // Fit the box the geometry actually occupies, not a box around the pivot. Panning and
-        // cursor-anchored zooming slide the pivot across the scene, and fitting a box centred on the
-        // pivot would leave the part itself outside the window.
+        // Look at the box the geometry actually occupies, not at wherever the pivot happens to be.
+        // Panning and cursor-anchored zooming slide the pivot across the scene, and a fit that left it
+        // where the last gesture abandoned it would size a window around the part while the camera went
+        // on looking at empty air — a fit that appeared to do nothing at all. "Fit all" means "show me
+        // the whole part", so it takes the point of view back to the part.
+        pivotX = centreX;
+        pivotY = centreY;
+        pivotZ = centreZ;
         fit(centreX, centreY, centreZ, centreX, centreY, centreZ, sizeX, sizeY, sizeZ, aspect);
     }
 
