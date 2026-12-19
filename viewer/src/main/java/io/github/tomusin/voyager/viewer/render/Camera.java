@@ -539,6 +539,10 @@ public final class Camera {
      * <p>The visible height is the one the current distance and field of view imply. A host that
      * switches between a perspective and an orthographic view of the same part wants the part to stay
      * put; a caller that has a real height to offer should use {@link #setProjection(Projection)}.</p>
+     *
+     * <p>Asking twice changes nothing the second time. A height derived from the eye distance is a
+     * one-off conversion, so replaying it would shrink or grow the picture every time the host
+     * restated its choice of projection.</p>
      */
     public void useOrthographicKeepingScale() {
         if (projection instanceof Projection.Orthographic) {
