@@ -246,6 +246,36 @@ class CameraTest {
     }
 
     /**
+     * A parallel projection has no eye, but its clipping planes are still the ones the camera's
+     * distance implies, so an eye that ended up inside the part leaves the near plane in front of
+     * nothing and the whole part falls behind the far plane. A fit that only resized the view would
+     * leave that picture empty for good: the user presses "fit all" and still sees nothing.
+     */
+    @Test
+    void anOrthographicFitRepairsADistanceThatPutTheEyeInsideThePart() {
+        for (float aspect : new float[] {0.5f, 1.0f, 2.5f}) {
+            Camera camera = new Camera();
+            camera.frame(0.0f, 0.0f, 0.0f, 12.0f, 4.0f, 12.0f, 6.0f);
+            camera.setPose(new CameraPose(0.0f, 0.0f, 0.0f, 1.0f, 25.0f, -35.0f));
+            camera.setProjection(Projection.orthographic(2.0f));
+            camera.fitAll(aspect);
+
+            Matrix4f view = camera.viewMatrix(new Matrix4f());
+            for (int corner = 0; corner < 8; corner++) {
+                float x = ((corner & 1) == 0 ? -2.0f : 2.0f);
+                float y = ((corner & 2) == 0 ? -6.0f : 6.0f);
+                float z = ((corner & 4) == 0 ? -3.0f : 3.0f);
+                org.joml.Vector4f seen = view.transform(new org.joml.Vector4f(x, y, z, 1.0f));
+                float depth = -seen.z;
+                assertTrue(depth >= camera.nearDistance() && depth <= camera.farDistance(),
+                        "corner " + corner + " sits outside the depth range "
+                                + camera.nearDistance() + ".." + camera.farDistance()
+                                + " after fitting to aspect " + aspect);
+            }
+        }
+    }
+
+    /**
      * A narrow window has to show more world vertically than a wide one to hold the same width,
      * because in a parallel projection the width follows from the height and the aspect. This is the
      * orthographic counterpart of the wide-versus-tall perspective fit.

@@ -269,6 +269,12 @@ public final class Camera {
             }
             float viewHeight = Math.max(2.0f * halfHeight, 2.0f * halfWidth / aspect) * FIT_MARGIN;
             projection = new Projection.Orthographic(Math.max(viewHeight, DrawList.MINIMUM_EXTENT));
+            // A parallel projection has no eye to pull back, but its depth range is still the one the
+            // camera's distance implies. So a fit has to repair the distance too: an eye that ended up
+            // inside the enclosing box leaves the near plane in front of nothing, and the whole part
+            // then sits behind the far plane — a picture that is empty and that no amount of fitting
+            // brings back.
+            ensureEyeOutside(reachTowardsViewer(rotation, sizeX, sizeY, sizeZ));
             return;
         }
 
@@ -296,6 +302,25 @@ public final class Camera {
             required = Math.max(required, towards / (1.0f - NEAR_PLANE_SLACK));
         }
         zoom = clampZoom(required / extent);
+    }
+
+    /**
+     * Moves the eye out to the distance the enclosing box needs, if it is nearer than that.
+     *
+     * <p>Both clipping planes are measured from the box rather than from the distance, which only works
+     * while the eye is outside the box. Once it is inside, the near plane collapses towards the eye and
+     * everything the camera is looking at falls behind the far plane.</p>
+     *
+     * @param reach how far the box leans towards the viewer, measured along the view axis
+     */
+    private void ensureEyeOutside(float reach) {
+        if (extent <= 0.0f || reach <= DrawList.MINIMUM_EXTENT) {
+            return;
+        }
+        float needed = reach / (1.0f - NEAR_PLANE_SLACK);
+        if (distance() < needed) {
+            zoom = clampZoom(needed / extent);
+        }
     }
 
     public void rotateBy(float dX, float dY) {
@@ -585,12 +610,21 @@ public final class Camera {
         if (extent <= 0.0f) {
             return 0.0f;
         }
+        return reachTowardsViewer(currentRotation(), sizeX, sizeY, sizeZ);
+    }
+
+    /** The camera's orientation, mapping world directions onto the camera's axes. */
+    private Matrix4f currentRotation() {
         // The angles are stored in degrees while joml works in radians, and the view matrix is the
         // camera's orientation inverted, so this rotation is the one that maps world directions onto
-        // the camera's axes -- the same matrix fit() measures the box with.
-        Matrix4f rotation = new Matrix4f().identity()
+        // the camera's axes.
+        return new Matrix4f().identity()
                 .rotateX((float) Math.toRadians(rotationX))
                 .rotateY((float) Math.toRadians(rotationY));
+    }
+
+    /** How far a box leans towards the viewer along the view axis, in the given orientation. */
+    private static float reachTowardsViewer(Matrix4f rotation, float sizeX, float sizeY, float sizeZ) {
         return 0.5f * (Math.abs(rotation.m02() * sizeX) + Math.abs(rotation.m12() * sizeY)
                 + Math.abs(rotation.m22() * sizeZ));
     }
