@@ -164,6 +164,13 @@ final class EmbeddedRenderer implements RendererHandle {
     }
 
     @Override
+    public void setProjection(Projection projection) {
+        // Deliberately not setCamera: switching how the scene is flattened is not an act of ownership,
+        // and there is no distance here to pin. The camera keeps whatever framing it had.
+        camera.setProjection(java.util.Objects.requireNonNull(projection, "projection"));
+    }
+
+    @Override
     public FramingMode framingMode() {
         return camera.framingMode();
     }

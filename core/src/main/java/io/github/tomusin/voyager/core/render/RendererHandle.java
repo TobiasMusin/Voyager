@@ -141,6 +141,20 @@ public interface RendererHandle extends AutoCloseable {
     /** How the scene is being flattened: perspective or orthographic. */
     Projection projection();
 
+    /**
+     * Changes how the scene is flattened, without saying anything about where the camera is.
+     *
+     * <p>A host that flips between a perspective and an orthographic view of the same part wants the
+     * part to stay where it is. {@link #setCamera(CameraPose, Projection)} cannot express that: it
+     * hands over a distance, and a distance read from a camera that has not measured the scene yet is
+     * meaningless — it would park the eye at a unit distance from the pivot, inside the model, with
+     * every triangle behind the far plane. An orthographic height that the caller has really measured
+     * is fine here; a height guessed from a distance is not.</p>
+     *
+     * @param projection the projection to use
+     */
+    void setProjection(Projection projection);
+
     /** Who owns the camera. See {@link FramingMode}. */
     FramingMode framingMode();
 

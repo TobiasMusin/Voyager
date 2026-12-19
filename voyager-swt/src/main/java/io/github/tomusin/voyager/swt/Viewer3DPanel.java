@@ -440,11 +440,13 @@ public final class Viewer3DPanel extends Canvas
     }
 
     /**
-     * Switches between perspective and orthographic.
+     * Switches between perspective and orthographic without taking over the camera.
      *
-     * <p>An orthographic camera is sized by the height it shows, so a host switching projections is
-     * responsible for the height it asks for; {@link RendererHandle#setCamera(CameraPose, Projection)}
-     * explains the convention. Held until a renderer exists, like the camera itself.</p>
+     * <p>A host that flips projections wants the part to stay where it is, so this only says how the
+     * scene is flattened. Pinning a pose here would be a trap: the pose the panel would have to invent
+     * is read from a camera that may never have measured the scene, and a distance guessed that way
+     * parks the eye inside the model with everything behind the far plane. A pose the host handed over
+     * itself is different - it is a real pose, and it stays in force.</p>
      *
      * @param projection the projection to use
      */
@@ -454,7 +456,7 @@ public final class Viewer3DPanel extends Canvas
             if (camera != null) {
                 renderer.setCamera(camera, projection);
             } else {
-                renderer.setCamera(renderer.cameraPose(), projection);
+                renderer.setProjection(projection);
             }
             requestRedraw();
         }
@@ -603,7 +605,7 @@ public final class Viewer3DPanel extends Canvas
         if (camera != null) {
             renderer.setCamera(camera, projection);
         } else if (projection != null) {
-            renderer.setCamera(renderer.cameraPose(), projection);
+            renderer.setProjection(projection);
         }
         if (framing != null) {
             renderer.setFramingMode(framing);

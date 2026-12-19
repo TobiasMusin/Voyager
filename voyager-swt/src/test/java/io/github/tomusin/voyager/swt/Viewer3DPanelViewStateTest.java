@@ -156,6 +156,26 @@ class Viewer3DPanelViewStateTest {
         }
     }
 
+    /**
+     * Choosing a projection is not the same as taking over the camera. A host that switches to a
+     * parallel view has said nothing about where the camera is, so the view must keep framing itself;
+     * otherwise the projection is computed from a distance nobody measured and the part ends up outside
+     * the picture with no fit able to bring it back.
+     */
+    @Test
+    void choosingAProjectionDoesNotTakeOverTheCamera() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            Viewer3DPanel panel = new Viewer3DPanel(shell, openFixture(), new ViewerRendererFactory());
+            realize(panel);
+
+            panel.setProjection(new Projection.Orthographic(40.0f));
+
+            assertEquals(new Projection.Orthographic(40.0f), panel.projection());
+            assertEquals(FramingMode.AUTO, panel.framingMode(),
+                    "switching the projection left the view framing itself over its own camera");
+        }
+    }
+
     @Test
     void aSceneSwapKeepsWhatTheHostConfigured() throws IOException {
         try (JtSnapshot first = JtFile.open(FIXTURE); JtSnapshot second = JtFile.open(FIXTURE)) {
