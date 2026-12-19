@@ -231,7 +231,7 @@ public final class Viewer3DPanel extends Canvas
      *         distance, and the frame that brings geometry replaces it
      */
     public CameraPose cameraPose() {
-        if (renderer != null) {
+        if (renderer != null && (camera != null || renderer.hasMeasuredScene())) {
             return renderer.cameraPose();
         }
         return camera != null ? camera : startingPose();
@@ -697,7 +697,13 @@ public final class Viewer3DPanel extends Canvas
         if (renderer == null) {
             return;
         }
-        renderer.zoomBy(1.0f - event.count * ZOOM_PER_NOTCH);
+        float factor = 1.0f - event.count * ZOOM_PER_NOTCH;
+        int[] at = toDevicePixels(event.x, event.y);
+        if (at[0] < 0) {
+            renderer.zoomBy(factor);
+        } else {
+            renderer.zoomAt(factor, at[0], at[1]);
+        }
         requestRedraw();
     }
 

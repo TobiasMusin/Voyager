@@ -75,6 +75,20 @@ final class EmbeddedRenderer implements RendererHandle {
     }
 
     @Override
+    public void zoomAt(float factor, float xPx, float yPx) {
+        // Anchoring the zoom moves the point the camera looks at, so the caller now owns the pivot
+        // exactly as a pan does. Left automatic, the next draw would pull the view back to the centre
+        // of the scene and the anchor would be lost.
+        camera.setFramingMode(FramingMode.MANUAL);
+        renderer.zoomAt(camera, factor, xPx, yPx);
+    }
+
+    @Override
+    public boolean hasMeasuredScene() {
+        return camera.extent() > 0.0f;
+    }
+
+    @Override
     public void panBy(float dxPixels, float dyPixels) {
         // A pan is an act of ownership of the pivot, exactly as setting a camera is: in automatic
         // framing the next draw would re-centre on the scene and the drag would vanish.

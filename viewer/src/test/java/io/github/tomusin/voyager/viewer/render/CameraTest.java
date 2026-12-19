@@ -774,6 +774,99 @@ class CameraTest {
     }
 
     /**
+     * A wheel over a part has to zoom onto that part. Zooming about the pivot instead narrows the view
+     * onto the middle of the scene's box, which on a hollow assembly is empty: the picture goes blank
+     * while the camera is still framed on the scene, and nothing but a fit can bring the geometry back.
+     */
+    @Test
+    void aZoomAboutAPixelKeepsThePictureUnderTheCursor() {
+        for (Projection projection : new Projection[] {Projection.perspective(45.0f),
+                Projection.orthographic(120.0f)}) {
+            for (float[] pose : new float[][] {{0.0f, 0.0f}, {25.0f, -35.0f}, {70.0f, 130.0f}}) {
+                for (float factor : new float[] {0.7f, 1.4f}) {
+                    Camera camera = new Camera();
+                    camera.frame(4.0f, -9.0f, 2.0f, 120.0f, 100.0f, 40.0f, 60.0f);
+                    camera.setProjection(projection);
+                    camera.rotateBy(pose[0], pose[1]);
+
+                    // A point in the plane the camera is looking at, off to one side of the pivot.
+                    org.joml.Vector3f right = screenRight(camera, 30.0f);
+                    org.joml.Vector3f up = screenUp(camera).mul(18.0f);
+                    float x = camera.pivotX() + right.x + up.x;
+                    float y = camera.pivotY() + right.y + up.y;
+                    float z = camera.pivotZ() + right.z + up.z;
+
+                    float[] at = pixelOf(camera, 1000.0f, 700.0f, x, y, z);
+                    camera.zoomAt(factor, at[0], at[1], 1000.0f, 700.0f);
+                    float[] after = pixelOf(camera, 1000.0f, 700.0f, x, y, z);
+
+                    assertEquals(at[0], after[0], 0.05f, "a zoom about a pixel slid the point sideways in "
+                            + projection + " at pose " + pose[0] + "," + pose[1]);
+                    assertEquals(at[1], after[1], 0.05f, "a zoom about a pixel slid the point up or down in "
+                            + projection + " at pose " + pose[0] + "," + pose[1]);
+                }
+            }
+        }
+    }
+
+    /** A zoom about the middle of the window is an ordinary zoom: the pivot stays put. */
+    @Test
+    void aZoomAboutTheMiddleOfTheWindowLeavesThePivotAlone() {
+        Camera camera = new Camera();
+        camera.frame(4.0f, -9.0f, 2.0f, 120.0f);
+        camera.setProjection(Projection.orthographic(120.0f));
+        camera.rotateBy(25.0f, -35.0f);
+
+        camera.zoomAt(0.6f, 500.0f, 350.0f, 1000.0f, 700.0f);
+
+        assertEquals(4.0f, camera.pivotX(), 1e-4f);
+        assertEquals(-9.0f, camera.pivotY(), 1e-4f);
+        assertEquals(2.0f, camera.pivotZ(), 1e-4f);
+        assertEquals(72.0f, ((Projection.Orthographic) camera.projection()).viewHeight(), 1e-4f,
+                "a zoom about the middle did not scale the visible world");
+    }
+
+    /**
+     * A parallel view has to keep zooming even when the anchor is off the geometry, but never past the
+     * limits a plain zoom uses. A zoom that could shrink the visible height to nothing collapses the
+     * projection matrix and the picture goes black for good.
+     */
+    @Test
+    void aZoomAboutAPixelIsStillClampedToTheScene() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 200.0f);
+        camera.setProjection(Projection.orthographic(200.0f));
+
+        for (int i = 0; i < 60; i++) {
+            camera.zoomAt(0.5f, 900.0f, 600.0f, 1000.0f, 700.0f);
+        }
+        float smallest = 200.0f * OrbitPose.MINIMUM_ZOOM;
+        assertEquals(smallest, ((Projection.Orthographic) camera.projection()).viewHeight(), 1e-3f,
+                "an anchored orthographic zoom went past the near limit");
+        for (int i = 0; i < 120; i++) {
+            camera.zoomAt(2.0f, 10.0f, 10.0f, 1000.0f, 700.0f);
+        }
+        assertEquals(200.0f * OrbitPose.MAXIMUM_ZOOM,
+                ((Projection.Orthographic) camera.projection()).viewHeight(), 1e-2f,
+                "an anchored orthographic zoom went past the far limit");
+    }
+
+    /** Without a window there is nothing to anchor against, but the zoom itself must still happen. */
+    @Test
+    void zoomingAboutAPixelWithoutAWindowStillZooms() {
+        Camera camera = new Camera();
+        camera.frame(1.0f, 2.0f, 3.0f, 10.0f);
+        camera.setProjection(Projection.orthographic(10.0f));
+
+        camera.zoomAt(0.5f, 400.0f, 300.0f, 800.0f, 0.0f);
+
+        assertEquals(5.0f, ((Projection.Orthographic) camera.projection()).viewHeight(), 1e-5f);
+        assertEquals(1.0f, camera.pivotX());
+        assertEquals(2.0f, camera.pivotY());
+        assertEquals(3.0f, camera.pivotZ());
+    }
+
+    /**
      * Where a world point lands on screen, in device pixels of a window {@code width} by
      * {@code height}. The same pair of matrices the renderer hands to the GPU.
      */

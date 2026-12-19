@@ -52,6 +52,31 @@ public interface RendererHandle extends AutoCloseable {
     void zoomBy(float factor);
 
     /**
+     * Zooms about a pixel of the frame last drawn.
+     *
+     * <p>{@link #zoomBy(float)} scales about the middle of the scene's box, which on a hollow assembly
+     * is a hole: zooming in there narrows the view onto empty space and the picture goes blank even
+     * though the camera is still framed on the scene. This keeps the point under {@code (xPx, yPx)}
+     * under the cursor instead, which is what a wheel over a part means and the only way to reach a
+     * part that is not at the centre.</p>
+     *
+     * <p>The pixel is in the window being drawn into, in device pixels, so a caller on a scaled display
+     * has to convert its cursor position first. Before the first {@link #draw()} there is no window to
+     * scale against, and this behaves like {@link #zoomBy(float)}.</p>
+     */
+    void zoomAt(float factor, float xPx, float yPx);
+
+    /**
+     * Whether the renderer has measured a scene yet, which is what gives a zoom and a pan a scale to
+     * work in.
+     *
+     * <p>False before the first frame has gone into a window of a real size. A host that asks where the
+     * camera is at that moment is better served by the camera the view would build for itself than by
+     * the placeholder this renderer is still holding.</p>
+     */
+    boolean hasMeasuredScene();
+
+    /**
      * Slide the picture sideways by a drag of {@code dxPixels} to the right and {@code dyPixels} down,
      * measured in device pixels.
      *

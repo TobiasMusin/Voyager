@@ -100,6 +100,8 @@ public final class Camera {
     private FramingMode framingMode = FramingMode.AUTO;
     /** Reused by {@link #panBy(float, float, float)} so a drag allocates nothing. */
     private final Vector3f panScratch = new Vector3f();
+    /** Reused by {@link #zoomAt(float, float, float, float, float)}. */
+    private final Vector3f anchorScratch = new Vector3f();
 
     public Camera() {
         reset();
@@ -354,6 +356,43 @@ public final class Camera {
 
     private static float clampZoom(float value) {
         return Math.min(OrbitPose.MAXIMUM_ZOOM, Math.max(OrbitPose.MINIMUM_ZOOM, value));
+    }
+
+    /**
+     * Zooms about a point on the screen, so that the picture under the cursor stays under it.
+     *
+     * <p>{@link #zoomBy(float)} scales about the pivot, which is the middle of the scene's box. On a
+     * hollow assembly the middle is often a hole, so zooming in there narrows the view onto empty space
+     * and the picture goes blank while the camera is still perfectly framed. Anchoring on the cursor is
+     * what a user means by "zoom in here", and it is the only way to reach a part that is not at the
+     * centre.</p>
+     *
+     * <p>The anchor is the point of the pivot's plane that currently sits under the cursor, which is how
+     * every CAD view behaves: the depth of the surface there is not known to the camera, and does not
+     * need to be, because the shift is measured in the view plane either way.</p>
+     *
+     * @param factor           how much bigger the picture should get; {@code > 1} zooms in
+     * @param xPx              the cursor's x in the window being drawn into, in device pixels
+     * @param yPx              the cursor's y in the window being drawn into, in device pixels
+     * @param viewportWidthPx  the width of the window being drawn into, in device pixels
+     * @param viewportHeightPx the height of the window being drawn into, in device pixels
+     */
+    public void zoomAt(float factor, float xPx, float yPx, float viewportWidthPx, float viewportHeightPx) {
+        float perPixelBefore = worldUnitsPerPixel(viewportHeightPx);
+        zoomBy(factor);
+        float perPixelAfter = worldUnitsPerPixel(viewportHeightPx);
+        if (perPixelBefore <= 0.0f || perPixelAfter <= 0.0f) {
+            return;
+        }
+        // The zoom may have been clamped, so the anchor is moved by the factor that really happened.
+        float applied = perPixelAfter / perPixelBefore;
+        // Where the cursor is pointing, measured from the pivot in scene units.
+        planeOffsetInto(xPx - viewportWidthPx * 0.5f, yPx - viewportHeightPx * 0.5f, perPixelBefore,
+                anchorScratch);
+        // After the zoom that same screen offset is worth 'applied' times less world, so the pivot has
+        // to close the difference for the point to land back under the cursor.
+        movePivotBy(anchorScratch.x * (1.0f - applied), anchorScratch.y * (1.0f - applied),
+                anchorScratch.z * (1.0f - applied));
     }
 
     public void movePivotBy(float dx, float dy, float dz) {

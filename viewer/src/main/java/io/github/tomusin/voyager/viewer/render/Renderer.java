@@ -398,6 +398,21 @@ public final class Renderer implements AutoCloseable {
     }
 
     /**
+     * Zooms about a pixel of the frame last drawn, so the picture under that pixel stays under it.
+     *
+     * <p>Measured against the frame last drawn like {@link #pan(Camera, float, float)}: before the first
+     * {@link #render} there is no window to scale against, so this degrades to a plain
+     * {@link Camera#zoomBy(float)} about the pivot rather than guessing at a viewport.</p>
+     */
+    public void zoomAt(Camera camera, float factor, float xPx, float yPx) {
+        if (lastHeight <= 0) {
+            camera.zoomBy(factor);
+            return;
+        }
+        camera.zoomAt(factor, xPx, yPx, lastWidth, lastHeight);
+    }
+
+    /**
      * The world-space offset that would carry the geometry with a drag of {@code dxPixels} right and
      * {@code dyPixels} down, written into {@code dest}.
      *
