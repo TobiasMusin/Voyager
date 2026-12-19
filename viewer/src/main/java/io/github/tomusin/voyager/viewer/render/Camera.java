@@ -35,6 +35,18 @@ public final class Camera {
     private float sizeX;
     private float sizeY;
     private float sizeZ;
+    /**
+     * Centre of that enclosing box, which is not the same as the {@linkplain #pivotX() pivot}.
+     *
+     * <p>The clipping planes are measured against the box rather than against the distance, and the
+     * box sits wherever the geometry puts it. Panning and cursor-anchored zooming both move the pivot
+     * away from the middle of the scene, so a camera that assumed the two coincided would keep placing
+     * its near plane as though the part were still in front of it — and would cut the front of the part
+     * off as soon as the view turned.</p>
+     */
+    private float centreX;
+    private float centreY;
+    private float centreZ;
     /** Point the camera looks at. */
     private float pivotX;
     private float pivotY;
@@ -143,6 +155,9 @@ public final class Camera {
         this.sizeX = sizeX;
         this.sizeY = sizeY;
         this.sizeZ = sizeZ;
+        this.centreX = cx;
+        this.centreY = cy;
+        this.centreZ = cz;
         if (framingMode == FramingMode.MANUAL) {
             // The scene's size is information, not a decision: the depth range and the conversion
             // between a distance and a zoom both need it. Re-derive the stored zoom from the distance
@@ -188,7 +203,10 @@ public final class Camera {
      *               alone, because there is no window to fit into
      */
     public void fitAll(float aspect) {
-        fit(pivotX, pivotY, pivotZ, pivotX, pivotY, pivotZ, sizeX, sizeY, sizeZ, aspect);
+        // Fit the box the geometry actually occupies, not a box around the pivot. Panning and
+        // cursor-anchored zooming slide the pivot across the scene, and fitting a box centred on the
+        // pivot would leave the part itself outside the window.
+        fit(centreX, centreY, centreZ, centreX, centreY, centreZ, sizeX, sizeY, sizeZ, aspect);
     }
 
     /**
@@ -276,7 +294,7 @@ public final class Camera {
             // inside the enclosing box leaves the near plane in front of nothing, and the whole part
             // then sits behind the far plane — a picture that is empty and that no amount of fitting
             // brings back.
-            ensureEyeOutside(reachTowardsViewer(rotation, sizeX, sizeY, sizeZ));
+            ensureEyeOutside(reachFromPivot(rotation));
             return;
         }
 
@@ -626,34 +644,56 @@ public final class Camera {
      * z-fighting looks like the part is being cut open whenever the view turns.</p>
      */
     public float nearDistance() {
-        float d = distance();
         // The empty air between the eye and the nearest point of the box. Everything in front of that
         // point is guaranteed to hold nothing, so the plane belongs at its far edge.
-        float gap = d - reachTowardsViewer();
+        float gap = nearestDepth();
         if (gap <= DrawList.MINIMUM_EXTENT) {
             // The eye has moved among the geometry, so no plane can avoid cutting something. A fraction
             // of the distance keeps the depth range sane instead of collapsing it to nothing.
-            return Math.max(DrawList.MINIMUM_EXTENT, d * NEAR_PLANE_FRACTION);
+            return Math.max(DrawList.MINIMUM_EXTENT, distance() * NEAR_PLANE_FRACTION);
         }
         return Math.max(DrawList.MINIMUM_EXTENT, gap * (1.0f - NEAR_PLANE_SLACK));
     }
 
     /**
-     * How far the enclosing box leans towards the viewer, measured along the view axis from the pivot
-     * and never more than the box's own reach.
+     * How far the enclosing box's nearest point is from the eye, along the view axis.
      *
-     * <p>The box is axis-aligned in the world, so its nearest point along the view axis is half the
-     * projection of its sizes onto that axis: {@code 0.5 * (|sizeX·m02| + |sizeY·m12| + |sizeZ·m22|)},
-     * where the rotation matrix's third column is the camera's own z axis in world space. That is the
-     * exact worst corner, and cheaper and steadier than testing the eight of them, which would let the
-     * plane jump whenever a different corner took over. A camera that has never measured a scene has no
-     * box and answers zero, which leaves the plane where the distance alone puts it.</p>
+     * <p>Zero or negative once the eye has moved into or past the box, which is how callers tell that
+     * no plane can keep the whole scene.</p>
      */
-    private float reachTowardsViewer() {
+    private float nearestDepth() {
         if (extent <= 0.0f) {
-            return 0.0f;
+            return distance(); // no box to measure, so the distance alone is all there is
         }
-        return reachTowardsViewer(currentRotation(), sizeX, sizeY, sizeZ);
+        return nearestDepth(currentRotation());
+    }
+
+    private float nearestDepth(Matrix4f rotation) {
+        return distance() - reachFromPivot(rotation);
+    }
+
+    /**
+     * How far the enclosing box leans towards the viewer, measured along the view axis from the pivot.
+     *
+     * <p>Two parts add up: where the box sits relative to the pivot, and how far the box itself reaches
+     * along the view axis. The second is half the projection of the box's sizes onto that axis,
+     * {@code 0.5 * (|sizeX·m02| + |sizeY·m12| + |sizeZ·m22|)}, which is the exact worst corner and is
+     * steadier than testing the eight of them, since testing corners lets the plane jump whenever a
+     * different corner takes over. The first matters because the pivot is not the box's centre: panning
+     * and cursor-anchored zooming both slide the pivot across the scene, and a plane that ignored the
+     * offset would keep placing itself as though the part were still centred in front of the eye.</p>
+     */
+    private float reachFromPivot(Matrix4f rotation) {
+        return offsetTowards(rotation) + halfReach(rotation, sizeX, sizeY, sizeZ);
+    }
+
+    /**
+     * How far the box's centre leans towards the viewer, measured along the view axis from the pivot.
+     * Negative when the box hangs back behind the point the camera turns about.
+     */
+    private float offsetTowards(Matrix4f rotation) {
+        return rotation.m02() * (centreX - pivotX) + rotation.m12() * (centreY - pivotY)
+                + rotation.m22() * (centreZ - pivotZ);
     }
 
     /** The camera's orientation, mapping world directions onto the camera's axes. */
@@ -667,7 +707,7 @@ public final class Camera {
     }
 
     /** How far a box leans towards the viewer along the view axis, in the given orientation. */
-    private static float reachTowardsViewer(Matrix4f rotation, float sizeX, float sizeY, float sizeZ) {
+    private static float halfReach(Matrix4f rotation, float sizeX, float sizeY, float sizeZ) {
         return 0.5f * (Math.abs(rotation.m02() * sizeX) + Math.abs(rotation.m12() * sizeY)
                 + Math.abs(rotation.m22() * sizeZ));
     }
@@ -681,7 +721,17 @@ public final class Camera {
      */
     public float farDistance() {
         float d = distance();
-        return d + Math.max(FAR_PLANE_EXTENTS * Math.max(extent, DrawList.MINIMUM_EXTENT), d * 0.5f);
+        // The scene's far side, measured the same way the near plane measures its near side, plus the
+        // usual slack: a part the host moved or an exploded view can leave the box the camera last
+        // measured, and losing the back half of the picture is worse than spending depth precision.
+        float back = extent > 0.0f ? farthestDepth(currentRotation()) - d : extent;
+        return d + Math.max(Math.max(FAR_PLANE_EXTENTS * Math.max(extent, DrawList.MINIMUM_EXTENT), back),
+                d * 0.5f);
+    }
+
+    /** How far the enclosing box's farthest point is from the eye, along the view axis. */
+    private float farthestDepth(Matrix4f rotation) {
+        return distance() + halfReach(rotation, sizeX, sizeY, sizeZ) - offsetTowards(rotation);
     }
 
     /** Fill the view matrix for the current pose. */

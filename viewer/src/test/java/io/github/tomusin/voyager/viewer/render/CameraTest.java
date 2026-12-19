@@ -510,6 +510,46 @@ class CameraTest {
         }
     }
 
+    /**
+     * Panning and cursor-anchored zooming slide the pivot across the scene, so the geometry the camera
+     * is looking at is no longer centred on the point it turns about. Both clipping planes are measured
+     * against the enclosing box, so a camera that placed them as though the box still sat in front of
+     * the pivot cuts the front of the part off — the "clipping planes are too narrow, it clips whenever
+     * I turn it" symptom.
+     */
+    @Test
+    void panningKeepsTheWholeSceneBetweenThePlanes() {
+        float[] size = {1964.0f, 177.0f, 1377.0f};
+        for (float[] pan : new float[][] {{900.0f, 0.0f, 0.0f}, {0.0f, 800.0f, 0.0f},
+                {-1500.0f, 0.0f, 600.0f}}) {
+            Camera camera = new Camera();
+            camera.setFramingMode(FramingMode.MANUAL);
+            camera.frame(0.0f, 0.0f, 0.0f, 1964.0f, size[0], size[1], size[2]);
+            camera.fitAll(1.6f);
+            camera.movePivotBy(pan[0], pan[1], pan[2]);
+
+            for (int turn = 0; turn < 8; turn++) {
+                camera.rotateBy(45.0f, 0.0f);
+                Matrix4f view = camera.viewMatrix(new Matrix4f());
+                float near = camera.nearDistance();
+                float far = camera.farDistance();
+                String where = " after panning " + pan[0] + "," + pan[1] + "," + pan[2]
+                        + " and turning " + (45 * (turn + 1)) + " degrees";
+                for (int corner = 0; corner < 8; corner++) {
+                    float x = ((corner & 1) == 0 ? -size[0] : size[0]) * 0.5f;
+                    float y = ((corner & 2) == 0 ? -size[1] : size[1]) * 0.5f;
+                    float z = ((corner & 4) == 0 ? -size[2] : size[2]) * 0.5f;
+                    org.joml.Vector3f p = view.transformPosition(new org.joml.Vector3f(x, y, z));
+                    float depth = -p.z;
+                    assertTrue(depth >= near, "the near plane cut a corner" + where
+                            + ": corner at " + depth + ", near " + near);
+                    assertTrue(depth <= far, "the far plane stopped short of a corner" + where
+                            + ": corner at " + depth + ", far " + far);
+                }
+            }
+        }
+    }
+
     /** A scene with no size at all still has to answer with a usable depth range. */
     @Test
     void theNearPlaneStaysUsableOnADegenerateScene() {
