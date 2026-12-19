@@ -609,6 +609,25 @@ public final class VoyagerEmbed implements AutoCloseable {
     }
 
     /**
+     * Says what the backdrop fades from at the bottom edge of the picture to at the top one, which is
+     * the vertical gradient a CAD viewer shows behind a part. The fade is in the picture, not in the
+     * world, so orbiting leaves it alone.
+     *
+     * @param bottomRed   in [0,1]
+     * @param bottomGreen in [0,1]
+     * @param bottomBlue  in [0,1]
+     * @param topRed      in [0,1]
+     * @param topGreen    in [0,1]
+     * @param topBlue     in [0,1]
+     * @param alpha       in [0,1], applied to both ends
+     */
+    public void setBackgroundGradient(float bottomRed, float bottomGreen, float bottomBlue,
+            float topRed, float topGreen, float topBlue, float alpha) {
+        view.viewer().setBackgroundGradient(bottomRed, bottomGreen, bottomBlue, topRed, topGreen,
+                topBlue, alpha);
+    }
+
+    /**
      * Says what the bare numbers in the file mean, as a factor from millimetres. Kept apart from
      * the orientation on purpose: one is a length, the other a turn.
      *

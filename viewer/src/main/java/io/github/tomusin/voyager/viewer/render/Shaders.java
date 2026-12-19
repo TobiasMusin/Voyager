@@ -12,7 +12,48 @@ package io.github.tomusin.voyager.viewer.render;
  * renderer does not know comes back as location {@code -1}, its upload is silently ignored, and the
  * picture is wrong in a way no exception reports — so {@link ShadersTest} checks the names match.</p>
  */
-public record Shaders(String vertex, String fragment) {
+public record Shaders(String vertex, String fragment, Background background) {
+
+    /**
+     * The program that paints the space behind the part.
+     *
+     * <p>It is a separate program rather than a branch in the main one because it has nothing in
+     * common with drawing geometry: no model matrix, no lights, no normals, and it is measured in
+     * screen corners instead of world units. Keeping it apart also keeps the main fragment shader
+     * free of a uniform no triangle ever reads.</p>
+     */
+    public record Background(String vertex, String fragment) {
+    }
+
+    /**
+     * The full-screen quad's gradient.
+     *
+     * <p>The blend factor comes out of the vertex position rather than {@code gl_FragCoord}: the quad
+     * is in clip space, so {@code y} already runs from -1 at the bottom edge to +1 at the top one, and
+     * the shader needs no viewport height to agree with the window it is being drawn into.</p>
+     */
+    public static final Background DEFAULT_BACKGROUND = new Background("""
+            #version 330 core
+            layout(location = 0) in vec2 aCorner;
+            out float vBlend;
+            void main() {
+                gl_Position = vec4(aCorner, 0.0, 1.0);
+                vBlend = (aCorner.y + 1.0) * 0.5;
+            }
+            """, """
+            #version 330 core
+            in float vBlend;
+            uniform vec4 uBackgroundBottom;
+            uniform vec4 uBackgroundTop;
+            out vec4 fragColor;
+            void main() {
+                fragColor = mix(uBackgroundBottom, uBackgroundTop, vBlend);
+            }
+            """);
+
+    public Shaders(String vertex, String fragment) {
+        this(vertex, fragment, DEFAULT_BACKGROUND);
+    }
 
     public static final Shaders DEFAULT = new Shaders("""
             #version 330 core

@@ -194,6 +194,39 @@ class OffscreenSurfaceTest {
     }
 
     /**
+     * A gradient backdrop: darker at the bottom edge, lighter at the top one, with the part drawn in
+     * front of it. The corners are the check because a fitted part leaves them empty, and the fade is
+     * measured in the picture rather than in the world, so it survives whatever the camera does.
+     */
+    @Test
+    void aGradientBackdropFadesFromBottomToTop() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface surface = new OffscreenSurface();
+                RenderFrame frame = new RenderFrame()) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            surface.resize(64, 64);
+            try (Renderer renderer = new Renderer(Shaders.DEFAULT)) {
+                renderer.setBackgroundGradient(0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+                renderer.render(DrawList.from(scene), new Camera(), DrawOptions.DEFAULT, surface);
+            }
+            surface.readInto(frame);
+
+            int top = frame.rgbaAt(0, 0);
+            int bottom = frame.rgbaAt(0, 63);
+            int topRed = (top >>> 24) & 0xFF;
+            int bottomRed = (bottom >>> 24) & 0xFF;
+            assertTrue(topRed > 200, "the top edge is not the light end of the gradient: "
+                    + Integer.toHexString(top));
+            assertTrue(bottomRed < 40, "the bottom edge is not the dark end of the gradient: "
+                    + Integer.toHexString(bottom));
+            // The fade is grey, not a hue: a mix that swapped the two colour ends would show up here.
+            assertEquals(((top >>> 16) & 0xFF), topRed, "the gradient is not neutral: " + Integer.toHexString(top));
+            assertEquals(((bottom >>> 8) & 0xFF), bottomRed, "the gradient is not neutral: " + Integer.toHexString(bottom));
+        }
+    }
+
+    /**
      * Multisampling is decided when the surface is built and cannot be changed afterwards, so the
      * count that survives the driver's limit has to be readable - a host comparing two renders needs
      * to know it did not get what it asked for.

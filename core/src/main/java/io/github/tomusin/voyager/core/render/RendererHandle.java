@@ -207,9 +207,23 @@ public interface RendererHandle extends AutoCloseable {
      * transparency is decided by the window system rather than by this, so on screen the alpha makes
      * no difference.</p>
      *
-     * <p>The default is the dark grey-blue the standalone viewers have always used, at alpha 1.</p>
+     * <p>The default is the lighter grey-blue a CAD part reads well against, at alpha 1.</p>
      */
     void setBackgroundColor(float red, float green, float blue, float alpha);
+
+    /**
+     * Say what the backdrop fades from at the bottom edge of the picture to at the top one.
+     *
+     * <p>The same kind of vertical gradient a CAD viewer has always shown behind a part. The fade is
+     * in the picture rather than in the world, so orbiting the part leaves the backdrop where it is.
+     * {@code alpha} applies to both ends; see {@link #setBackgroundColor(float, float, float, float)}
+     * for where an alpha below 1 is visible at all.</p>
+     *
+     * <p>Asking for two ends of the same colour is the same as {@link #setBackgroundColor(float, float,
+     * float, float)}: nothing is drawn that a plain clear would not have painted.</p>
+     */
+    void setBackgroundGradient(float bottomRed, float bottomGreen, float bottomBlue,
+            float topRed, float topGreen, float topBlue, float alpha);
 
     /**
      * The node drawn at a pixel of the surface, or {@code null} when the pixel is off the geometry.

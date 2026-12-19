@@ -31,6 +31,9 @@ class ShadersTest {
             "uLightCount", "uLightType", "uLightDir", "uLightColor", "uLightPos", "uLightSpot",
             "uLightRange");
 
+    /** The uniforms of the backdrop program, which {@link Renderer} looks up separately. */
+    private static final List<String> BACKGROUND_UNIFORMS = List.of("uBackgroundBottom", "uBackgroundTop");
+
     /**
      * Array uniforms count too: {@code uniform vec3 uLightDir[MAX_LIGHTS];} has no plain
      * {@code name;} to match, and a regex blind to it would let a light uniform go unnoticed.
@@ -55,6 +58,34 @@ class ShadersTest {
             String name = declarations.group(1);
             assertTrue(UNIFORMS.contains(name),
                     "the shader declares " + name + " but nothing ever uploads it, so it stays at zero");
+        }
+    }
+
+    @Test
+    void everyUniformTheBackdropUsesIsUploadedByTheRenderer() {
+        String source = Shaders.DEFAULT_BACKGROUND.vertex() + Shaders.DEFAULT_BACKGROUND.fragment();
+        for (String uniform : BACKGROUND_UNIFORMS) {
+            assertTrue(source.contains("uniform") && source.contains(uniform),
+                    "the renderer uploads " + uniform + " but the backdrop shader does not declare it");
+        }
+    }
+
+    /**
+     * The backdrop program is compiled verbatim, without {@link Renderer}'s placeholder substitution,
+     * so a placeholder in it would be a compile error on the first frame rather than a wrong number.
+     */
+    @Test
+    void theBackdropShaderIsCompiledWithoutPlaceholders() {
+        for (String source : List.of(Shaders.DEFAULT_BACKGROUND.vertex(),
+                Shaders.DEFAULT_BACKGROUND.fragment())) {
+            Matcher declarations = UNIFORM_DECLARATION.matcher(source);
+            while (declarations.find()) {
+                String name = declarations.group(1);
+                assertTrue(BACKGROUND_UNIFORMS.contains(name),
+                        "the backdrop declares " + name + " but nothing ever uploads it");
+            }
+            assertTrue(!Pattern.compile("%\\w+%").matcher(source).find(),
+                    "the backdrop shader holds a placeholder nothing replaces");
         }
     }
 

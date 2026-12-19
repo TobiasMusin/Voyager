@@ -23,11 +23,13 @@ import static org.lwjgl.opengl.GL11.GL_BLEND;
 import static org.lwjgl.opengl.GL11.GL_DEPTH_BUFFER_BIT;
 import static org.lwjgl.opengl.GL11.GL_DEPTH_TEST;
 import static org.lwjgl.opengl.GL11.GL_FILL;
+import static org.lwjgl.opengl.GL11.GL_FLOAT;
 import static org.lwjgl.opengl.GL11.GL_FALSE;
 import static org.lwjgl.opengl.GL11.GL_FRONT_AND_BACK;
 import static org.lwjgl.opengl.GL11.GL_LINE;
 import static org.lwjgl.opengl.GL11.GL_ONE_MINUS_SRC_ALPHA;
 import static org.lwjgl.opengl.GL11.GL_SRC_ALPHA;
+import static org.lwjgl.opengl.GL11.GL_TRIANGLE_STRIP;
 import static org.lwjgl.opengl.GL11.GL_TRIANGLES;
 import static org.lwjgl.opengl.GL11.GL_UNSIGNED_INT;
 import static org.lwjgl.opengl.GL11.glClear;
@@ -35,11 +37,18 @@ import static org.lwjgl.opengl.GL11.glBlendFunc;
 import static org.lwjgl.opengl.GL11.glClearColor;
 import static org.lwjgl.opengl.GL11.glDepthMask;
 import static org.lwjgl.opengl.GL11.glDisable;
+import static org.lwjgl.opengl.GL11.glDrawArrays;
 import static org.lwjgl.opengl.GL11.glDrawElements;
 import static org.lwjgl.opengl.GL11.glEnable;
 import static org.lwjgl.opengl.GL11.glLineWidth;
 import static org.lwjgl.opengl.GL11.glPolygonMode;
 import static org.lwjgl.opengl.GL11.glViewport;
+import static org.lwjgl.opengl.GL15.GL_ARRAY_BUFFER;
+import static org.lwjgl.opengl.GL15.GL_STATIC_DRAW;
+import static org.lwjgl.opengl.GL15.glBindBuffer;
+import static org.lwjgl.opengl.GL15.glBufferData;
+import static org.lwjgl.opengl.GL15.glDeleteBuffers;
+import static org.lwjgl.opengl.GL15.glGenBuffers;
 import static org.lwjgl.opengl.GL20.GL_COMPILE_STATUS;
 import static org.lwjgl.opengl.GL20.GL_FRAGMENT_SHADER;
 import static org.lwjgl.opengl.GL20.GL_LINK_STATUS;
@@ -66,7 +75,11 @@ import static org.lwjgl.opengl.GL20.glUniform3fv;
 import static org.lwjgl.opengl.GL20.glUniform4f;
 import static org.lwjgl.opengl.GL20.glUniformMatrix4fv;
 import static org.lwjgl.opengl.GL20.glUseProgram;
+import static org.lwjgl.opengl.GL20.glEnableVertexAttribArray;
+import static org.lwjgl.opengl.GL20.glVertexAttribPointer;
 import static org.lwjgl.opengl.GL30.glBindVertexArray;
+import static org.lwjgl.opengl.GL30.glDeleteVertexArrays;
+import static org.lwjgl.opengl.GL30.glGenVertexArrays;
 import static org.lwjgl.opengl.GL32.GL_PROGRAM_POINT_SIZE;
 
 /**
@@ -93,8 +106,14 @@ import static org.lwjgl.opengl.GL32.GL_PROGRAM_POINT_SIZE;
  */
 public final class Renderer implements AutoCloseable {
 
-    /** The background a frame is cleared to when nobody has asked for another. */
-    private static final float DEFAULT_CLEAR_R = 0.12f, DEFAULT_CLEAR_G = 0.12f, DEFAULT_CLEAR_B = 0.15f;
+    /**
+     * The background a frame is cleared to when nobody has asked for another.
+     *
+     * <p>Lighter than the near-black early builds used: a CAD part is mostly mid-grey metal, and
+     * against a near-black backdrop its edges disappear. This sits far enough below white that a
+     * bright part still reads as bright, and it is the colour a host sees when it asks for nothing.</p>
+     */
+    private static final float DEFAULT_CLEAR_R = 0.29f, DEFAULT_CLEAR_G = 0.30f, DEFAULT_CLEAR_B = 0.33f;
 
     private final Shaders shaders;
 
@@ -123,6 +142,22 @@ public final class Renderer implements AutoCloseable {
     private float backgroundB = DEFAULT_CLEAR_B;
     private float backgroundA = 1.0f;
 
+    /**
+     * The colour at the top edge of the frame, which differs from the clear colour only when a host
+     * has asked for a gradient with {@link #setBackgroundGradient(float, float, float, float, float, float, float)}.
+     *
+     * <p>Kept separate from the clear colour rather than replacing it: {@code glClearColor} already
+     * paints a flat backdrop for free, so the extra pass below runs only when the two ends disagree.
+     * The alpha is shared with the bottom edge because a backdrop that fades in and out of
+     * transparency is not something a CAD host has ever asked for.</p>
+     */
+    private float backgroundTopR = DEFAULT_CLEAR_R;
+    private float backgroundTopG = DEFAULT_CLEAR_G;
+    private float backgroundTopB = DEFAULT_CLEAR_B;
+
+    /** True when the two ends differ, which is the only case the quad pass is worth its cost. */
+    private boolean gradient;
+
     /** The viewport of the frame just drawn, which is what picking has to agree with. */
     private int lastWidth;
     private int lastHeight;
@@ -143,6 +178,19 @@ public final class Renderer implements AutoCloseable {
     private int uLightPos;
     private int uLightSpot;
     private int uLightRange;
+
+    /**
+     * The program, vertex array and uniform locations of the backdrop quad.
+     *
+     * <p>The quad is four corners in clip space, so it needs no camera, no model matrix and no
+     * per-frame buffer work: it is built once alongside the geometry program and only drawn when the
+     * two ends of the gradient differ.</p>
+     */
+    private int backgroundProgram;
+    private int uBackgroundBottom;
+    private int uBackgroundTop;
+    private int backgroundVertexArray;
+    private int backgroundBuffer;
 
     /**
      * The light arrays, sized by the same constant the shader's arrays are sized by, so the two can
@@ -180,6 +228,33 @@ public final class Renderer implements AutoCloseable {
         backgroundG = green;
         backgroundB = blue;
         backgroundA = alpha;
+        backgroundTopR = red;
+        backgroundTopG = green;
+        backgroundTopB = blue;
+        gradient = false;
+    }
+
+    /**
+     * Say what the backdrop fades from at the bottom edge of the frame to at the top one.
+     *
+     * <p>Components are in [0,1]. The fade is vertical in the picture rather than in the world, so
+     * rotating the part leaves the backdrop alone, which is what a viewer's gradient has always meant.
+     * The alpha applies to both ends: a backdrop that turns transparent towards the ceiling would
+     * show whatever is behind the window through the top half of the part.</p>
+     *
+     * <p>A gradient is painted by a full-screen quad after the clear and before the geometry, so a
+     * frame whose two ends are the same colour is still drawn by {@code glClearColor} alone.</p>
+     */
+    public void setBackgroundGradient(float bottomRed, float bottomGreen, float bottomBlue,
+            float topRed, float topGreen, float topBlue, float alpha) {
+        backgroundR = bottomRed;
+        backgroundG = bottomGreen;
+        backgroundB = bottomBlue;
+        backgroundA = alpha;
+        backgroundTopR = topRed;
+        backgroundTopG = topGreen;
+        backgroundTopB = topBlue;
+        gradient = bottomRed != topRed || bottomGreen != topGreen || bottomBlue != topBlue;
     }
 
     /** The red the frame is cleared to. */
@@ -230,6 +305,7 @@ public final class Renderer implements AutoCloseable {
         glViewport(0, 0, width, height);
         glClearColor(backgroundR, backgroundG, backgroundB, backgroundA);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        drawBackground();
         glEnable(GL_DEPTH_TEST);
         glEnable(GL_PROGRAM_POINT_SIZE);
 
@@ -279,6 +355,63 @@ public final class Renderer implements AutoCloseable {
 
         glUseProgram(0);
         surface.present();
+    }
+
+    /**
+     * Paint the space behind the part when a gradient was asked for.
+     *
+     * <p>A flat backdrop is already the {@code glClearColor} the frame was cleared to, so this returns
+     * without touching the driver in that case. When it does draw, it goes down before any geometry
+     * and with depth writes off: the quad sits at a fixed clip-space depth, and letting it write depth
+     * would put the whole scene behind it.</p>
+     */
+    private void drawBackground() {
+        if (!gradient) {
+            return;
+        }
+        if (backgroundProgram == 0) {
+            createBackgroundProgram();
+        }
+        glDisable(GL_DEPTH_TEST);
+        glUseProgram(backgroundProgram);
+        glUniform4f(uBackgroundBottom, backgroundR, backgroundG, backgroundB, backgroundA);
+        glUniform4f(uBackgroundTop, backgroundTopR, backgroundTopG, backgroundTopB, backgroundA);
+        glBindVertexArray(backgroundVertexArray);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        glBindVertexArray(0);
+        glEnable(GL_DEPTH_TEST);
+    }
+
+    private void createBackgroundProgram() {
+        int vs = compileShader(GL_VERTEX_SHADER, shaders.background().vertex());
+        int fs = compileShader(GL_FRAGMENT_SHADER, shaders.background().fragment());
+        int linked = glCreateProgram();
+        glAttachShader(linked, vs);
+        glAttachShader(linked, fs);
+        glLinkProgram(linked);
+        if (glGetProgrami(linked, GL_LINK_STATUS) == GL_FALSE) {
+            String log = glGetProgramInfoLog(linked);
+            glDeleteShader(vs);
+            glDeleteShader(fs);
+            throw new IllegalStateException("Background shader link failed: " + log);
+        }
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        backgroundProgram = linked;
+        uBackgroundBottom = glGetUniformLocation(linked, "uBackgroundBottom");
+        uBackgroundTop = glGetUniformLocation(linked, "uBackgroundTop");
+
+        backgroundVertexArray = glGenVertexArrays();
+        backgroundBuffer = glGenBuffers();
+        glBindVertexArray(backgroundVertexArray);
+        glBindBuffer(GL_ARRAY_BUFFER, backgroundBuffer);
+        glBufferData(GL_ARRAY_BUFFER, new float[] {
+                -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f,
+        }, GL_STATIC_DRAW);
+        glVertexAttribPointer(0, 2, GL_FLOAT, false, 0, 0);
+        glEnableVertexAttribArray(0);
+        glBindVertexArray(0);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
 
     private void drawEntry(DrawList.Entry entry, DrawOptions options) {
@@ -611,6 +744,18 @@ public final class Renderer implements AutoCloseable {
         if (program != 0) {
             glDeleteProgram(program);
             program = 0;
+        }
+        if (backgroundProgram != 0) {
+            glDeleteProgram(backgroundProgram);
+            backgroundProgram = 0;
+        }
+        if (backgroundVertexArray != 0) {
+            glDeleteVertexArrays(backgroundVertexArray);
+            backgroundVertexArray = 0;
+        }
+        if (backgroundBuffer != 0) {
+            glDeleteBuffers(backgroundBuffer);
+            backgroundBuffer = 0;
         }
         MemoryUtil.memFree(matrixBuffer);
         MemoryUtil.memFree(lightTypeBuffer);

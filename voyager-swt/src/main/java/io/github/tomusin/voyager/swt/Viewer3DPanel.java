@@ -123,6 +123,15 @@ public final class Viewer3DPanel extends Canvas
      */
     private float[] background;
     /**
+     * The gradient the host asked for, bottom edge first and top edge last with the alpha at the end,
+     * or {@code null} when the backdrop is a flat colour.
+     *
+     * <p>Mutually exclusive with {@link #background}: whichever of the two setters ran last is what the
+     * widget replays, because a host asking for a plain colour after a gradient means the plain colour.
+     * Remembered here for the same reason the colour is - a request can arrive before the first frame.</p>
+     */
+    private float[] backgroundGradient;
+    /**
      * The framing the host asked for, or {@code null} to leave the renderer's choice alone. A handle
      * is built with automatic framing, so a host that says "I own the camera" before the widget has
      * been shown would otherwise have that said to it twice: once now, once again when the first
@@ -398,8 +407,30 @@ public final class Viewer3DPanel extends Canvas
      */
     public void setBackgroundColor(float red, float green, float blue, float alpha) {
         this.background = new float[] {red, green, blue, alpha};
+        this.backgroundGradient = null;
         if (renderer != null) {
             renderer.setBackgroundColor(red, green, blue, alpha);
+            requestRedraw();
+        }
+    }
+
+    /**
+     * Say what the backdrop fades from at the bottom edge of the picture to at the top one.
+     *
+     * <p>Components are in [0,1]; see
+     * {@link RendererHandle#setBackgroundGradient(float, float, float, float, float, float, float)}.
+     * Like the flat colour, the request is remembered by the widget, so asking before the widget has
+     * been shown, or before a scene swap, still takes effect - and asking for a flat colour afterwards
+     * replaces it.</p>
+     */
+    public void setBackgroundGradient(float bottomRed, float bottomGreen, float bottomBlue,
+            float topRed, float topGreen, float topBlue, float alpha) {
+        this.backgroundGradient = new float[] {bottomRed, bottomGreen, bottomBlue,
+                topRed, topGreen, topBlue, alpha};
+        this.background = null;
+        if (renderer != null) {
+            renderer.setBackgroundGradient(bottomRed, bottomGreen, bottomBlue, topRed, topGreen,
+                    topBlue, alpha);
             requestRedraw();
         }
     }
@@ -601,6 +632,10 @@ public final class Viewer3DPanel extends Canvas
         renderer.setCoordinateColors(coordinateColors);
         if (background != null) {
             renderer.setBackgroundColor(background[0], background[1], background[2], background[3]);
+        } else if (backgroundGradient != null) {
+            renderer.setBackgroundGradient(backgroundGradient[0], backgroundGradient[1],
+                    backgroundGradient[2], backgroundGradient[3], backgroundGradient[4],
+                    backgroundGradient[5], backgroundGradient[6]);
         }
         if (camera != null) {
             renderer.setCamera(camera, projection);
