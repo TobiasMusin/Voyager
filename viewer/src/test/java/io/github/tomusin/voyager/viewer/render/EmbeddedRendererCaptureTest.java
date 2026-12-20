@@ -126,6 +126,39 @@ class EmbeddedRendererCaptureTest {
     }
 
     /**
+     * A host that borrows a see-through backdrop wants the part cut out of nothing, so that the file
+     * it writes says for itself where the part is. A corner far from the geometry has to come back
+     * with no alpha at all, while the geometry itself stays solid - a capture that cleared with
+     * alpha 0 but painted the part with alpha 0 too would satisfy the first half and be useless.
+     */
+    @Test
+    void aTransparentBackdropCutsThePartOutOfNothing() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface widget = new OffscreenSurface();
+                EmbeddedRenderer renderer = new EmbeddedRenderer(RenderScene.fromSession(SceneSession.of(snapshot)),
+                        widget)) {
+            widget.resize(64, 64);
+            renderer.draw();
+            renderer.fitAll();
+            renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 0.0f);
+            RenderCapture capture = renderer.capture(64, 64);
+
+            assertArgbChannelIs(capture.pixelAt(0, 0), 24, 0x00);
+
+            int solid = 0;
+            for (int pixel : capture.argb()) {
+                if (((pixel >> 24) & 0xFF) > 0xF0) {
+                    solid++;
+                }
+            }
+            int total = capture.argb().length;
+            assertTrue(solid > total / 50, "only " + solid + " of " + total + " pixels kept their part");
+            assertTrue(solid < total * 19 / 20, "nothing was cut out: " + solid + " of " + total + " pixels are solid");
+        }
+    }
+
+    /**
      * The regression this whole path hinges on: change the background after a capture, draw again,
      * and the new colour has to be in the widget's framebuffer. If the capture had left its own
      * framebuffer current, the second frame would go there and the widget would still hold the first.
