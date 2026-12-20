@@ -29,6 +29,7 @@ import io.github.tomusin.voyager.core.render.Projection;
 import io.github.tomusin.voyager.core.render.RenderCapture;
 import io.github.tomusin.voyager.core.render.RendererFactory;
 import io.github.tomusin.voyager.core.render.RendererHandle;
+import io.github.tomusin.voyager.core.render.Viewport;
 
 /**
  * Who is allowed to ask the widget for a frame.
@@ -125,6 +126,11 @@ class Viewer3DPanelRedrawTest {
         }
 
         @Override
+        public Viewport viewport() {
+            return new Viewport(0, 0);
+        }
+
+        @Override
         public void panBy(float dxPixels, float dyPixels) {
         }
 
@@ -146,6 +152,10 @@ class Viewer3DPanelRedrawTest {
 
         @Override
         public void fitSelection() {
+        }
+
+        @Override
+        public void fitVisible() {
         }
 
         @Override

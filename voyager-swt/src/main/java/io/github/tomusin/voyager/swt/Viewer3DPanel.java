@@ -25,6 +25,7 @@ import io.github.tomusin.voyager.core.render.Projection;
 import io.github.tomusin.voyager.core.render.RenderCapture;
 import io.github.tomusin.voyager.core.render.RendererFactory;
 import io.github.tomusin.voyager.core.render.RendererHandle;
+import io.github.tomusin.voyager.core.render.Viewport;
 
 /**
  * The Voyager 3D view as an SWT widget.
@@ -262,6 +263,30 @@ public final class Viewer3DPanel extends Canvas
             return renderer.cameraPose();
         }
         return camera != null ? camera : startingPose();
+    }
+
+    /**
+     * The rectangle the last frame was really drawn into, in device pixels; zero on both sides until
+     * something has been drawn.
+     *
+     * <p>Set this beside {@link #measuredSize()} to see whether the camera was fitted to the window the
+     * user is looking at. A fit is only ever measured against the frame last drawn, so a part that
+     * fills a fraction of the canvas usually means the two disagree rather than that the fit is wrong.</p>
+     */
+    public Viewport viewport() {
+        return renderer != null ? renderer.viewport() : new Viewport(0, 0);
+    }
+
+    /**
+     * What the widget believes its own size is right now, in device pixels — the rectangle the next
+     * frame would be drawn into.
+     */
+    public Viewport measuredSize() {
+        if (context == null || isDisposed()) {
+            return new Viewport(0, 0);
+        }
+        int[] pixels = deviceSize();
+        return new Viewport(pixels[0], pixels[1]);
     }
 
     /**
@@ -538,9 +563,15 @@ public final class Viewer3DPanel extends Canvas
      *
      * <p>Useful on its own, and doubly so as a diagnostic: a part that draws as a dot in the middle
      * of the widget is invisible at the default zoom and unmistakable after a fit.</p>
+     *
+     * <p>A frame is drawn first, because a fit is measured against the viewport of the frame last
+     * drawn and that frame can be years old: a widget that has been laid out, split or resized since
+     * its last paint would otherwise be fitted to a window that no longer exists, leaving the part
+     * too small in a tall canvas or spilling out of a wide one. Drawing first costs one frame and
+     * makes the answer true of the canvas as it is now.</p>
      */
     public void fitAll() {
-        if (renderer != null) {
+        if (drawNow()) {
             renderer.fitAll();
             requestRedraw();
         }
@@ -551,10 +582,33 @@ public final class Viewer3DPanel extends Canvas
      *
      * <p>With nothing selected this behaves like {@link #fitAll()}. The orbit stays where it was, so
      * the part grows in place rather than jumping to the middle of the widget.</p>
+     *
+     * <p>Like {@link #fitAll()}, this draws a frame first so the fit measures the canvas that is
+     * actually on screen.</p>
      */
     public void fitSelection() {
-        if (renderer != null) {
+        if (drawNow()) {
             renderer.fitSelection();
+            requestRedraw();
+        }
+    }
+
+    /**
+     * Moves in until the geometry that is switched on fills the viewport, keeping the current
+     * orientation.
+     *
+     * <p>An assembly usually carries more than is shown: hidden hardware, alternative hierarchies,
+     * parts switched off in the tree. {@link #fitAll()} sizes the view for all of it, which leaves the
+     * part the user is looking at as a thumbnail in the middle of the widget. This is the fit for a
+     * part that has been switched on by itself, and it is what a host wants when it asks to see the
+     * part it just loaded. With nothing switched on it behaves like {@link #fitAll()}.</p>
+     *
+     * <p>Like the other fits, this draws a frame first so the fit measures the canvas that is actually
+     * on screen.</p>
+     */
+    public void fitVisible() {
+        if (drawNow()) {
+            renderer.fitVisible();
             requestRedraw();
         }
     }
@@ -602,6 +656,14 @@ public final class Viewer3DPanel extends Canvas
     }
 
     private void onResize(Event event) {
+        // A canvas that changes shape changes the picture it can hold, and while the widget owns the
+        // camera the part is meant to keep filling it: a tall canvas needs a wider view than the wide
+        // one the fit was measured against. So the camera follows the new shape instead of leaving the
+        // part at the size the old canvas asked for. Once somebody else owns the camera — a pan, a
+        // wheel zoom, a camera the host set — the picture is theirs and a resize only repaints it.
+        if (renderer != null && renderer.framingMode() == FramingMode.AUTO) {
+            fitVisible();
+        }
         requestRedraw();
     }
 

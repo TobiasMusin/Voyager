@@ -1,5 +1,6 @@
 package io.github.tomusin.voyager.viewer.render;
 
+import io.github.tomusin.voyager.core.BoundingBox;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.render.CameraPose;
@@ -9,6 +10,7 @@ import io.github.tomusin.voyager.core.render.OrbitPose;
 import io.github.tomusin.voyager.core.render.Projection;
 import io.github.tomusin.voyager.core.render.RenderCapture;
 import io.github.tomusin.voyager.core.render.RendererHandle;
+import io.github.tomusin.voyager.core.render.Viewport;
 
 /**
  * The {@link RendererHandle} the viewer offers to an embedding application.
@@ -89,6 +91,11 @@ final class EmbeddedRenderer implements RendererHandle {
     }
 
     @Override
+    public Viewport viewport() {
+        return renderer.viewport();
+    }
+
+    @Override
     public void panBy(float dxPixels, float dyPixels) {
         // A pan is an act of ownership of the pivot, exactly as setting a camera is: in automatic
         // framing the next draw would re-centre on the scene and the drag would vanish.
@@ -130,6 +137,29 @@ final class EmbeddedRenderer implements RendererHandle {
     public void fitSelection() {
         frameScene();
         renderer.fitSelection(camera, scene.selectedNode());
+    }
+
+    @Override
+    public void fitVisible() {
+        // The camera is told the whole scene's size, because the depth range and the conversion between
+        // a zoom and a distance are both measured in those units. What gets framed is only what is on
+        // screen: a host that opens one part of an assembly and hides the rest asked to see that part,
+        // and a fit that measured the hidden remainder too would keep the part it wanted a thumbnail.
+        DrawList frame = DrawList.from(scene);
+        camera.frame(frame.centerX(), frame.centerY(), frame.centerZ(), frame.extent(),
+                frame.sizeX(), frame.sizeY(), frame.sizeZ());
+        BoundingBox visible = scene.visibleGeometryBounds();
+        if (!visible.isValid()) {
+            renderer.fitAll(camera);
+            return;
+        }
+        // Framing happens around the pivot, so the pivot has to be where the visible geometry is.
+        // movePivotBy slides the eye with it, which keeps the user's zoom gesture intact.
+        camera.movePivotBy(visible.centerX() - camera.pivotX(),
+                visible.centerY() - camera.pivotY(),
+                visible.centerZ() - camera.pivotZ());
+        camera.fitBox(visible.centerX(), visible.centerY(), visible.centerZ(),
+                visible.sizeX(), visible.sizeY(), visible.sizeZ(), renderer.viewportAspect());
     }
 
     /**

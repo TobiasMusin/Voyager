@@ -77,6 +77,16 @@ public interface RendererHandle extends AutoCloseable {
     boolean hasMeasuredScene();
 
     /**
+     * The rectangle the frame last drawn was painted into, in device pixels.
+     *
+     * <p>A fit, a pan and a pick are all measured against that rectangle, so a host that thinks a fit
+     * came out too small can set this beside the size of the widget it is looking at: when the two
+     * disagree, the camera was fitted to a window the user was not seeing. Both sides are zero until
+     * something has really been drawn.</p>
+     */
+    Viewport viewport();
+
+    /**
      * Slide the picture sideways by a drag of {@code dxPixels} to the right and {@code dyPixels} down,
      * measured in device pixels.
      *
@@ -143,6 +153,25 @@ public interface RendererHandle extends AutoCloseable {
      * the first {@link #draw()}.</p>
      */
     void fitSelection();
+
+    /**
+     * Move in until everything that is currently visible fills the viewport, and look at that rather
+     * than at the middle of the whole scene.
+     *
+     * <p>{@link #fitAll()} measures the scene as loaded, hidden parts included, so that hiding
+     * something never jumps the camera. That is the right answer for a viewer, and the wrong one for a
+     * host that opened one piece of an assembly and switched the rest off: it asked to see the piece,
+     * and measuring the parts it turned off keeps the piece small. This fits what is on screen and
+     * points the camera at it.</p>
+     *
+     * <p>The scene's full size still sets the scale — the distance, the depth range and the zoom are
+     * all multiples of it — so the two fits agree about how far away the eye is per unit of scene. When
+     * nothing visible holds geometry this fits the whole scene, so it is never a no-op.</p>
+     *
+     * <p>Like the other fits, it is measured against the frame last drawn and does nothing before the
+     * first {@link #draw()}.</p>
+     */
+    void fitVisible();
 
     /**
      * Put the camera where the application asked and stop reframing it.

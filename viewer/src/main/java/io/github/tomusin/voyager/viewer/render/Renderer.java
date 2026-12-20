@@ -17,6 +17,7 @@ import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.render.GraphicsSurface;
 import io.github.tomusin.voyager.core.render.Projection;
+import io.github.tomusin.voyager.core.render.Viewport;
 
 import static org.lwjgl.opengl.GL11.GL_COLOR_BUFFER_BIT;
 import static org.lwjgl.opengl.GL11.GL_BLEND;
@@ -524,6 +525,17 @@ public final class Renderer implements AutoCloseable {
         }
         camera.fitAround(bounds.centerX(), bounds.centerY(), bounds.centerZ(),
                 bounds.sizeX(), bounds.sizeY(), bounds.sizeZ(), aspect);
+    }
+
+    /**
+     * The rectangle the frame last drawn was painted into.
+     *
+     * <p>{@link #viewportAspect()} is the number the maths needs; this is the number a host needs when
+     * a fit looks wrong, because it can be set beside the size of the widget on screen. When the two
+     * disagree, the fit was measured against a rectangle the user is not looking at.</p>
+     */
+    public Viewport viewport() {
+        return new Viewport(lastWidth, lastHeight);
     }
 
     /** The width over the height of the frame last drawn, or zero when nothing has been drawn yet. */

@@ -24,6 +24,7 @@ import io.github.tomusin.voyager.core.render.Projection;
 import io.github.tomusin.voyager.core.render.RenderCapture;
 import io.github.tomusin.voyager.core.render.RendererFactory;
 import io.github.tomusin.voyager.core.render.RendererHandle;
+import io.github.tomusin.voyager.core.render.Viewport;
 
 /**
  * The one object a host holds when it embeds the viewer.
@@ -287,6 +288,29 @@ public final class VoyagerEmbed implements AutoCloseable {
     }
 
     /**
+     * The rectangle the last frame was really drawn into, in device pixels. Every fit is measured
+     * against this, so a host that finds a part too small in the window sets it beside
+     * {@link #measuredSize()}: the two disagree whenever the camera was fitted to a window other than
+     * the one being looked at.
+     *
+     * @return the drawn viewport, unmeasured until a frame has been drawn
+     */
+    public Viewport viewport() {
+        return view.viewer().viewport();
+    }
+
+    /**
+     * The size the widget believes it has, in device pixels: what the next frame is going to be drawn
+     * at. Comparing it with {@link #viewport()} tells a host whether a fit was measured against the
+     * window the user is looking at or against one the widget has outgrown.
+     *
+     * @return the widget's own size, {@code 0x0} before it has been laid out
+     */
+    public Viewport measuredSize() {
+        return view.viewer().measuredSize();
+    }
+
+    /**
      * Says who owns the camera. {@link FramingMode#AUTO} reframes on every draw.
      *
      * <p>Said before the widget has been shown, it still counts: the widget remembers it and says it
@@ -340,6 +364,17 @@ public final class VoyagerEmbed implements AutoCloseable {
      */
     public void fitSelection() {
         view.viewer().fitSelection();
+    }
+
+    /**
+     * Frames the geometry that is switched on, which is what a host means by "show me the part".
+     *
+     * <p>{@link #fitAll()} sizes the view for everything that was loaded, hidden hardware included, so
+     * a part switched on by itself ends up a fraction of the canvas. With nothing switched on this
+     * frames the whole scene.</p>
+     */
+    public void fitVisible() {
+        view.viewer().fitVisible();
     }
 
     /**
