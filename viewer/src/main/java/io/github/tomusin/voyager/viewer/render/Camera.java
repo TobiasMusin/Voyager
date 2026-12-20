@@ -195,9 +195,9 @@ public final class Camera {
      * window is invisible either way at the default zoom, and only a fit reveals it.</p>
      *
      * <p>The answer depends on the window, which is why the aspect ratio is a parameter: the same
-     * part that fills a wide window overflows a tall one. Each of the enclosing box's eight corners
-     * is fitted on its own, because the frustum narrows towards the eye and the corner that would be
-     * clipped is the widest one at its own depth, not simply the widest or the nearest.</p>
+     * part that fills a wide window overflows a tall one. The fit is measured against the part's
+     * bounding sphere rather than its box, so it holds however the view is turned afterwards — see
+     * {@link #fit(float, float, float, float, float, float, float, float, float, float)}.</p>
      *
      * @param aspect viewport width divided by its height; a value at or below zero leaves the camera
      *               alone, because there is no window to fit into
@@ -219,9 +219,11 @@ public final class Camera {
      *
      * <p>This is the answer to "zoom in on what I picked". The pivot stays where it is, so the orbit
      * keeps turning the part about the same point and the rest of the scene does not slide away; the
-     * zoom alone brings the box to the size the window allows. {@link #fitBox(float, float, float,
-     * float, float, float, float)} is the version for a host that wants the camera to look at the box
-     * instead.</p>
+     * zoom alone brings the box to the size the window allows. Because the pivot stays, a part that is
+     * nowhere near it travels a wide circle as the view turns, and the fit has to leave room for that
+     * circle — which is why a part at the edge of the assembly does not fill the window the way one at
+     * its centre does. {@link #fitBox(float, float, float, float, float, float, float)} is the version
+     * for a host that wants the camera to look at the box instead, and fits it that much tighter.</p>
      *
      * @param aspect viewport width divided by its height; at or below zero leaves the camera alone
      */
@@ -234,10 +236,11 @@ public final class Camera {
      * Move in until one box — usually a selection — fills the viewport, and look at that box rather
      * than at the scene's centre.
      *
-     * <p>The box is measured in world axes, but the fit works in the camera's own axes, so an orbit
-     * between the fit and the next draw cannot let a corner escape. The zoom that results is still a
-     * multiple of the {@linkplain #extent() scene's} extent rather than the box's, which is what keeps
-     * the camera's distance, depth range and any pose the host set on one consistent scale.</p>
+     * <p>The box is measured by the sphere that holds it rather than by its own shape, so the fit holds
+     * through any orbit that follows: a sphere looks the same from every direction, while a box's
+     * silhouette changes with the view. The zoom that results is still a multiple of the
+     * {@linkplain #extent() scene's} extent rather than the box's, which is what keeps the camera's
+     * distance, depth range and any pose the host set on one consistent scale.</p>
      *
      * @param aspect viewport width divided by its height; at or below zero leaves the camera alone
      */
@@ -263,70 +266,62 @@ public final class Camera {
             return; // nothing framed, or no viewport to fit against
         }
 
-        // The view matrix is the camera's orientation inverted, so its columns are the camera's own
-        // axes expressed in world space. Projecting a world offset onto those axes is what turns the
-        // box's size into the width, height and depth the frustum has to hold.
-        // The angles are stored in degrees while joml works in radians, so they are converted here --
-        // the same conversion projectionMatrix applies to the field of view.
-        Matrix4f rotation = new Matrix4f().identity()
-                .rotateX((float) Math.toRadians(rotationX))
-                .rotateY((float) Math.toRadians(rotationY));
-
-        // What the camera is already looking at, in world units. A box elsewhere in the scene still has
-        // to fit inside the window, so its distance from the pivot counts just as much as its own size.
-        float offX = boxX - cx, offY = boxY - cy, offZ = boxZ - cz;
+        // The box is fitted by the smallest sphere that holds it, measured from the point the camera
+        // turns about. A box cannot be fitted once and for all: its silhouette is the box's shape seen
+        // from the camera's direction, so a fit measured corner by corner is only true at the rotation
+        // it was made, and the very next orbit swings the corners the fit never measured out of the
+        // window. A sphere is the one shape whose silhouette is the same from every direction, so a fit
+        // against it holds however the user turns the view -- which is the guarantee a "fit all" button
+        // is for. The cost is real and deliberate: a flat part seen face on is framed by its diagonal
+        // rather than by its width, so it appears smaller than it could.
+        float radius = enclosingSphereRadius(cx, cy, cz, boxX, boxY, boxZ, sizeX, sizeY, sizeZ);
 
         if (projection instanceof Projection.Orthographic) {
             // There is no eye to move, so the fit grows or shrinks the visible world instead. Only the
-            // two axes the window clips matter: depth is unbounded in a parallel projection. Each corner
-            // is measured in the camera's own axes rather than the world's, because an orbit turns the
-            // part without changing its world bounding box.
-            float halfWidth = 0.0f;
-            float halfHeight = 0.0f;
-            for (int corner = 0; corner < 8; corner++) {
-                float wx = offX + ((corner & 1) == 0 ? -0.5f : 0.5f) * sizeX;
-                float wy = offY + ((corner & 2) == 0 ? -0.5f : 0.5f) * sizeY;
-                float wz = offZ + ((corner & 4) == 0 ? -0.5f : 0.5f) * sizeZ;
-                halfWidth = Math.max(halfWidth, Math.abs(rotation.m00() * wx + rotation.m10() * wy
-                        + rotation.m20() * wz));
-                halfHeight = Math.max(halfHeight, Math.abs(rotation.m01() * wx + rotation.m11() * wy
-                        + rotation.m21() * wz));
-            }
-            float viewHeight = Math.max(2.0f * halfHeight, 2.0f * halfWidth / aspect) * FIT_MARGIN;
+            // two axes the window clips matter: depth is unbounded in a parallel projection. The width
+            // follows from the height and the aspect, so a narrow window has to show more world
+            // vertically to hold the same sphere.
+            float viewHeight = Math.max(2.0f * radius, 2.0f * radius / aspect) * FIT_MARGIN;
             projection = new Projection.Orthographic(Math.max(viewHeight, DrawList.MINIMUM_EXTENT));
             // A parallel projection has no eye to pull back, but its depth range is still the one the
             // camera's distance implies. So a fit has to repair the distance too: an eye that ended up
             // inside the enclosing box leaves the near plane in front of nothing, and the whole part
             // then sits behind the far plane — a picture that is empty and that no amount of fitting
             // brings back.
-            ensureEyeOutside(reachFromPivot(rotation));
+            ensureEyeOutside(reachFromPivot(currentRotation()));
             return;
         }
 
-        float tanVertical = (float) Math.tan(fieldOfViewRadians() * 0.5);
-        // The frustum narrows towards the eye, so the corner that overflows first is not the widest
-        // one but the widest at its own depth. Each corner is therefore measured on its own: a single
-        // worst-case-per-axis bound is too small, because the widest corner and the nearest one are
-        // usually different corners.
-        float required = 0.0f;
-        for (int corner = 0; corner < 8; corner++) {
-            float wx = offX + ((corner & 1) == 0 ? -0.5f : 0.5f) * sizeX;
-            float wy = offY + ((corner & 2) == 0 ? -0.5f : 0.5f) * sizeY;
-            // Depth is measured from the pivot, so a corner of an off-centre box is nearer or further
-            // than the pivot itself. Positive means it leans towards the eye, which both widens its
-            // projection and brings it closer to the near plane.
-            float wz = offZ + ((corner & 4) == 0 ? -0.5f : 0.5f) * sizeZ;
-            float x = rotation.m00() * wx + rotation.m10() * wy + rotation.m20() * wz;
-            float y = rotation.m01() * wx + rotation.m11() * wy + rotation.m21() * wz;
-            float towards = rotation.m02() * wx + rotation.m12() * wy + rotation.m22() * wz;
-            required = Math.max(required, Math.max(Math.abs(x) / (aspect * tanVertical),
-                    Math.abs(y) / tanVertical) * FIT_MARGIN + towards);
-            // The near plane tracks the box rather than the distance, so a corner leaning towards the
-            // eye is only NEAR_PLANE_SLACK of the box's own reach from the plane at any zoom. Pulling
-            // back by that much keeps the corner behind the plane however far in the fit went.
-            required = Math.max(required, towards / (1.0f - NEAR_PLANE_SLACK));
-        }
+        float verticalHalfAngle = fieldOfViewRadians() * 0.5f;
+        float verticalTangent = (float) Math.tan(verticalHalfAngle);
+        // A sphere is inside the frustum when the cone that just touches it is inside the frustum, and
+        // that cone is narrower than the one through the sphere's widest point: the geometry is
+        // sin(half-angle) = radius / distance, not the tangent used for a flat plate. Getting this wrong
+        // leaves a sliver of the part cut off at the very pose the fit was made for.
+        float verticalSine = (float) Math.sin(verticalHalfAngle);
+        // The horizontal half-angle follows from the window: its tangent is the vertical's times the
+        // aspect. A portrait window is the narrower side, so the sphere has to clear whichever of the
+        // two is tighter.
+        float horizontalTangent = aspect * verticalTangent;
+        float horizontalSine = horizontalTangent / (float) Math.sqrt(1.0 + horizontalTangent * horizontalTangent);
+        float required = radius / Math.min(verticalSine, horizontalSine) * FIT_MARGIN;
         zoom = clampZoom(required / extent);
+    }
+
+    /**
+     * The radius of the sphere that holds the box, measured from the point the camera turns about.
+     *
+     * <p>Two parts add up: the box's own radius, half its diagonal, and how far its centre sits from
+     * the pivot. The second matters because the pivot is not always the box's centre —
+     * {@link #fitAround(float, float, float, float, float, float, float)} deliberately leaves it alone —
+     * and a part off to one side sweeps a wide circle as the view turns. Measuring the circle rather
+     * than the part is what keeps the part inside the window while it travels.</p>
+     */
+    private static float enclosingSphereRadius(float cx, float cy, float cz, float boxX, float boxY,
+            float boxZ, float sizeX, float sizeY, float sizeZ) {
+        float offX = boxX - cx, offY = boxY - cy, offZ = boxZ - cz;
+        float halfDiagonal = 0.5f * (float) Math.sqrt(sizeX * sizeX + sizeY * sizeY + sizeZ * sizeZ);
+        return halfDiagonal + (float) Math.sqrt(offX * offX + offY * offY + offZ * offZ);
     }
 
     /**

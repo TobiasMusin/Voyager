@@ -194,6 +194,108 @@ class CameraTest {
         }
     }
 
+    /**
+     * A fit is worthless if the next orbit undoes it, and the user asked for exactly that guarantee:
+     * however the view is turned, the geometry stays inside the window. Fitting the enclosing box
+     * corner by corner cannot deliver it, because the corners are measured in the camera's axes at the
+     * rotation the fit was made — the very next orbit moves them. Fitting the box's bounding sphere is
+     * rotation-independent by construction, and this is what pins it down.
+     *
+     * <p>A thin plate is included on purpose: its bounding box is nearly flat, so a fit that only
+     * holds at one rotation leaves the eye inside the plate once the view turns, and the picture goes
+     * empty rather than merely clipped.</p>
+     */
+    @Test
+    void aFitHoldsAtEveryRotation() {
+        // centre, sizes: a chunky box, a flat plate, and a tall narrow part.
+        float[][] boxes = {
+                {0.0f, 0.0f, 0.0f, 12.0f, 4.0f, 12.0f},
+                {0.0f, 0.0f, 0.0f, 1000.0f, 4.0f, 700.0f},
+                {0.0f, 0.0f, 0.0f, 6.0f, 900.0f, 5.0f},
+        };
+        for (float[] box : boxes) {
+            for (float aspect : new float[] {0.4f, 1.0f, 2.5f}) {
+                for (float[] start : new float[][] {{0.0f, 0.0f}, {25.0f, -35.0f}, {70.0f, 130.0f}}) {
+                    for (boolean orthographic : new boolean[] {false, true}) {
+                        Camera camera = new Camera();
+                        camera.frame(box[0], box[1], box[2],
+                                Math.max(box[3], Math.max(box[4], box[5])), box[3], box[4], box[5]);
+                        camera.rotateBy(start[0], start[1]);
+                        if (orthographic) {
+                            camera.setProjection(Projection.orthographic(100000.0f));
+                        }
+                        camera.fitAll(aspect);
+
+                        for (float dx = -180.0f; dx <= 180.0f; dx += 15.0f) {
+                            for (float dy = -85.0f; dy <= 85.0f; dy += 15.0f) {
+                                camera.rotateBy(dx, dy);
+                                assertWholeBoxInsideWindow(camera, box, aspect,
+                                        (orthographic ? "parallel " : "perspective ") + "fit of "
+                                                + box[3] + "x" + box[4] + "x" + box[5] + " at aspect "
+                                                + aspect + " fitted from " + start[0] + "," + start[1]
+                                                + " then turned " + dx + "," + dy);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * A selection is fitted around the pivot the camera already turns about, so the guarantee has to
+     * survive an orbit too — the box is both off-centre and free to turn.
+     */
+    @Test
+    void aSelectionFitHoldsAtEveryRotation() {
+        for (float aspect : new float[] {0.6f, 1.0f, 2.2f}) {
+            for (float[] start : new float[][] {{0.0f, 0.0f}, {25.0f, -35.0f}, {70.0f, 130.0f}}) {
+                Camera camera = new Camera();
+                camera.frame(0.0f, 0.0f, 0.0f, 100.0f, 100.0f, 40.0f, 20.0f);
+                camera.rotateBy(start[0], start[1]);
+                camera.fitAround(30.0f, 8.0f, -6.0f, 4.0f, 4.0f, 4.0f, aspect);
+
+                for (float dx = -180.0f; dx <= 180.0f; dx += 20.0f) {
+                    for (float dy = -85.0f; dy <= 85.0f; dy += 15.0f) {
+                        camera.rotateBy(dx, dy);
+                        assertWholeBoxInsideWindow(camera,
+                                new float[] {30.0f, 8.0f, -6.0f, 4.0f, 4.0f, 4.0f}, aspect,
+                                "selection fitted from " + start[0] + "," + start[1] + " at aspect "
+                                        + aspect + " then turned " + dx + "," + dy);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Every corner of the box has to land inside the clip volume — in front of the near plane and
+     * within the window — after the camera has been turned to the pose the camera object is in.
+     *
+     * <p>The matrices are rebuilt for every pose: the clipping planes track the box rather than the
+     * distance, so they move with the orbit just as the view does.</p>
+     */
+    private static void assertWholeBoxInsideWindow(Camera camera, float[] box, float aspect,
+            String what) {
+        // joml's mul applies its argument first, so the projection comes first for world -> clip.
+        Matrix4f clip = camera.projectionMatrix(new Matrix4f(), aspect)
+                .mul(camera.viewMatrix(new Matrix4f()));
+        for (int corner = 0; corner < 8; corner++) {
+            float x = box[0] + ((corner & 1) == 0 ? -0.5f : 0.5f) * box[3];
+            float y = box[1] + ((corner & 2) == 0 ? -0.5f : 0.5f) * box[4];
+            float z = box[2] + ((corner & 4) == 0 ? -0.5f : 0.5f) * box[5];
+            org.joml.Vector4f p = clip.transform(new org.joml.Vector4f(x, y, z, 1.0f));
+            assertTrue(p.w > 0.0f, what + ": corner " + corner + " fell behind the near plane");
+            assertTrue(Math.abs(p.x) <= p.w && Math.abs(p.y) <= p.w,
+                    what + ": corner " + corner + " at " + x + "," + y + "," + z
+                            + " falls outside the viewport");
+            assertTrue(Math.abs(p.z) <= p.w,
+                    what + ": corner " + corner + " at " + x + "," + y + "," + z
+                            + " falls outside the depth range " + camera.nearDistance()
+                            + ".." + camera.farDistance());
+        }
+    }
+
     /** A fit before any framing has happened has no window and no geometry, so it must change nothing. */
     @Test
     void fitAllOnAnUnframedCameraLeavesItAlone() {
