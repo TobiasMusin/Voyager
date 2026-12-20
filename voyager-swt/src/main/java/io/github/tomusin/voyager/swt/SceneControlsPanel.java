@@ -284,7 +284,12 @@ public final class SceneControlsPanel extends Composite {
         });
         spreadAll = new Button(this, SWT.CHECK);
         spreadAll.setText("Whole assembly");
-        spreadAll.addListener(SWT.Selection, event -> applySpread(spreadFactor()));
+        spreadAll.addListener(SWT.Selection, event -> {
+            applySpread(spreadFactor());
+            // Ticking the box is what makes a group available, and at 0% the scene has nothing to
+            // announce, so the slider has to be re-enabled straight from here.
+            syncSpread();
+        });
     }
 
     private void createColourRow() {
@@ -425,7 +430,8 @@ public final class SceneControlsPanel extends Composite {
     /**
      * Opens the spread the person asked for: the whole assembly when ticked, otherwise the group that
      * is already open, otherwise the current selection. Nothing happens with an empty selection and the
-     * tick off, because then there is no group to open and guessing one would move parts nobody picked.
+     * tick off, because then there is no group to open and guessing one would move parts nobody picked;
+     * {@link #syncSpread()} keeps the slider greyed out in that case rather than swallowing the drag.
      */
     private void applySpread(float factor) {
         Collection<RenderSceneNode> group = spreadGroup(factor);
@@ -455,6 +461,18 @@ public final class SceneControlsPanel extends Composite {
             int position = Math.round(factor * (SPREAD_STEPS / 2.0f));
             spread.setSelection(Math.max(spread.getMinimum(), Math.min(spread.getMaximum(), position)));
             spreadValue.setText(Math.round(factor * 100.0f) + "%");
+            boolean canSpread = spreadAll.getSelection() || !scene.selection().isEmpty()
+                    || !scene.explosionTargets().isEmpty();
+            if (spread.isEnabled() != canSpread) {
+                spread.setEnabled(canSpread);
+            }
+            if (!canSpread) {
+                spread.setToolTipText("Select something to spread apart, or tick \"Whole assembly\"");
+            } else if (spreadAll.getSelection()) {
+                spread.setToolTipText("Spread the whole assembly");
+            } else {
+                spread.setToolTipText("Spread the selected elements");
+            }
         } finally {
             applyingSpread = false;
         }
