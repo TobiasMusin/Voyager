@@ -1,6 +1,8 @@
 package io.github.tomusin.voyager.swt;
 
 import java.util.ServiceLoader;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.events.MouseEvent;
@@ -150,6 +152,21 @@ public final class Viewer3DPanel extends Canvas
     private CameraPose camera;
     /** How the scene is flattened, or {@code null} for the renderer's default. */
     private Projection projection;
+    /**
+     * Asks for a frame whenever the scene says it draws differently.
+     *
+     * <p>The panel reads the scene on every frame, so it never needs to be told what changed — but it
+     * does need to be told that something did. Without this, a selection made outside the widget (a
+     * click in a model tree, a host restoring a saved selection, a part hidden by a handler) stays
+     * invisible until the mouse happens to move the camera.</p>
+     */
+    private final Consumer<RenderScene.Change> sceneChangeListener = change -> requestRedraw();
+    /**
+     * Whether a frame is already queued, so a burst of scene changes costs one frame rather than one
+     * per change. A file load announces a visibility change per node, and each of those would
+     * otherwise queue its own paint.
+     */
+    private final AtomicBoolean redrawQueued = new AtomicBoolean();
 
     /**
      * Creates the view over {@code scene}, taking the renderer from the first
@@ -192,6 +209,7 @@ public final class Viewer3DPanel extends Canvas
         addListener(SWT.Resize, this::onResize);
         addListener(SWT.KeyDown, this::onKeyDown);
         addListener(SWT.Dispose, this::onDispose);
+        scene.addListener(sceneChangeListener);
     }
 
     /** Creates the view over {@code scene} with the default style. */
@@ -316,7 +334,9 @@ public final class Viewer3DPanel extends Canvas
         if (next == this.scene) {
             return;
         }
+        this.scene.removeListener(sceneChangeListener);
         this.scene = next;
+        this.scene.addListener(sceneChangeListener);
         if (renderer != null) {
             context.makeCurrent();
             renderer.close();
@@ -349,12 +369,22 @@ public final class Viewer3DPanel extends Canvas
         return renderer != null;
     }
 
-    /** Asks for another frame. Safe from any thread. */
+    /**
+     * Asks for another frame. Safe from any thread.
+     *
+     * <p>Repeated requests before the next paint collapse into one frame: the scene announces a
+     * change per node while a file loads, and drawing a frame for each of those would only show the
+     * viewer the last state anyway.</p>
+     */
     public void requestRedraw() {
         if (isDisposed()) {
             return;
         }
+        if (!redrawQueued.compareAndSet(false, true)) {
+            return; // a frame is already on its way
+        }
         getDisplay().asyncExec(() -> {
+            redrawQueued.set(false);
             if (!isDisposed()) {
                 redraw();
             }
@@ -824,6 +854,7 @@ public final class Viewer3DPanel extends Canvas
     // ---------------------------------------------------------------- disposal
 
     private void onDispose(Event event) {
+        scene.removeListener(sceneChangeListener);
         if (renderer == null) {
             return;
         }
