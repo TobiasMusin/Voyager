@@ -1,4 +1,4 @@
-﻿package io.github.tomusin.voyager.core.codec;
+package io.github.tomusin.voyager.core.codec;
 
 import java.util.Arrays;
 

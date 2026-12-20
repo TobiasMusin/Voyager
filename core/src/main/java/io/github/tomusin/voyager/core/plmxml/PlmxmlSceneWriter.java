@@ -1,4 +1,4 @@
-﻿package io.github.tomusin.voyager.core.plmxml;
+package io.github.tomusin.voyager.core.plmxml;
 
 import io.github.tomusin.voyager.core.JtSceneWriter;
 import io.github.tomusin.voyager.core.Matrix4x4f;
