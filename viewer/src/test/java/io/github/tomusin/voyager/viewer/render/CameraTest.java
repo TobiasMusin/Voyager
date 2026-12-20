@@ -1059,6 +1059,95 @@ class CameraTest {
         }
     }
 
+    /**
+     * A host that stores a camera as an eye, a target and an up vector reads the camera as an offset and
+     * writes one back, so the two have to be exact inverses of each other. They are only inverses if the
+     * offset's length is the camera's distance: the eye sits on the view axis exactly one distance from
+     * the pivot, which is what {@link CameraPose#ofEyeAtUp} turns around again.
+     */
+    @Test
+    void theOffsetFromTheEyeToThePivotIsExactlyTheDistance() {
+        for (float[] pose : new float[][] {{25.0f, -35.0f}, {0.0f, 0.0f}, {-40.0f, 120.0f}, {70.0f, 130.0f}}) {
+            Camera camera = new Camera();
+            camera.frame(2237.0846f, 1048.9082f, 0.0f, 1964.4212f, 1964.4212f, 176.96f, 1376.985f);
+            camera.rotateBy(pose[0], pose[1]);
+            camera.zoomBy(1.7f);
+
+            org.joml.Vector3f eye = camera.eye(new org.joml.Vector3f());
+            float towardsX = camera.pivotX() - eye.x;
+            float towardsY = camera.pivotY() - eye.y;
+            float towardsZ = camera.pivotZ() - eye.z;
+            float length = (float) Math.hypot(Math.hypot(towardsX, towardsY), towardsZ);
+            assertEquals(camera.distance(), length, camera.distance() * 1e-4f,
+                    "the gap between the eye and the pivot was not the distance at pose " + pose[0] + ","
+                            + pose[1]);
+            // The host rebuilds the eye as "pivot - offset", so the offset it is handed has to point
+            // along the camera's own view axis rather than merely have the right length.
+            assertEquals(camera.viewDirectionTowardsViewer(new org.joml.Vector3f()).x(), -towardsX / length,
+                    1e-5f, "the offset to the pivot was not along the view axis");
+        }
+    }
+
+    /**
+     * Rebuilding a pose from the eye and target the camera was read at has to leave it exactly where it
+     * was, and rebuilding it again has to do the same. A host that re-applies a preset or a saved view
+     * on every load runs the round trip over and over, so a rule that only survives one pass is as good
+     * as no rule: the second pass is where a distance that is not the camera's own starts compounding.
+     */
+    @Test
+    void aCameraReadAndWrittenBackKeepsItsPoseHoweverOftenTheRoundTripRuns() {
+        Camera camera = new Camera();
+        camera.frame(2237.0846f, 1048.9082f, 0.0f, 1964.4212f);
+        camera.rotateBy(25.658907f, 33.690067f);
+        camera.zoomBy(1.7f);
+        float distance = camera.distance();
+        float pitch = camera.rotationX();
+        float yaw = camera.rotationY();
+
+        for (int pass = 0; pass < 3; pass++) {
+            org.joml.Vector3f eye = camera.eye(new org.joml.Vector3f());
+            camera.setPose(CameraPose.ofEyeAtUp(eye.x, eye.y, eye.z, camera.pivotX(), camera.pivotY(),
+                    camera.pivotZ()));
+            assertEquals(distance, camera.distance(), distance * 1e-3f,
+                    "pass " + pass + " of the round trip moved the camera to " + camera.distance());
+            assertEquals(pitch, camera.rotationX(), 1e-3f,
+                    "pass " + pass + " of the round trip changed the pitch");
+            assertEquals(yaw, camera.rotationY(), 1e-3f,
+                    "pass " + pass + " of the round trip changed the yaw");
+        }
+    }
+
+    /**
+     * The reason a host must take the distance from the camera rather than from the offset it was sent.
+     * Preset views are usually stored as a direction with some arbitrary length attached, and a host that
+     * scales the offset it read by that direction multiplies its own distance on every pass: the eye
+     * walks out of the scene and the part shrinks to a dot. Scaling the eye offset scales the distance
+     * and leaves the angles alone, which is what makes the hazard worth naming here.
+     */
+    @Test
+    void scalingTheEyeOffsetScalesTheDistanceAndLeavesTheAnglesAlone() {
+        Camera camera = new Camera();
+        camera.frame(2237.0846f, 1048.9082f, 0.0f, 1964.4212f);
+        camera.rotateBy(25.658907f, 33.690067f);
+        float distance = camera.distance();
+        float pitch = camera.rotationX();
+        float yaw = camera.rotationY();
+
+        // The direction out of the screen, from the pivot towards the eye: where the eye already is.
+        org.joml.Vector3f towards = camera.viewDirectionTowardsViewer(new org.joml.Vector3f());
+        // A preset direction of length 15.5885, which is what a stored view that is not a unit vector
+        // hands back.
+        float presetLength = 15.5885f;
+        float grown = distance * presetLength;
+        camera.setPose(CameraPose.ofEyeAtUp(camera.pivotX() + towards.x * grown,
+                camera.pivotY() + towards.y * grown, camera.pivotZ() + towards.z * grown,
+                camera.pivotX(), camera.pivotY(), camera.pivotZ()));
+
+        assertEquals(pitch, camera.rotationX(), 1e-3f, "a longer offset along the same axis tilted the view");
+        assertEquals(yaw, camera.rotationY(), 1e-3f, "a longer offset along the same axis turned the view");
+        assertEquals(grown, camera.distance(), grown * 1e-3f, "the offset's length did not become the distance");
+    }
+
     private static float[] pixelOf(Camera camera, float width, float height, float x, float y, float z) {
         Matrix4f clip = camera.projectionMatrix(new Matrix4f(), width / height)
                 .mul(camera.viewMatrix(new Matrix4f()));
