@@ -6,6 +6,7 @@ import java.util.Objects;
 
 import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.NodeMaterial;
+import io.github.tomusin.voyager.core.NodeShading;
 import io.github.tomusin.voyager.core.hub.SceneSession.SceneNode;
 
 /**
@@ -25,6 +26,7 @@ public final class RenderSceneNode {
     private final RenderMesh mesh;
     private final Matrix4x4f displayWorldTransform;
     private final NodeMaterial material;
+    private final NodeShading shading;
     private final long nodeId;
     private RenderSceneNode parent;
     private volatile boolean selected;
@@ -32,7 +34,7 @@ public final class RenderSceneNode {
     private String pathId;
 
     RenderSceneNode(RenderScene scene, SceneSession session, SceneNode sourceNode, RenderMesh mesh,
-            Matrix4x4f displayWorldTransform, NodeMaterial material) {
+            Matrix4x4f displayWorldTransform, NodeMaterial material, NodeShading shading) {
         this.scene = Objects.requireNonNull(scene, "scene");
         this.session = Objects.requireNonNull(session, "session");
         this.sourceNode = Objects.requireNonNull(sourceNode, "sourceNode");
@@ -40,6 +42,9 @@ public final class RenderSceneNode {
         this.mesh = mesh;
         this.displayWorldTransform = Objects.requireNonNull(displayWorldTransform, "displayWorldTransform");
         this.material = Objects.requireNonNull(material, "material");
+        // Never null, unlike the source's own shading: a file that states no material at all still
+        // has to draw with a consistent response, so the scene fills in NodeShading.DEFAULT.
+        this.shading = Objects.requireNonNull(shading, "shading");
         // Minted here rather than derived: position, path and object id all change or collide, and a
         // handle that silently means a different part is the worst failure a CAD viewer can have.
         this.nodeId = scene.mintNodeId();
@@ -205,6 +210,18 @@ public final class RenderSceneNode {
      */
     public NodeMaterial material() {
         return material;
+    }
+
+    /**
+     * How this node's geometry reflects light: the file's authored ambient, specular, emission and
+     * shininess, inherited the same way {@link #material()} is, or {@link NodeShading#DEFAULT} when the
+     * file states no material at all.
+     *
+     * <p>Kept apart from the colour because the two answer different questions and change for different
+     * reasons: a host that repaints a part should not quietly reset how glossy it is.</p>
+     */
+    public NodeShading shading() {
+        return shading;
     }
 
     public boolean selected() {

@@ -2,6 +2,7 @@ package io.github.tomusin.voyager.viewer.render;
 
 import io.github.tomusin.voyager.core.Light;
 import io.github.tomusin.voyager.core.LightKind;
+import io.github.tomusin.voyager.core.NodeShading;
 import io.github.tomusin.voyager.core.hub.RenderMesh;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
@@ -71,6 +72,12 @@ public record DrawList(List<Entry> entries, float centerX, float centerY, float 
     public static final float[] DEFAULT_RGBA = {0.48f, 0.48f, 0.48f, 1.0f};
 
     /**
+     * How a mesh without a material reflects light: the ten components of {@link NodeShading#DEFAULT}
+     * in upload order, which are the constants the shader used to hardcode.
+     */
+    public static final float[] DEFAULT_SHADING = NodeShading.DEFAULT.toFloatArray();
+
+    /**
      * @param node        the node being drawn, for picking and for the status line; null when the
      *                    geometry belongs to no node, which is how the standalone demo passes bare
      *                    coordinate arrays
@@ -79,17 +86,26 @@ public record DrawList(List<Entry> entries, float centerX, float centerY, float 
      * @param modelMatrix sixteen column-major floats placing the mesh in the scene, edits included
      * @param rgba        the colour to draw with, four floats in [0,1]; never null, and an alpha
      *                    below 1 means the entry is drawn after the opaque ones, blended
+     * @param shading     how the surface reflects light, ten floats: ambient, specular and emission rgb
+     *                    followed by the shininess exponent; never null
      */
     public record Entry(RenderSceneNode node, RenderMesh mesh, boolean selected, float[] modelMatrix,
-            float[] rgba) {
+            float[] rgba, float[] shading) {
 
         public Entry {
             rgba = rgba == null ? DEFAULT_RGBA.clone() : rgba;
+            shading = shading == null ? DEFAULT_SHADING.clone() : shading;
         }
 
         /** An entry that draws in the fallback colour, for callers with no scene behind them. */
         public Entry(RenderSceneNode node, RenderMesh mesh, boolean selected, float[] modelMatrix) {
-            this(node, mesh, selected, modelMatrix, DEFAULT_RGBA.clone());
+            this(node, mesh, selected, modelMatrix, DEFAULT_RGBA.clone(), DEFAULT_SHADING.clone());
+        }
+
+        /** An entry whose reflection the caller does not name, so it gets the shader's old response. */
+        public Entry(RenderSceneNode node, RenderMesh mesh, boolean selected, float[] modelMatrix,
+                float[] rgba) {
+            this(node, mesh, selected, modelMatrix, rgba, DEFAULT_SHADING.clone());
         }
 
         /** True when anything behind this entry should show through it. */
@@ -120,7 +136,8 @@ public record DrawList(List<Entry> entries, float centerX, float centerY, float 
             float[] model = scene.modelTransform(node).storage();
             bounds.addAll(mesh.positions(), model);
             if (node.visible()) {
-                entries.add(new Entry(node, mesh, node.selected(), model, scene.materialFor(node).rgba()));
+                entries.add(new Entry(node, mesh, node.selected(), model, scene.materialFor(node).rgba(),
+                        scene.shadingFor(node).toFloatArray()));
             }
         }
 

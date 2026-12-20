@@ -28,6 +28,7 @@ class ShadersTest {
     /** Every uniform {@link Renderer} looks up by name. */
     private static final List<String> UNIFORMS = List.of("uMVP", "uModel", "uCameraPosition",
             "uViewDirection", "uParallelView", "uCoordinateColorMode", "uSelected", "uBaseColor",
+            "uAmbientColor", "uSpecularColor", "uEmissionColor", "uShininess",
             "uLightCount", "uLightType", "uLightDir", "uLightColor", "uLightPos", "uLightSpot",
             "uLightRange");
 

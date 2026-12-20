@@ -11,6 +11,7 @@ import io.github.tomusin.voyager.core.NodeHandle;
 import io.github.tomusin.voyager.core.NodeId;
 import io.github.tomusin.voyager.core.NodeKind;
 import io.github.tomusin.voyager.core.NodeMaterial;
+import io.github.tomusin.voyager.core.NodeShading;
 import io.github.tomusin.voyager.core.geometry.GeometryRef;
 import io.github.tomusin.voyager.core.geometry.MeshView;
 
@@ -319,6 +320,14 @@ public final class SceneSession {
          */
         public NodeMaterial material() {
             return handle.material();
+        }
+
+        /**
+         * The reflection factors this node carries itself, or null when it has none. Resolved down
+         * the tree the same way {@code RenderScene} resolves the colour.
+         */
+        public NodeShading shading() {
+            return handle.shading();
         }
 
         public SceneNode instanceTarget() {

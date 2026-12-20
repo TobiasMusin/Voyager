@@ -320,6 +320,10 @@ public final class PlmxmlFile {
             if (colour != null && !colour.equals(NodeMaterial.DEFAULT)) {
                 builder.setMaterial(index, colour);
             }
+            // The reflection factors come along whatever colour survived, because a shape re-staged
+            // under the part loses its own element: without this the part's shapes would be painted
+            // in the authored colour but shaded by the renderer's guess.
+            builder.setShading(index, node.shading());
             shapes.add(id);
         }
     }

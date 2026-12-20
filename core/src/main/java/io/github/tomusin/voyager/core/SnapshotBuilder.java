@@ -58,6 +58,14 @@ final class SnapshotBuilder {
     private float[] materials = new float[64 * 4];
     private boolean[] hasMaterial = new boolean[64];
     /**
+     * Reflection factors per node, ten floats (ambient r/g/b, specular r/g/b, emission r/g/b,
+     * shininess) at {@code index * 10}, from the same material attribute as {@link #materials}.
+     * {@link #hasShading} says which nodes carry one. Stored apart from the colour so a host that
+     * repaints a node leaves the authored reflection alone.
+     */
+    private float[] shadings = new float[64 * 10];
+    private boolean[] hasShading = new boolean[64];
+    /**
      * Object ID of the logical element each instance node references, 0 when the node is not an
      * instance. Kept separate from the child table because one shape can be instanced many times
      * while the parent/child tables give every node exactly one parent.
@@ -168,6 +176,18 @@ final class SnapshotBuilder {
         }
         System.arraycopy(material.rgba(), 0, materials, index * 4, 4);
         hasMaterial[index] = true;
+    }
+
+    /**
+     * Records the reflection factors a node's own material attribute carried. Null is ignored, so a
+     * node whose file stated no material keeps reporting none and the renderer falls back to its own.
+     */
+    void setShading(int index, NodeShading shading) {
+        if (shading == null) {
+            return;
+        }
+        System.arraycopy(shading.toFloatArray(), 0, shadings, index * 10, 10);
+        hasShading[index] = true;
     }
 
     /**
@@ -288,6 +308,7 @@ final class SnapshotBuilder {
                 java.util.Arrays.copyOf(transforms, size * 16), java.util.Arrays.copyOf(hasTransform, size),
                 java.util.Arrays.copyOf(worldTransforms, size * 16),
                 java.util.Arrays.copyOf(materials, size * 4), java.util.Arrays.copyOf(hasMaterial, size),
+                java.util.Arrays.copyOf(shadings, size * 10), java.util.Arrays.copyOf(hasShading, size),
                 java.util.Arrays.copyOf(instanceTargets, size),
                 java.util.Arrays.copyOf(ignored, size),
                 trim(lodSpans),
@@ -463,6 +484,8 @@ final class SnapshotBuilder {
         worldTransforms = java.util.Arrays.copyOf(worldTransforms, next * 16);
         materials = java.util.Arrays.copyOf(materials, next * 4);
         hasMaterial = java.util.Arrays.copyOf(hasMaterial, next);
+        shadings = java.util.Arrays.copyOf(shadings, next * 10);
+        hasShading = java.util.Arrays.copyOf(hasShading, next);
         instanceTargets = java.util.Arrays.copyOf(instanceTargets, next);
         ignored = java.util.Arrays.copyOf(ignored, next);
         lodSpans = java.util.Arrays.copyOf(lodSpans, next);

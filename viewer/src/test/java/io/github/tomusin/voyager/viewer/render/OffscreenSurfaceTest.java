@@ -10,6 +10,7 @@ import java.awt.image.BufferedImage;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
 import javax.imageio.ImageIO;
@@ -445,6 +446,105 @@ class OffscreenSurfaceTest {
                 scene.setLights(List.of());
             }
         }
+    }
+
+    /**
+     * The acceptance for the shading phase: the reflection factors a file authored reach the pixels.
+     *
+     * <p>The fixture's own parts carry authored factors - roughly a 0.2 grey ambient floor, a grey
+     * specular around 0.5 to 0.7 and the exponent 15 JT authors reach for. Stripping them to zero
+     * leaves the same geometry, camera, colour and lamps, so the only thing that can dim the frame is
+     * the ambient floor and the specular the file asked for never arriving. Voyager used to draw every
+     * part with one hardcoded response instead, which is how a scene full of colour came out dark.</p>
+     */
+    @Test
+    void theReflectionTheFileAuthoredReachesThePixels() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface surface = new OffscreenSurface()) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            scene.setLights(List.of(Light.directional(0.1f, 0.2f, 0.97f, 1.0f, 1.0f, 1.0f)));
+            DrawList frame = DrawList.from(scene);
+            surface.resize(64, 64);
+
+            try (Renderer renderer = new Renderer(Shaders.DEFAULT);
+                    RenderFrame authored = new RenderFrame();
+                    RenderFrame stripped = new RenderFrame()) {
+                renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 1.0f);
+
+                renderer.render(frame, new Camera(), DrawOptions.DEFAULT, surface);
+                surface.readInto(authored);
+
+                // Nothing reflected: no ambient floor, no specular, no emission.
+                renderer.render(reShaded(frame, new float[] {0, 0, 0, 0, 0, 0, 0, 0, 0, 15.0f}),
+                        new Camera(), DrawOptions.DEFAULT, surface);
+                surface.readInto(stripped);
+
+                long[] authoredSum = channelSums(authored);
+                long[] strippedSum = channelSums(stripped);
+                assertTrue(authoredSum[0] > strippedSum[0] && authoredSum[1] > strippedSum[1]
+                                && authoredSum[2] > strippedSum[2],
+                        "the authored ambient and specular changed nothing: "
+                                + java.util.Arrays.toString(authoredSum) + " against "
+                                + java.util.Arrays.toString(strippedSum));
+            } finally {
+                scene.setLights(List.of());
+            }
+        }
+    }
+
+    /**
+     * The shininess exponent is the author's, not the shader's. The same part with a wide lobe (4) and
+     * a tight one (256) spreads the same reflected light over different amounts of surface, so the
+     * totals have to differ - and the wide lobe has to win, because a highlight that covers more of the
+     * part brightens more pixels.
+     */
+    @Test
+    void theShininessTheFileAuthoredChangesTheHighlight() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface surface = new OffscreenSurface()) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            scene.setLights(List.of(Light.directional(0.1f, 0.2f, 0.97f, 1.0f, 1.0f, 1.0f)));
+            DrawList frame = DrawList.from(scene);
+            surface.resize(64, 64);
+
+            // A grey specular on a black background, so the specular term is the only thing that can
+            // add light and the exponent is the only thing that differs between the two frames.
+            float[] glossy = {0.0f, 0.0f, 0.0f, 0.8f, 0.8f, 0.8f, 0.0f, 0.0f, 0.0f, 4.0f};
+            float[] polished = {0.0f, 0.0f, 0.0f, 0.8f, 0.8f, 0.8f, 0.0f, 0.0f, 0.0f, 256.0f};
+
+            try (Renderer renderer = new Renderer(Shaders.DEFAULT);
+                    RenderFrame wide = new RenderFrame();
+                    RenderFrame tight = new RenderFrame()) {
+                renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 1.0f);
+
+                renderer.render(reShaded(frame, glossy), new Camera(), DrawOptions.DEFAULT, surface);
+                surface.readInto(wide);
+                renderer.render(reShaded(frame, polished), new Camera(), DrawOptions.DEFAULT, surface);
+                surface.readInto(tight);
+
+                assertTrue(countLit(wide, 64) > countLit(tight, 64),
+                        "a wide highlight lit no more of the part than a tight one: "
+                                + countLit(wide, 64) + " against " + countLit(tight, 64));
+            } finally {
+                scene.setLights(List.of());
+            }
+        }
+    }
+
+    /**
+     * The same frame with every entry's reflection replaced. The nodes, meshes, colours, matrices and
+     * bounds are copied untouched, so a difference between the two frames can only be the shading.
+     */
+    private static DrawList reShaded(DrawList frame, float[] shading) {
+        List<DrawList.Entry> entries = new ArrayList<>(frame.entries().size());
+        for (DrawList.Entry entry : frame.entries()) {
+            entries.add(new DrawList.Entry(entry.node(), entry.mesh(), entry.selected(),
+                    entry.modelMatrix(), entry.rgba(), shading.clone()));
+        }
+        return new DrawList(entries, frame.centerX(), frame.centerY(), frame.centerZ(), frame.extent(),
+                frame.sizeX(), frame.sizeY(), frame.sizeZ(), frame.lights());
     }
 
     private static long[] channelSums(RenderFrame frame) {

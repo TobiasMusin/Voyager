@@ -11,6 +11,7 @@ import java.util.Set;
 import io.github.tomusin.voyager.datastructures.BufferDeserializable;
 import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.NodeMaterial;
+import io.github.tomusin.voyager.core.NodeShading;
 import io.github.tomusin.voyager.core.codec.TriStripSetShapeLODElementRecord;
 import io.github.tomusin.voyager.core.geometry.GeometryRef;
 
@@ -60,6 +61,14 @@ public final class LsgNode {
      * table.
      */
     private NodeMaterial material;
+
+    /**
+     * Ambient, specular and emission colours and shininess from the same
+     * {@code MATERIAL_ATTRIBUTE_ELEMENT} as {@link #material}, filled by the LSG parser in the same
+     * pass. Kept apart from the colour because a host that repaints a node says nothing about how
+     * its surface reflects; the snapshot stores the two in separate tables for the same reason.
+     */
+    private NodeShading shading;
 
     /**
      * Object ID of the logical element this instance node references, or 0 when this node is not an
@@ -128,6 +137,15 @@ public final class LsgNode {
     /** The colour from this node's material attribute, or null when it has none. */
     public NodeMaterial getMaterial() {
         return material;
+    }
+
+    public void setShading(NodeShading shading) {
+        this.shading = shading;
+    }
+
+    /** The reflection factors from this node's material attribute, or null when it has none. */
+    public NodeShading getShading() {
+        return shading;
     }
 
     public void setInstanceTarget(int objectID) {

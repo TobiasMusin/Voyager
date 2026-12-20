@@ -66,6 +66,7 @@ import static org.lwjgl.opengl.GL20.glGetShaderInfoLog;
 import static org.lwjgl.opengl.GL20.glGetUniformLocation;
 import static org.lwjgl.opengl.GL20.glLinkProgram;
 import static org.lwjgl.opengl.GL20.glShaderSource;
+import static org.lwjgl.opengl.GL20.glUniform1f;
 import static org.lwjgl.opengl.GL20.glUniform1fv;
 import static org.lwjgl.opengl.GL20.glUniform1i;
 import static org.lwjgl.opengl.GL20.glUniform1iv;
@@ -171,6 +172,10 @@ public final class Renderer implements AutoCloseable {
     private int uCoordinateColorMode;
     private int uSelected;
     private int uBaseColor;
+    private int uAmbientColor;
+    private int uSpecularColor;
+    private int uEmissionColor;
+    private int uShininess;
     private int uLightCount;
     private int uLightType;
     private int uLightDir;
@@ -423,6 +428,13 @@ public final class Renderer implements AutoCloseable {
         glUniformMatrix4fv(uModel, false, upload(model));
         float[] rgba = entry.rgba();
         glUniform4f(uBaseColor, rgba[0], rgba[1], rgba[2], rgba[3]);
+        // The reflection travels with the entry, so a part authored glossy next to one authored matte
+        // draws differently without the renderer knowing anything about materials.
+        float[] shading = entry.shading();
+        glUniform3f(uAmbientColor, shading[0], shading[1], shading[2]);
+        glUniform3f(uSpecularColor, shading[3], shading[4], shading[5]);
+        glUniform3f(uEmissionColor, shading[6], shading[7], shading[8]);
+        glUniform1f(uShininess, shading[9]);
         drawMesh(mesh, entry.selected(), options);
     }
 
@@ -706,6 +718,10 @@ public final class Renderer implements AutoCloseable {
         uCoordinateColorMode = glGetUniformLocation(program, "uCoordinateColorMode");
         uSelected = glGetUniformLocation(program, "uSelected");
         uBaseColor = glGetUniformLocation(program, "uBaseColor");
+        uAmbientColor = glGetUniformLocation(program, "uAmbientColor");
+        uSpecularColor = glGetUniformLocation(program, "uSpecularColor");
+        uEmissionColor = glGetUniformLocation(program, "uEmissionColor");
+        uShininess = glGetUniformLocation(program, "uShininess");
         uLightCount = glGetUniformLocation(program, "uLightCount");
         // An array uniform is looked up by its bare name; "[0]" also works, but the bare name is what
         // the spec describes and what every driver accepts.

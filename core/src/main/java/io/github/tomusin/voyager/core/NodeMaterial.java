@@ -7,7 +7,8 @@ package io.github.tomusin.voyager.core;
  * reflectivity, bumpiness), but a node's own element decides the shape's shading; the attribute's job
  * in the logical scene graph is to say what colour this place in the tree is. Diffuse and alpha are
  * what a viewer needs to answer "why is this part red and see-through", so they are the only parts
- * carried as a typed value. The rest stays readable through {@link Attributes}.</p>
+ * carried here. How the surface reflects light is a separate value, {@link NodeShading}; reflectivity
+ * and bumpiness have no effect Voyager can act on and stay readable through {@link Attributes}.</p>
  *
  * <p>Components are floats in [0,1] exactly as the file stored them; nothing here converts colour
  * spaces, because Voyager does not know what the authoring system assumed.</p>

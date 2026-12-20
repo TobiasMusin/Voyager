@@ -22,6 +22,7 @@ import io.github.tomusin.voyager.core.codec.GeometricTransformAttributeElementRe
 import io.github.tomusin.voyager.core.codec.InstanceNodeElementRecord;
 import io.github.tomusin.voyager.core.codec.MaterialAttributeElementRecord;
 import io.github.tomusin.voyager.core.NodeMaterial;
+import io.github.tomusin.voyager.core.NodeShading;
 import io.github.tomusin.voyager.core.codec.MetaDataNodeElementRecord;
 import io.github.tomusin.voyager.core.codec.PartNodeElementRecord;
 import io.github.tomusin.voyager.core.codec.PartitionNodeElementRecord;
@@ -239,10 +240,19 @@ public class LSGDataSegment extends DataSegment{
 		                    parent.setLocalTransform(transform.transform());
 		                } else if (attrObj instanceof MaterialAttributeElementRecord material) {
 		                    // Same reason for the colour: a viewer draws from the snapshot's table,
-		                    // not from a string in the metadata map.
+		                    // not from a string in the metadata map. The reflection factors come from
+		                    // the same element and are kept in their own holder, because repainting a
+		                    // node must not throw away how its surface reflects light.
 		                    RGBARecord diffuse = material.diffuseColorAndAlpha();
 		                    parent.setMaterial(new NodeMaterial(diffuse.r(), diffuse.g(), diffuse.b(),
 		                            diffuse.a()));
+		                    RGBARecord ambient = material.ambientColor();
+		                    RGBARecord specular = material.specularColor();
+		                    RGBARecord emission = material.emissionColor();
+		                    parent.setShading(new NodeShading(ambient.r(), ambient.g(), ambient.b(),
+		                            specular.r(), specular.g(), specular.b(),
+		                            emission.r(), emission.g(), emission.b(),
+		                            material.shininess()));
 		                }
 		                } catch (Exception e) {
 		                    Logger.error(e, "Failed to attach attribute objectTypeID={} objectID={} at offset {}",

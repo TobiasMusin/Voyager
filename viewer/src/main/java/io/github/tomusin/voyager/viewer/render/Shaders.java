@@ -76,6 +76,13 @@ public record Shaders(String vertex, String fragment, Background background) {
             uniform int uCoordinateColorMode;
             uniform int uSelected;
             uniform vec4 uBaseColor;
+            // The reflection the file authored: ambient floor, specular colour, self-lit colour and
+            // the specular exponent. Uploading them rather than hardcoding a plastic response is
+            // what makes two differently authored parts look different.
+            uniform vec3 uAmbientColor;
+            uniform vec3 uSpecularColor;
+            uniform vec3 uEmissionColor;
+            uniform float uShininess;
 
             // The light arrays are sized by the scene model, not by a second number that can drift:
             // %MAX_LIGHTS% is replaced with RenderScene.MAX_EVALUATED_LIGHTS when the program is built.
@@ -107,12 +114,12 @@ public record Shaders(String vertex, String fragment, Background background) {
                 vec3 viewDirection = uParallelView != 0 ? uViewDirection
                     : normalize(uCameraPosition - vWorldPos);
                 vec3 baseColor = uBaseColor.rgb;
-                vec3 metallicSpecular = mix(vec3(0.18), baseColor, 0.55);
                 vec3 color;
 
                 if (uLightCount == 0) {
                     // The studio look a scene with no registered lights has always had. Kept verbatim so
                     // that adding lights to the scene model cannot change a file that defines none.
+                    vec3 studioSpecular = mix(vec3(0.18), baseColor, 0.55);
                     vec3 keyLightDirection = normalize(vec3(-0.45, 0.65, 0.55));
                     vec3 fillLightDirection = normalize(vec3(0.38, -0.42, -0.58));
                     vec3 keyHalfVector = normalize(keyLightDirection + viewDirection);
@@ -121,9 +128,11 @@ public record Shaders(String vertex, String fragment, Background background) {
                         + max(dot(normal, fillLightDirection), 0.0) * 0.28;
                     float specular = pow(max(dot(normal, keyHalfVector), 0.0), 72.0)
                         + pow(max(dot(normal, fillHalfVector), 0.0), 72.0) * 0.12;
-                    color = baseColor * (0.14 + diffuse * 0.86) + metallicSpecular * specular * 0.55;
+                    color = baseColor * (0.14 + diffuse * 0.86) + studioSpecular * specular * 0.55;
                 } else {
-                    color = baseColor * 0.14;
+                    // The floor the author set, not a constant: a file that asks for 0.2 ambient has to
+                    // sit 0.2 above black, which is the difference between a coloured part and a dark one.
+                    color = baseColor * uAmbientColor + uEmissionColor;
                     for (int i = 0; i < MAX_LIGHTS; i++) {
                         if (i >= uLightCount) break;
                         vec3 toLight;
@@ -158,8 +167,11 @@ public record Shaders(String vertex, String fragment, Background background) {
                         if (strength <= 0.0) continue;
                         float diffuse = max(dot(normal, toLight), 0.0);
                         vec3 halfVector = normalize(toLight + viewDirection);
-                        float specular = pow(max(dot(normal, halfVector), 0.0), 72.0);
-                        color += (baseColor * diffuse + metallicSpecular * specular * 0.55)
+                        // The exponent the file stored, so an authored 15 draws the broad sheen its author
+                        // set rather than a tight plastic dot. max() guards a raw upload the same way
+                        // NodeShading's constructor does.
+                        float specular = pow(max(dot(normal, halfVector), 0.0), max(uShininess, 1.0));
+                        color += (baseColor * diffuse + uSpecularColor * specular)
                             * uLightColor[i] * strength;
                     }
                 }

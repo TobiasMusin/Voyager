@@ -86,6 +86,14 @@ public final class JtSnapshot implements AutoCloseable {
     final float[] materials;
     final boolean[] hasMaterial;
     /**
+     * Reflection factors per node, ten floats (ambient r/g/b, specular r/g/b, emission r/g/b,
+     * shininess) at {@code index * 10}, from the same material attribute as {@link #materials}.
+     * {@link #hasShading} says which nodes carry their own. Like the colour, inheritance down the
+     * tree is a display question resolved in {@code core.hub}, not here.
+     */
+    final float[] shadings;
+    final boolean[] hasShading;
+    /**
      * Object ID of the logical element each instance node references, 0 when the node is not an
      * instance. The reference is deliberately not a child edge: one shape can be instanced many
      * times while the parent/child tables give every node exactly one parent.
@@ -137,6 +145,7 @@ public final class JtSnapshot implements AutoCloseable {
                float[] bounds, boolean[] hasBounds,
                float[] transforms, boolean[] hasTransform, float[] worldTransforms,
                float[] materials, boolean[] hasMaterial,
+               float[] shadings, boolean[] hasShading,
                int[] instanceTargets, boolean[] ignored, LodSelector.LodSpan[] lodSpans, int[] roots) {
         this.path = path;
         this.fileHeader = fileHeader;
@@ -161,6 +170,8 @@ public final class JtSnapshot implements AutoCloseable {
         this.worldTransforms = worldTransforms;
         this.materials = materials;
         this.hasMaterial = hasMaterial;
+        this.shadings = shadings;
+        this.hasShading = hasShading;
         this.instanceTargets = instanceTargets;
         this.ignored = ignored;
         this.lodSpans = lodSpans;

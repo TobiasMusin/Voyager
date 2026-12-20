@@ -102,6 +102,24 @@ public final class NodeHandle {
     }
 
     /**
+     * The ambient, specular and emission colours and shininess this node's own material attribute
+     * carried, or null when the node has none of its own. The same attribute fills
+     * {@link #material()}, so a node with a colour of its own normally has shading too; the two stay
+     * separate because repainting a node says nothing about how its surface reflects light.
+     */
+    public NodeShading shading() {
+        if (!snapshot.hasShading[id.index()]) {
+            return null;
+        }
+        int slot = id.index() * 10;
+        return new NodeShading(snapshot.shadings[slot], snapshot.shadings[slot + 1],
+                snapshot.shadings[slot + 2], snapshot.shadings[slot + 3],
+                snapshot.shadings[slot + 4], snapshot.shadings[slot + 5],
+                snapshot.shadings[slot + 6], snapshot.shadings[slot + 7],
+                snapshot.shadings[slot + 8], snapshot.shadings[slot + 9]);
+    }
+
+    /**
      * The logical element this instance node points at, or null when the node is not an instance.
      * JT stores an instance as a graph node holding only a reference, so the same shape can appear
      * at several places in the tree, each with its own transform. The reference is not a child edge:

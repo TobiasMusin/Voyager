@@ -130,6 +130,52 @@ class DrawListTest {
     }
 
     /**
+     * The reflection travels with the entry too, and it is the scene's answer rather than the node's:
+     * a part whose file states nothing still has to be drawn with a consistent response, and the scene
+     * is the place that fills in the fallback.
+     */
+    @Test
+    void eachEntryCarriesTheReflectionOfTheNodeItDraws() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            DrawList list = DrawList.from(scene);
+
+            assertTrue(list.entries().stream().allMatch(entry -> entry.shading() != null
+                            && entry.shading().length == 10),
+                    "an entry reached the driver with no reflection to upload");
+            assertTrue(list.entries().stream()
+                    .map(entry -> java.util.Arrays.toString(entry.shading())).distinct().count() > 1,
+                    "every entry carries the same reflection, so the file's factors were dropped");
+            // The fixture's exponent is 15, not the 72 the shader used to hardcode.
+            assertTrue(list.entries().stream().anyMatch(entry -> entry.shading()[9] == 15.0f),
+                    "no entry carried the shininess the file authored");
+            for (DrawList.Entry entry : list.entries()) {
+                assertTrue(java.util.Arrays.equals(entry.shading(),
+                                scene.shadingFor(entry.node()).toFloatArray()),
+                        "the entry's reflection is not the scene's answer for that node");
+            }
+        }
+    }
+
+    /**
+     * A caller with no scene behind it - the standalone demo, a test - passes bare coordinate arrays and
+     * names no reflection. Such an entry still has to upload something, or the shader's uniform keeps
+     * the driver's zeros and the part draws black.
+     */
+    @Test
+    void anEntryWithoutASceneStillCarriesAReflection() {
+        DrawList.Entry bare = new DrawList.Entry(null, new RenderMesh(new float[] {0.0f, 0.0f, 0.0f},
+                new int[0]), false, IDENTITY);
+        assertTrue(java.util.Arrays.equals(bare.shading(), DrawList.DEFAULT_SHADING),
+                "a bare entry got no reflection to upload");
+
+        DrawList.Entry coloured = new DrawList.Entry(null, new RenderMesh(new float[] {0.0f, 0.0f, 0.0f},
+                new int[0]), false, IDENTITY, new float[] {0.1f, 0.2f, 0.3f, 1.0f});
+        assertTrue(java.util.Arrays.equals(coloured.shading(), DrawList.DEFAULT_SHADING),
+                "naming a colour but not a reflection left the reflection unset");
+    }
+
+    /**
      * A host repaints through the scene, so the override - not the file's attribute - is what has to
      * reach the entry the driver uploads.
      */

@@ -21,6 +21,7 @@ import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.NodeId;
 import io.github.tomusin.voyager.core.NodeKind;
 import io.github.tomusin.voyager.core.NodeMaterial;
+import io.github.tomusin.voyager.core.NodeShading;
 import io.github.tomusin.voyager.core.geometry.MeshView;
 import io.github.tomusin.voyager.core.hub.SceneSession.SceneNode;
 
@@ -244,7 +245,7 @@ public final class RenderScene {
                 // The scene's own orientation is folded in where a node is read rather than here, so
                 // changing it never has to rebuild the tree or disturb the selection.
                 scene.roots.add(buildNode(scene, source, sourceRoot, meshes, new HashSet<>(),
-                        Matrix4x4f.IDENTITY, null));
+                        Matrix4x4f.IDENTITY, null, null));
             }
         }
         return scene;
@@ -1596,6 +1597,18 @@ public final class RenderScene {
     }
 
     /**
+     * How this node's geometry reflects light.
+     *
+     * <p>The matching accessor for {@link #materialFor(RenderSceneNode)}, and the one a renderer should
+     * use. There is no override layer for it: a host repaints parts but does not decide how glossy
+     * they are, so what the file authored is what is drawn. Keeping the accessor anyway means a renderer
+     * asks the scene for everything it draws, and an override can be added later without touching one.</p>
+     */
+    public synchronized NodeShading shadingFor(RenderSceneNode node) {
+        return node.shading();
+    }
+
+    /**
      * Repaints one node, and tells the listeners.
      *
      * <p>Only the node named changes: colour does not travel down a subtree on its own, because a file
@@ -1708,10 +1721,11 @@ public final class RenderScene {
      * guard stops the walk there instead of recursing until the stack runs out.</p>
      *
      * @param inheritedMaterial the nearest material above this node, null when none was found yet
+     * @param inheritedShading  the nearest shading above this node, null when none was found yet
      */
     private static RenderSceneNode buildNode(RenderScene scene, SceneSession session, SceneNode sourceNode,
             Map<NodeId, RenderMesh> meshes, Set<Integer> path, Matrix4x4f parentWorld,
-            NodeMaterial inheritedMaterial) {
+            NodeMaterial inheritedMaterial, NodeShading inheritedShading) {
         path.add(sourceNode.objectId());
         // Composed along the path this node is reached by, not read from the snapshot: the snapshot
         // stores one world matrix per node, and a part instanced in forty places needs forty.
@@ -1719,20 +1733,26 @@ public final class RenderScene {
         // A JT file colours the instance, not the shape it instances, so the nearest material going
         // up the display path wins and the shape's own attribute is only a fallback.
         NodeMaterial resolved = sourceNode.material() != null ? sourceNode.material() : inheritedMaterial;
+        // The file states the colour and the reflection in one record, so the shading travels the same
+        // route down the display path and inherits the same way.
+        NodeShading resolvedShading = sourceNode.shading() != null ? sourceNode.shading() : inheritedShading;
         RenderMesh mesh = meshes.computeIfAbsent(sourceNode.id(), id -> decodeMesh(sourceNode));
         RenderSceneNode renderNode = new RenderSceneNode(scene, session, sourceNode, mesh, world,
-                resolved == null ? NodeMaterial.DEFAULT : resolved);
+                resolved == null ? NodeMaterial.DEFAULT : resolved,
+                resolvedShading == null ? NodeShading.DEFAULT : resolvedShading);
 
         for (SceneNode sourceChild : sourceNode.children()) {
             if (isSceneGraphNode(sourceChild) && !path.contains(sourceChild.objectId())) {
-                renderNode.addChild(buildNode(scene, session, sourceChild, meshes, path, world, resolved));
+                renderNode.addChild(buildNode(scene, session, sourceChild, meshes, path, world, resolved,
+                        resolvedShading));
             }
         }
         // The instance's own placement is the transform just composed, so hanging the target's
         // subtree here is what puts a repeated part where the file says it sits.
         SceneNode target = sourceNode.instanceTarget();
         if (target != null && !path.contains(target.objectId())) {
-            renderNode.addChild(buildNode(scene, session, target, meshes, path, world, resolved));
+            renderNode.addChild(buildNode(scene, session, target, meshes, path, world, resolved,
+                    resolvedShading));
         }
         path.remove(sourceNode.objectId());
         return renderNode;
