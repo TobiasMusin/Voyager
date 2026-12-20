@@ -517,6 +517,15 @@ public final class VoyagerEmbed implements AutoCloseable {
     }
 
     /**
+     * Takes the selected elements apart <em>along with everything under them</em>, which is what opens
+     * a selection that holds a single subassembly.
+     */
+    public void explodeSelectedWithChildren() {
+        scene.explodeSelectedWithChildren();
+        view.viewer().requestRedraw();
+    }
+
+    /**
      * Opens or closes the spread on the current group. 0.0 puts the elements back where the file
      * places them; 1.0 separates them by roughly the gap between them.
      *
@@ -524,6 +533,14 @@ public final class VoyagerEmbed implements AutoCloseable {
      */
     public void setExplosionFactor(float factor) {
         scene.setExplosionFactor(factor);
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * Opens or closes a spread over the selection <em>and everything under it</em>.
+     */
+    public void setExplosionFactorWithChildren(float factor) {
+        scene.setExplosionFactorWithChildren(factor);
         view.viewer().requestRedraw();
     }
 

@@ -353,6 +353,137 @@ class RenderSceneSelectionTest {
         }
     }
 
+    /**
+     * A group of one has nothing to measure a gap between, so the spread is measured on what is under
+     * it. Most assemblies load as a single root, which is exactly that case: "explode the whole
+     * assembly" has to open it, not move one root nowhere.
+     */
+    @Test
+    void aSpreadOnASingleRootOpensWhatIsUnderIt() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+        List<Matrix4x4f> placements = parts.stream().map(RenderSceneNode::modelTransform).toList();
+        RenderSceneNode root = scene.roots().get(0);
+
+        scene.setExplosionFactor(1.0f, List.of(root));
+
+        List<RenderSceneNode> targets = scene.explosionTargets();
+        assertFalse(targets.isEmpty(), "a spread on a lone root must own the parts it opened");
+        assertTrue(targets.size() > 1, "opening one root means opening the elements under it, got "
+                + targets.size());
+        assertTrue(scene.editCount() > 0, "the spread has to be an edit so a fit and an export see it");
+
+        int moved = 0;
+        for (RenderSceneNode part : parts) {
+            if (!part.modelTransform().equals(placements.get(parts.indexOf(part)))) {
+                moved++;
+            }
+        }
+        assertTrue(moved > 1, "parts have to separate from each other, only " + moved + " moved");
+
+        scene.setExplosionFactor(0.0f, targets);
+
+        assertEquals(0, scene.editCount(), "closing what the root opened must leave no edits behind");
+        for (int i = 0; i < parts.size(); i++) {
+            assertEquals(placements.get(i), parts.get(i).modelTransform(),
+                    "the parts must land back exactly where the file put them");
+        }
+    }
+
+    /**
+     * The same rule for a selection of one: the part the person clicked is the group they named, and
+     * opening it means opening what is under it.
+     */
+    @Test
+    void explodingASingleSelectedElementOpensWhatIsUnderIt() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        RenderSceneNode root = scene.roots().get(0);
+        List<RenderSceneNode> parts = geometryOf(scene);
+        List<Matrix4x4f> placements = parts.stream().map(RenderSceneNode::modelTransform).toList();
+
+        scene.select(root);
+        scene.explodeSelected();
+
+        assertTrue(scene.explosionTargets().size() > 1,
+                "a lone selection is opened through its children rather than left where it is");
+        assertTrue(parts.stream().anyMatch(part -> !part.modelTransform()
+                .equals(placements.get(parts.indexOf(part)))), "the parts under it separated");
+
+        scene.setExplosionFactor(0.0f);
+        assertEquals(0, scene.editCount());
+    }
+
+    /**
+     * A part that already sits apart from its siblings keeps travelling along its own line when the
+     * group is widened to its parent, rather than along the line the parent's centre happens to give.
+     */
+    @Test
+    void aSpreadOnASingleRootKeepsEachElementTravellingAwayFromTheOthers() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+        RenderSceneNode first = parts.get(0);
+        RenderSceneNode second = parts.get(1);
+        List<Matrix4x4f> placements = parts.stream().map(RenderSceneNode::modelTransform).toList();
+        float apartBefore = distance(centre(first), centre(second));
+
+        scene.setExplosionFactor(1.0f, List.of(scene.roots().get(0)));
+
+        assertTrue(distance(centre(first), centre(second)) > apartBefore,
+                "opening a lone root separates the parts under it, not just moves them together");
+        for (RenderSceneNode part : parts) {
+            Matrix4x4f file = placements.get(parts.indexOf(part));
+            assertTrue(distance(centre(part), centre(part, file)) > 1e-4f,
+                    "every part under the root travels away from the middle of the assembly");
+        }
+    }
+
+    /**
+     * "Explode the selection and its children" opens the subtree instead of moving it as one block: the
+     * elements that travel are the descendants, each measured against the others.
+     */
+    @Test
+    void explodingTheSelectionWithItsChildrenSpreadsTheDescendantsApart() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+        List<Matrix4x4f> placements = parts.stream().map(RenderSceneNode::modelTransform).toList();
+        RenderSceneNode root = scene.roots().get(0);
+        float apartBefore = distance(centre(parts.get(0)), centre(parts.get(1)));
+
+        scene.select(root);
+        scene.explodeSelectedWithChildren();
+
+        assertEquals(explosionTargetsOfSubtree(root), scene.explosionTargets(),
+                "the spread owns every element under the selection, not the selection alone");
+        assertTrue(distance(centre(parts.get(0)), centre(parts.get(1))) > apartBefore,
+                "the descendants separate from each other");
+
+        scene.setExplosionFactor(0.0f);
+
+        assertEquals(0, scene.editCount(), "closing the spread gives every descendant its own pose back");
+        for (int i = 0; i < parts.size(); i++) {
+            assertEquals(placements.get(i), parts.get(i).modelTransform());
+        }
+    }
+
+    /** Every element under {@code node} that draws something, in tree order. */
+    private static List<RenderSceneNode> explosionTargetsOfSubtree(RenderSceneNode node) {
+        List<RenderSceneNode> targets = new ArrayList<>();
+        List<RenderSceneNode> pending = new ArrayList<>();
+        pending.add(node);
+        for (int i = 0; i < pending.size(); i++) {
+            RenderSceneNode current = pending.get(i);
+            if (current.hasGeometry()) {
+                targets.add(current);
+            }
+            pending.addAll(current.children());
+        }
+        return targets;
+    }
+
     @Test
     void discardingAllEditsClearsTheExplosionState() throws IOException {
         Fixture fixture = fixture();

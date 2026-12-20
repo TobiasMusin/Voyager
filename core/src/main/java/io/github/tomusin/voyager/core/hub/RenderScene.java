@@ -971,6 +971,18 @@ public final class RenderScene {
     }
 
     /**
+     * Takes the selected nodes apart <em>along with everything beneath them</em>, at
+     * {@link #explosionFactor()}.
+     *
+     * <p>Spreading a selection that holds one element would otherwise move that element nowhere: a
+     * group of one has no direction to travel. Including the children gives the spread something to
+     * separate, which is what a person means by "explode this subassembly".</p>
+     */
+    public synchronized void explodeSelectedWithChildren() {
+        setExplosionFactorWithChildren(1.0f);
+    }
+
+    /**
      * How far the selected nodes are spread apart, as a multiple of the gap that separates them.
      *
      * <p>0.0 draws the assembly as the file places it. 1.0 moves each part away from the centre of the
@@ -991,6 +1003,17 @@ public final class RenderScene {
     }
 
     /**
+     * Spreads the selection <em>and everything beneath it</em> apart, at {@code factor}.
+     *
+     * <p>The difference matters for a selection of one: naming only that element gives the spread no
+     * pair to measure a gap between, so it would open nothing. Naming its descendants too gives it
+     * something to separate.</p>
+     */
+    public synchronized void setExplosionFactorWithChildren(float factor) {
+        setExplosionFactor(factor, selectionWithDescendants());
+    }
+
+    /**
      * Spreads {@code group} apart instead of the selection, at {@code factor}.
      *
      * <p>"Explode the whole assembly" is as common as "explode what I selected", and reaching it by
@@ -1004,7 +1027,7 @@ public final class RenderScene {
         }
         List<RenderSceneNode> targets = factor == 0.0f || group == null
                 ? List.of()
-                : List.copyOf(group);
+                : spreadGroupOf(List.copyOf(group));
         if (Float.compare(factor, explosionFactor) == 0 && targets.equals(exploded)) {
             return;
         }
@@ -1042,6 +1065,61 @@ public final class RenderScene {
      */
     public synchronized List<RenderSceneNode> explosionTargets() {
         return exploded;
+    }
+
+    /**
+     * The group a spread actually opens.
+     *
+     * <p>A group of one has no pair to measure a gap between, so it is widened to the elements drawing
+     * beneath it. Most assemblies load as a single root, which is exactly that case: "explode the whole
+     * assembly" has to open what is under the root rather than move the root nowhere.</p>
+     */
+    private static List<RenderSceneNode> spreadGroupOf(List<RenderSceneNode> named) {
+        int measurable = 0;
+        for (RenderSceneNode node : named) {
+            if (node.hasGeometry()) {
+                measurable++;
+            }
+        }
+        if (measurable >= 2) {
+            return named;
+        }
+        List<RenderSceneNode> widened = new ArrayList<>();
+        for (RenderSceneNode node : named) {
+            collectDrawers(node, widened);
+        }
+        return widened.size() >= 2 ? widened : named;
+    }
+
+    /** The selection and every element drawing under it, with no element listed twice. */
+    private List<RenderSceneNode> selectionWithDescendants() {
+        List<RenderSceneNode> selection = selection();
+        List<RenderSceneNode> group = new ArrayList<>(selection.size());
+        for (RenderSceneNode node : selection) {
+            collectDrawers(node, group);
+        }
+        if (group.size() > 1) {
+            group = new ArrayList<>(new LinkedHashSet<>(group)); // a selected parent and child overlap
+        }
+        return group;
+    }
+
+    /**
+     * Appends {@code node} and everything drawing under it to {@code out}, breadth first.
+     *
+     * <p>Only elements that carry geometry are collected. An assembly node has no mesh of its own, and
+     * moving it would move its children again on top of their own travel.</p>
+     */
+    private static void collectDrawers(RenderSceneNode node, List<RenderSceneNode> out) {
+        List<RenderSceneNode> pending = new ArrayList<>();
+        pending.add(node);
+        for (int i = 0; i < pending.size(); i++) {
+            RenderSceneNode current = pending.get(i);
+            if (current.hasGeometry()) {
+                out.add(current);
+            }
+            pending.addAll(current.children());
+        }
     }
 
     /**
