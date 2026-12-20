@@ -18,14 +18,17 @@ import org.junit.jupiter.api.Test;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 
 /**
- * How much room the tree half of the view asks for.
+ * How much room the tree part of the view asks for.
  *
- * <p>A {@link SashForm} cannot drag its divider past a child's minimum size, so a panel whose controls
- * sit in one long row freezes the divider at the row's width and pushes the tail of the row out of
- * sight. The same row also decides how tall the panel wants to be, which is height the tree does not
+ * <p>A {@link SashForm} cannot drag its divider past a child's minimum size, so a panel whose preferred
+ * width is set by something other than the tree freezes the divider and pushes the tail of the panel out
+ * of sight. The same rows also decide how tall the panel wants to be, which is height the tree does not
  * get. These tests pin the promises that keep the split usable: the panel stays narrower than a modest
- * window, hiding the controls hands their height to the tree rather than leaving a gap, the tree keeps
- * a handful of rows however short the column is made, and a long description stays out of the way.</p>
+ * window, the tree keeps a handful of rows however short the column is made, and a long description stays
+ * out of the way.</p>
+ *
+ * <p>The controls used to be part of this panel and had their own promises here; they live in
+ * {@link SceneControlsPanel} now and are pinned in {@code VoyagerViewLayoutTest}.</p>
  */
 class SceneGraphPanelLayoutTest {
 
@@ -57,28 +60,22 @@ class SceneGraphPanelLayoutTest {
                 "the panel wants " + preferredWidth + " px, which would freeze a sash in a normal window");
     }
 
+    /**
+     * The controls are a part of their own now, so nothing but the tree and its labels is left competing
+     * for the column's height — and a host that wants the controls over the 3D view can get them without
+     * taking the tree apart.
+     */
     @Test
-    void hidingTheControlsGivesTheirHeightToTheTree() {
-        // A window tall enough that nothing is being squeezed out, so the height the controls hand back
-        // is the height they actually occupy.
-        shell.setSize(900, 760);
+    void theTreePanelHoldsNoControlsAnymore() {
         SceneGraphPanel panel = new SceneGraphPanel(shell, RenderScene.fromSessions(List.of()));
         shell.open();
-        panel.layout(true);
-        int treeHeight = treeOf(panel).getSize().y;
-        int panelHeight = panel.computeSize(-1, -1).y;
 
-        panel.setControlsVisible(false);
-
-        int hiddenTreeHeight = treeOf(panel).getSize().y;
-        assertTrue(hiddenTreeHeight > treeHeight + 100,
-                "hiding the controls left the tree at " + hiddenTreeHeight + " of " + treeHeight);
-        assertTrue(panel.computeSize(-1, -1).y < panelHeight,
-                "the panel still asks for the height of controls it is not showing");
-
-        panel.setControlsVisible(true);
-        assertTrue(treeOf(panel).getSize().y < hiddenTreeHeight,
-                "showing the controls again did not take the height back");
+        for (org.eclipse.swt.widgets.Control child : panel.getChildren()) {
+            assertTrue(!(child instanceof org.eclipse.swt.widgets.Button)
+                            && !(child instanceof org.eclipse.swt.widgets.Combo)
+                            && !(child instanceof org.eclipse.swt.widgets.Slider),
+                    "the tree panel still carries a " + child.getClass().getSimpleName());
+        }
     }
 
     /**

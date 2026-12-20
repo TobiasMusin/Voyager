@@ -1,0 +1,542 @@
+package io.github.tomusin.voyager.swt;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.function.Consumer;
+
+import org.eclipse.swt.SWT;
+import org.eclipse.swt.graphics.Color;
+import org.eclipse.swt.graphics.RGB;
+import org.eclipse.swt.layout.RowData;
+import org.eclipse.swt.layout.RowLayout;
+import org.eclipse.swt.widgets.Button;
+import org.eclipse.swt.widgets.ColorDialog;
+import org.eclipse.swt.widgets.Combo;
+import org.eclipse.swt.widgets.Composite;
+import org.eclipse.swt.widgets.Event;
+import org.eclipse.swt.widgets.Label;
+import org.eclipse.swt.widgets.Slider;
+
+import io.github.tomusin.voyager.core.NodeMaterial;
+import io.github.tomusin.voyager.core.Units;
+import io.github.tomusin.voyager.core.hub.RenderScene;
+import io.github.tomusin.voyager.core.hub.RenderSceneNode;
+
+/**
+ * The controls that act on the selection, as a widget of their own.
+ *
+ * <p>This is the third part of a Voyager view, alongside {@link SceneGraphPanel} (the scene tree) and
+ * {@link Viewer3DPanel} (the render canvas). It used to live under the tree, which meant every button
+ * and slider was height the tree did not get, and a host that wanted the controls somewhere else had
+ * to tear the tree panel apart to get them. Here the three parts are separate composites over one
+ * {@link RenderScene}, and a host is free to place each where it wants — {@link VoyagerView} floats
+ * this one on top of the render canvas, which is where the controls are useful.</p>
+ *
+ * <h2>Rows, not columns</h2>
+ *
+ * <p>The controls flow left to right and wrap into as many rows as the width allows. A single long row
+ * would ask for more width than a floated panel owns, and a fixed number of columns makes every
+ * control cost a row of height. Wrapping means the same controls read as two rows in a wide viewport
+ * and four in a narrow one, with nothing cut off either way.</p>
+ *
+ * <h2>Keeping in step</h2>
+ *
+ * <p>Like the tree, this panel subscribes to the scene, so a spread opened by a keyboard shortcut or a
+ * colour set by a host shows up here without the host wiring anything. Those notifications arrive on
+ * whichever thread made the change and are marshalled onto the display's UI thread.</p>
+ */
+public final class SceneControlsPanel extends Composite {
+
+    /** Move steps offered to the host, in model units. A spinner would do, but SWT's is integer-only. */
+    private static final String[] MOVE_STEPS = {"0.1", "0.5", "1", "5", "25", "100"};
+
+    /** The slider runs from 0 to this, which stands for a spread factor of 2. */
+    private static final int SPREAD_STEPS = 200;
+
+    /** How wide the spread slider wants to be; a slider's own preference is uselessly small. */
+    private static final int SPREAD_SLIDER_WIDTH = 160;
+
+    /**
+     * The units offered in the picker: the metric ones a CAD file is likely to use, plus the inch
+     * family. A file in any other unit is served by leaving this on millimetre and having the host set
+     * the scale itself.
+     */
+    private static final Units[] UNITS = {Units.MICROMETRE, Units.MILLIMETRE, Units.CENTIMETRE,
+            Units.METRE, Units.THOU, Units.INCH, Units.FOOT};
+
+    private RenderScene scene;
+    private final Consumer<RenderScene.Change> changeListener;
+
+    private Combo moveStep;
+    private Combo upAxis;
+    private Combo fileUnit;
+    private Slider spread;
+    private Label spreadValue;
+    private Button spreadAll;
+    private Label colourSwatch;
+    private Button colourSubtree;
+
+    /** True while the slider is being set from the scene, so the two do not chase each other. */
+    private boolean applyingSpread;
+    /** The colour painted into the swatch, disposed and replaced each time it changes. */
+    private Color swatchColor;
+    /** The material the swatch currently shows, so a refresh that changes nothing allocates nothing. */
+    private NodeMaterial swatchMaterial;
+
+    private Runnable cameraReset;
+    private Runnable cameraFit;
+    private Runnable cameraFitSelection;
+
+    /**
+     * Creates the panel.
+     *
+     * @param parent the composite to build in
+     * @param style  SWT style bits; {@code SWT.NONE} is normal
+     * @param scene  the scene to act on, which must outlive the panel
+     */
+    public SceneControlsPanel(Composite parent, int style, RenderScene scene) {
+        super(parent, style);
+        this.scene = java.util.Objects.requireNonNull(scene, "scene");
+
+        RowLayout rows = new RowLayout(SWT.HORIZONTAL);
+        rows.wrap = true;
+        rows.pack = true;
+        rows.center = true;
+        rows.spacing = 4;
+        rows.marginWidth = 4;
+        rows.marginHeight = 4;
+        setLayout(rows);
+
+        createActions();
+        createMoveRow();
+        createSpreadRow();
+        createColourRow();
+
+        addListener(SWT.Dispose, this::onDispose);
+        changeListener = change -> getDisplay().asyncExec(this::refresh);
+        scene.addListener(changeListener);
+
+        refresh();
+    }
+
+    /** Creates the panel with the default style. */
+    public SceneControlsPanel(Composite parent, RenderScene scene) {
+        this(parent, SWT.NONE, scene);
+    }
+
+    /** The scene being acted on. */
+    public RenderScene scene() {
+        return scene;
+    }
+
+    /**
+     * Shows {@code scene} instead of the scene the panel was built with, moving the listener over with
+     * it, so a host that swaps the part being drawn keeps one panel for all of them.
+     *
+     * @param scene the scene to act on from now on
+     * @throws IllegalStateException when the panel has been disposed
+     */
+    public void setScene(RenderScene scene) {
+        if (isDisposed()) {
+            throw new IllegalStateException("This controls panel has been disposed");
+        }
+        RenderScene next = java.util.Objects.requireNonNull(scene, "scene");
+        if (next == this.scene) {
+            return;
+        }
+        this.scene.removeListener(changeListener);
+        this.scene = next;
+        next.addListener(changeListener);
+        refresh();
+    }
+
+    // ---------------------------------------------------------------- the rows
+
+    private void createActions() {
+        Button visibility = new Button(this, SWT.PUSH);
+        visibility.setText("Toggle visibility");
+        visibility.addListener(SWT.Selection, event -> scene.toggleSelectedVisibility());
+
+        Button resetNode = new Button(this, SWT.PUSH);
+        resetNode.setText("Reset node");
+        resetNode.addListener(SWT.Selection, event -> scene.resetSelected());
+
+        Button resetAll = new Button(this, SWT.PUSH);
+        resetAll.setText("Discard all edits");
+        resetAll.addListener(SWT.Selection, event -> scene.discardAllEdits());
+
+        Button resetCamera = new Button(this, SWT.PUSH);
+        resetCamera.setText("Reset camera");
+        resetCamera.addListener(SWT.Selection, event -> {
+            if (cameraReset != null) {
+                cameraReset.run();
+            }
+        });
+
+        Button fitAll = new Button(this, SWT.PUSH);
+        fitAll.setText("Fit all");
+        fitAll.addListener(SWT.Selection, event -> {
+            if (cameraFit != null) {
+                cameraFit.run();
+            }
+        });
+
+        Button fitSelection = new Button(this, SWT.PUSH);
+        fitSelection.setText("Fit selection");
+        fitSelection.setToolTipText("Move in until the selected node fills the view (T)");
+        fitSelection.addListener(SWT.Selection, event -> {
+            if (cameraFitSelection != null) {
+                cameraFitSelection.run();
+            }
+        });
+
+        // A file says how its parts sit relative to each other, not which way the thing being modelled
+        // stands, so the viewer has to be told. Both controls turn the scene rather than the camera, so
+        // the 3D view, any other view of the scene, and the camera framing all follow along.
+        new Label(this, SWT.NONE).setText("Up axis");
+        upAxis = new Combo(this, SWT.READ_ONLY);
+        String[] axisLabels = new String[RenderScene.UpAxis.values().length];
+        for (int i = 0; i < axisLabels.length; i++) {
+            axisLabels[i] = RenderScene.UpAxis.values()[i].label();
+        }
+        upAxis.setItems(axisLabels);
+        upAxis.setToolTipText("Which axis of the file points up in the world it was modelled in");
+        selectUpAxis();
+        upAxis.addListener(SWT.Selection, event -> {
+            int chosen = upAxis.getSelectionIndex();
+            if (chosen >= 0) {
+                scene.setUpAxis(RenderScene.UpAxis.values()[chosen]);
+                if (cameraFit != null) {
+                    cameraFit.run();
+                }
+            }
+        });
+
+        Button flip = new Button(this, SWT.PUSH);
+        flip.setText("Flip upside down");
+        flip.setToolTipText("Turn the model over, whichever way up it was set");
+        flip.addListener(SWT.Selection, event -> {
+            scene.flipUpsideDown();
+            selectUpAxis();
+            if (cameraFit != null) {
+                cameraFit.run();
+            }
+        });
+
+        // A file carries bare numbers and does not reliably say what they mean, so the viewer has to be
+        // told. The scale is a display setting only: what the file said, and any export, stay as they are.
+        new Label(this, SWT.NONE).setText("File unit");
+        fileUnit = new Combo(this, SWT.READ_ONLY);
+        String[] unitLabels = new String[UNITS.length];
+        for (int i = 0; i < unitLabels.length; i++) {
+            unitLabels[i] = UNITS[i].label();
+        }
+        fileUnit.setItems(unitLabels);
+        fileUnit.setToolTipText("What one number in the file means. Scaling the view does not change what an export writes");
+        selectFileUnit();
+        fileUnit.addListener(SWT.Selection, event -> {
+            int chosen = fileUnit.getSelectionIndex();
+            if (chosen >= 0) {
+                scene.setModelScale(UNITS[chosen].factorTo(Units.MILLIMETRE));
+                if (cameraFit != null) {
+                    cameraFit.run();
+                }
+            }
+        });
+    }
+
+    private void createMoveRow() {
+        new Label(this, SWT.NONE).setText("Move");
+        moveStep = new Combo(this, SWT.READ_ONLY);
+        moveStep.setItems(MOVE_STEPS);
+        moveStep.select(2);
+        for (String[] axis : new String[][] {{"-X", "-1", "0", "0"}, {"+X", "1", "0", "0"},
+                {"-Y", "0", "-1", "0"}, {"+Y", "0", "1", "0"}, {"-Z", "0", "0", "-1"},
+                {"+Z", "0", "0", "1"}}) {
+            Button button = new Button(this, SWT.PUSH);
+            button.setText(axis[0]);
+            button.addListener(SWT.Selection, event -> nudge(axis));
+        }
+    }
+
+    private void createSpreadRow() {
+        new Label(this, SWT.NONE).setText("Spread");
+        spread = new Slider(this, SWT.HORIZONTAL);
+        spread.setMinimum(0);
+        spread.setMaximum(SPREAD_STEPS);
+        spread.setIncrement(SPREAD_STEPS / 20);
+        spread.setPageIncrement(SPREAD_STEPS / 4);
+        spread.setLayoutData(new RowData(SPREAD_SLIDER_WIDTH, SWT.DEFAULT));
+        spread.addListener(SWT.Selection, event -> {
+            if (!applyingSpread) {
+                applySpread(spreadFactor());
+            }
+        });
+        spreadValue = new Label(this, SWT.NONE);
+
+        Button spreadReset = new Button(this, SWT.PUSH);
+        spreadReset.setText("Collapse");
+        spreadReset.setToolTipText("Undo the spread");
+        spreadReset.addListener(SWT.Selection, event -> {
+            spread.setSelection(0);
+            applySpread(0.0f);
+        });
+        spreadAll = new Button(this, SWT.CHECK);
+        spreadAll.setText("Whole assembly");
+        spreadAll.addListener(SWT.Selection, event -> applySpread(spreadFactor()));
+    }
+
+    private void createColourRow() {
+        new Label(this, SWT.NONE).setText("Colour");
+        colourSwatch = new Label(this, SWT.NONE);
+        RowData swatchData = new RowData();
+        swatchData.width = 46;
+        swatchData.height = 16;
+        colourSwatch.setLayoutData(swatchData);
+
+        Button pickColour = new Button(this, SWT.PUSH);
+        pickColour.setText("Colour...");
+        pickColour.setToolTipText("Repaint the selected elements; the file's own colour comes back with reset");
+        pickColour.addListener(SWT.Selection, event -> chooseColour());
+
+        Button clearColour = new Button(this, SWT.PUSH);
+        clearColour.setText("Reset colour");
+        clearColour.setToolTipText("Let the colour the file carries show through again");
+        clearColour.addListener(SWT.Selection, event -> resetColour());
+
+        colourSubtree = new Button(this, SWT.CHECK);
+        colourSubtree.setText("Whole subtree");
+        colourSubtree.setToolTipText("Repaint everything under the selection as well");
+    }
+
+    // ---------------------------------------------------------------- colours
+
+    /**
+     * Opens the colour picker and paints what it applies to.
+     *
+     * <p>The picker starts from the colour the first target is already drawing with, so the dialog
+     * shows the truth rather than a grey that happens to be the fallback.</p>
+     */
+    private void chooseColour() {
+        Collection<RenderSceneNode> targets = colourTargets();
+        if (targets.isEmpty()) {
+            return;
+        }
+        ColorDialog dialog = new ColorDialog(getShell());
+        dialog.setText("Colour");
+        NodeMaterial current = scene.materialFor(targets.iterator().next());
+        dialog.setRGB(toSwRgb(current));
+        RGB chosen = dialog.open();
+        if (chosen == null) {
+            return;
+        }
+        scene.setMaterial(targets, new NodeMaterial(chosen.red / 255.0f, chosen.green / 255.0f,
+                chosen.blue / 255.0f, current.alpha()));
+    }
+
+    /**
+     * Turns a material into the colour SWT expects.
+     *
+     * <p>SWT does have an {@link RGB} constructor that takes floats, but it measures in hundredths
+     * (0 to 100) rather than the [0,1] range a material carries, so {@code new RGB(0.9f, 0.1f, 0.1f)}
+     * comes back as 230, 26, 23. Going through 0..255 integers is the only reading that survives.</p>
+     */
+    private static RGB toSwRgb(NodeMaterial material) {
+        return new RGB(Math.round(material.red() * 255.0f),
+                Math.round(material.green() * 255.0f),
+                Math.round(material.blue() * 255.0f));
+    }
+
+    /** Lets the file's colour back in for everything the picker would have painted. */
+    private void resetColour() {
+        for (RenderSceneNode node : colourTargets()) {
+            scene.clearMaterial(node);
+        }
+    }
+
+    /**
+     * What a colour change applies to: the selection, plus its descendants when the tick is on.
+     *
+     * <p>The scene keeps colours per element rather than pushing them down a subtree, because a file
+     * that colours each child individually would be wiped by a repaint of the assembly. The tick is
+     * how a person asks for that anyway.</p>
+     */
+    private Collection<RenderSceneNode> colourTargets() {
+        List<RenderSceneNode> picked = scene.selection();
+        if (picked.isEmpty()) {
+            return List.of();
+        }
+        if (!colourSubtree.getSelection()) {
+            return picked;
+        }
+        List<RenderSceneNode> all = new ArrayList<>(picked);
+        for (RenderSceneNode node : picked) {
+            collectSubtree(node, all);
+        }
+        return all;
+    }
+
+    private void collectSubtree(RenderSceneNode node, List<RenderSceneNode> into) {
+        for (RenderSceneNode child : node.children()) {
+            into.add(child);
+            collectSubtree(child, into);
+        }
+    }
+
+    /** Puts the swatch in step with what the selection is drawing with. */
+    private void syncColour() {
+        Collection<RenderSceneNode> targets = colourTargets();
+        if (targets.isEmpty()) {
+            if (swatchColor != null) {
+                swatchColor.dispose();
+                swatchColor = null;
+            }
+            swatchMaterial = null;
+            colourSwatch.setBackground((Color) null);
+            colourSwatch.setToolTipText(null);
+            return;
+        }
+        RenderSceneNode first = targets.iterator().next();
+        NodeMaterial material = scene.materialFor(first);
+        if (swatchColor != null && material.equals(swatchMaterial)) {
+            return;
+        }
+        if (swatchColor != null) {
+            swatchColor.dispose();
+        }
+        swatchMaterial = material;
+        swatchColor = new Color(toSwRgb(material));
+        colourSwatch.setBackground(swatchColor);
+        colourSwatch.setToolTipText(String.format(java.util.Locale.ROOT,
+                "%d element%s, red %.2f, green %.2f, blue %.2f, alpha %d%%, %s",
+                targets.size(), targets.size() == 1 ? "" : "s",
+                material.red(), material.green(), material.blue(),
+                Math.round(material.alpha() * 100.0f),
+                material.equals(first.material()) ? "from the file" : "set by you"));
+    }
+
+    // ---------------------------------------------------------------- the spread
+
+    private float spreadFactor() {
+        return spread.getSelection() / (SPREAD_STEPS / 2.0f);
+    }
+
+    /**
+     * Opens the spread the person asked for: the whole assembly when ticked, otherwise the group that
+     * is already open, otherwise the current selection. Nothing happens with an empty selection and the
+     * tick off, because then there is no group to open and guessing one would move parts nobody picked.
+     */
+    private void applySpread(float factor) {
+        Collection<RenderSceneNode> group = spreadGroup(factor);
+        if (group == null) {
+            syncSpread();
+            return;
+        }
+        scene.setExplosionFactor(factor, group);
+    }
+
+    private Collection<RenderSceneNode> spreadGroup(float factor) {
+        if (spreadAll.getSelection()) {
+            return scene.roots();
+        }
+        Collection<RenderSceneNode> opened = scene.explosionTargets();
+        if (!opened.isEmpty() && factor > 0.0f) {
+            return opened;
+        }
+        return scene.selection().isEmpty() ? null : scene.selection();
+    }
+
+    /** Puts the slider and its label in step with the scene. */
+    private void syncSpread() {
+        float factor = scene.explosionFactor();
+        applyingSpread = true;
+        try {
+            int position = Math.round(factor * (SPREAD_STEPS / 2.0f));
+            spread.setSelection(Math.max(spread.getMinimum(), Math.min(spread.getMaximum(), position)));
+            spreadValue.setText(Math.round(factor * 100.0f) + "%");
+        } finally {
+            applyingSpread = false;
+        }
+    }
+
+    /** Puts the combo in step with the scene, which matters after a flip or a host's own call. */
+    private void selectUpAxis() {
+        RenderScene.UpAxis axis = scene.upAxis();
+        upAxis.select(axis == null ? -1 : axis.ordinal());
+    }
+
+    /** Puts the combo in step with the scene, which matters after a host's own call. */
+    private void selectFileUnit() {
+        float scale = scene.modelScale();
+        for (int i = 0; i < UNITS.length; i++) {
+            if (UNITS[i].factorTo(Units.MILLIMETRE) == scale) {
+                fileUnit.select(i);
+                return;
+            }
+        }
+        fileUnit.select(-1);
+    }
+
+    private void nudge(String[] axis) {
+        float step = moveStepValue();
+        scene.nudgeSelected(step * Float.parseFloat(axis[1]),
+                step * Float.parseFloat(axis[2]), step * Float.parseFloat(axis[3]));
+    }
+
+    private float moveStepValue() {
+        String text = moveStep.getText();
+        try {
+            return Float.parseFloat(text);
+        } catch (NumberFormatException notANumber) {
+            return 1.0f;
+        }
+    }
+
+    // ---------------------------------------------------------------- the camera
+
+    /**
+     * Lets the panel reset the camera of a 3D view it was paired with. {@link VoyagerView} wires this
+     * up; a host that builds the parts itself can pass the same thing through
+     * {@link Viewer3DPanel#resetView()}.
+     */
+    public void setCameraReset(Runnable reset) {
+        this.cameraReset = reset;
+    }
+
+    /**
+     * Lets the panel fit a 3D view it was paired with to its scene. {@link VoyagerView} wires this
+     * up; a host that builds the parts itself can pass the same thing through
+     * {@link Viewer3DPanel#fitAll()}.
+     */
+    public void setCameraFit(Runnable fit) {
+        this.cameraFit = fit;
+    }
+
+    /**
+     * Lets the panel move a 3D view in onto the node selected in the tree. {@link VoyagerView} wires
+     * this up; a host that builds the parts itself can pass the same thing through
+     * {@link Viewer3DPanel#fitSelection()}.
+     */
+    public void setCameraFitSelection(Runnable fit) {
+        this.cameraFitSelection = fit;
+    }
+
+    // ---------------------------------------------------------------- keeping in step
+
+    private void refresh() {
+        if (isDisposed()) {
+            return;
+        }
+        // A flip from the 3D view's keyboard, or a host calling setUpAxis itself, has to show here too.
+        selectUpAxis();
+        selectFileUnit();
+        syncSpread();
+        syncColour();
+    }
+
+    private void onDispose(Event event) {
+        scene.removeListener(changeListener);
+        swatchColor = null;
+    }
+}

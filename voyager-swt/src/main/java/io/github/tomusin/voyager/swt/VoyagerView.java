@@ -9,26 +9,38 @@ import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.render.RendererFactory;
 
 /**
- * The scene graph and the 3D view as one widget: a split pane with the tree on the left and the
- * renderer on the right, wired to each other through the scene they share.
+ * The Voyager view as one widget: the scene tree on the left, the render canvas on the right, and the
+ * controls floated over the canvas.
  *
- * <p>This is the short route into an application. Drop it into a view, a dialog or a tab and the two
- * halves already agree with each other: clicking geometry selects the row, selecting the row
- * highlights the geometry, and the panel's "Reset camera" button reframes this view's camera.</p>
+ * <p>This is the short route into an application. Drop it into a view, a dialog or a tab and the three
+ * parts already agree with each other: clicking geometry selects the row, selecting the row highlights
+ * the geometry, and the controls act on whatever is selected and reframe this view's camera.</p>
  *
- * <p>It is only a convenience. A host that wants the tree in one view and the renderer in another,
- * or a different arrangement, builds {@link SceneGraphPanel} and {@link Viewer3DPanel} itself over the
- * same {@link RenderScene} and gets the same behaviour, because the scene, not the widgets, is what
- * keeps them in step. {@link #setCameraReset(Runnable)} is the one wire such a host has to lay
- * itself.</p>
+ * <h2>Why the controls float</h2>
+ *
+ * <p>Every button and slider stacked under the tree is height the tree does not get, and controls in a
+ * strip of their own are far from the thing they change. So the canvas keeps every pixel of its side of
+ * the split and the controls hover over it, in rows that fold as the canvas narrows
+ * ({@link OverlayLayout}). {@link #showControls(boolean)} hands the whole canvas back when a host wants
+ * nothing in the way.</p>
+ *
+ * <p>It is only a convenience. A host that wants the parts arranged differently builds
+ * {@link SceneGraphPanel}, {@link SceneControlsPanel} and {@link Viewer3DPanel} itself over the same
+ * {@link RenderScene} and gets the same behaviour, because the scene, not the widgets, is what keeps
+ * them in step. The camera buttons are the one wire such a host has to lay itself — see
+ * {@link SceneControlsPanel#setCameraFit(Runnable)}.</p>
  */
 public final class VoyagerView extends Composite {
 
+    /** Widths of the two sash cells: the tree is a list of short labels, the view wants the rest. */
+    private static final int[] SASH_WEIGHTS = {35, 65};
+
     private final SceneGraphPanel sceneGraph;
+    private final SceneControlsPanel controls;
     private final Viewer3DPanel viewer;
 
     /**
-     * Creates the split view, taking the renderer from the first {@link RendererFactory} on the
+     * Creates the view, taking the renderer from the first {@link RendererFactory} on the
      * classpath.
      *
      * @param parent the composite to build in
@@ -54,55 +66,88 @@ public final class VoyagerView extends Composite {
 
         SashForm split = new SashForm(this, SWT.HORIZONTAL);
         sceneGraph = new SceneGraphPanel(split, SWT.NONE, scene);
+
+        // The canvas side holds two children in the same rectangle: the canvas fills it and the
+        // controls float on top. No standard SWT layout can do that — it would give the controls a row
+        // of their own, and the canvas would lose the height they take.
+        Composite canvasArea = new Composite(split, SWT.NONE);
+        canvasArea.setLayout(new OverlayLayout());
         viewer = factory == null
-                ? new Viewer3DPanel(split, SWT.NONE, scene)
-                : new Viewer3DPanel(split, SWT.NONE, scene, factory);
-        sceneGraph.setCameraReset(viewer::resetView);
-        sceneGraph.setCameraFit(viewer::fitAll);
-        sceneGraph.setCameraFitSelection(viewer::fitSelection);
-        split.setWeights(new int[] {35, 65});
+                ? new Viewer3DPanel(canvasArea, SWT.NONE, scene)
+                : new Viewer3DPanel(canvasArea, SWT.NONE, scene, factory);
+        controls = new SceneControlsPanel(canvasArea, SWT.NONE, scene);
+        controls.setLayoutData(OverlayData.topLeft());
+        // A child created after the canvas is still behind it in the z-order on Windows, which leaves
+        // the controls invisible: they are there, laid out, and never painted. moveAbove(null) puts a
+        // control on top of all its siblings.
+        controls.moveAbove(null);
+
+        controls.setCameraReset(viewer::resetView);
+        controls.setCameraFit(viewer::fitAll);
+        controls.setCameraFitSelection(viewer::fitSelection);
+        split.setWeights(SASH_WEIGHTS.clone());
     }
 
-    /** Creates the split view with the default style. */
+    /** Creates the view with the default style. */
     public VoyagerView(Composite parent, RenderScene scene) {
         this(parent, SWT.NONE, scene);
     }
 
-    /** Creates the split view with the default style and a chosen renderer. */
+    /** Creates the view with the default style and a chosen renderer. */
     public VoyagerView(Composite parent, RenderScene scene, RendererFactory factory) {
         this(parent, SWT.NONE, scene, factory);
     }
 
-    /** The scene being shown by both halves. */
+    /** The scene being shown by all three parts. */
     public RenderScene scene() {
         return sceneGraph.scene();
     }
 
-    /** The tree half, for a host that wants to add its own controls to it. */
+    /** The tree part, for a host that wants it in a different layout. */
     public SceneGraphPanel sceneGraph() {
         return sceneGraph;
     }
 
-    /** The 3D half, for a host that wants to drive the camera or the draw options. */
+    /** The controls part, for a host that wants them somewhere else. */
+    public SceneControlsPanel controls() {
+        return controls;
+    }
+
+    /** The 3D part, for a host that wants to drive the camera or the draw options. */
     public Viewer3DPanel viewer() {
         return viewer;
     }
 
     /**
-     * Shows a different scene in both halves.
+     * Hides or shows the floated controls.
      *
-     * <p>The tree and the drawing widget are pointed at the new scene together, which is the whole
-     * point: the two halves only agree with each other because they share one scene, and a host that
-     * swapped one without the other would be left with a tree of the previous part. The widgets, the
+     * <p>Hiding them neither costs the canvas anything nor gains it anything — the canvas already owns
+     * every pixel of the area — so this is only about getting them out of the way of the geometry
+     * behind them.</p>
+     *
+     * @param show {@code true} to show the controls
+     */
+    public void showControls(boolean show) {
+        controls.setVisible(show);
+        requestLayout();
+    }
+
+    /**
+     * Shows a different scene in all three parts.
+     *
+     * <p>The tree, the controls and the drawing widget are pointed at the new scene together, which is
+     * the whole point: the parts only agree with each other because they share one scene, and a host
+     * that swapped one without the others would be left showing a mix of two files. The widgets, the
      * layout and the OpenGL context all stay as they are, so opening another file costs a geometry
-     * upload rather than a rebuilt view. The camera starts fresh, since a pose chosen to frame the
-     * old part says nothing about the new one.</p>
+     * upload rather than a rebuilt view. The camera starts fresh, since a pose chosen to frame the old
+     * part says nothing about the new one.</p>
      *
      * @param scene the scene to show from now on
      */
     public void setScene(RenderScene scene) {
         RenderScene next = java.util.Objects.requireNonNull(scene, "scene");
         sceneGraph.setScene(next);
+        controls.setScene(next);
         viewer.setScene(next);
     }
 }

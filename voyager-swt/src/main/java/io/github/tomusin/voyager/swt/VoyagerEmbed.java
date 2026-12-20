@@ -30,9 +30,9 @@ import io.github.tomusin.voyager.core.render.Viewport;
  * The one object a host holds when it embeds the viewer.
  *
  * <p>
- * It keeps the three things that would otherwise have to be wired by hand in step: the scene, the
- * drawing widget and the tree. Everything else is reached through those objects directly, which is
- * the point — this class owns the wiring, not the API surface.
+ * It keeps the things that would otherwise have to be wired by hand in step: the scene, the drawing
+ * widget, the tree and the controls. Everything else is reached through those objects directly, which
+ * is the point — this class owns the wiring, not the API surface.
  * </p>
  *
  * <pre>{@code
@@ -180,7 +180,7 @@ public final class VoyagerEmbed implements AutoCloseable {
     }
 
     /**
-     * The whole surface: tree and drawing widget in their split pane.
+     * The whole surface: tree, controls and drawing widget.
      *
      * @return the widgets
      */
@@ -204,6 +204,18 @@ public final class VoyagerEmbed implements AutoCloseable {
      */
     public SceneGraphPanel sceneGraph() {
         return view.sceneGraph();
+    }
+
+    /**
+     * The controls on their own: the buttons, sliders and pickers that act on the selection.
+     *
+     * <p>A host that keeps its own command bar can hide these ({@link #showControls(boolean)}) and call
+     * the same scene methods here, or place the panel in a part of its own.</p>
+     *
+     * @return the controls
+     */
+    public SceneControlsPanel controls() {
+        return view.controls();
     }
 
     /**
@@ -254,6 +266,15 @@ public final class VoyagerEmbed implements AutoCloseable {
     public void showSceneGraph(boolean show) {
         view.sceneGraph().setVisible(show);
         view.requestLayout();
+    }
+
+    /**
+     * Hides or shows the controls that float over the drawing widget.
+     *
+     * @param show {@code true} to show the controls
+     */
+    public void showControls(boolean show) {
+        view.showControls(show);
     }
 
     // ---------------------------------------------------------------- camera

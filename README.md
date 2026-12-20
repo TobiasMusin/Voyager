@@ -142,7 +142,7 @@ On Linux or macOS, use POSIX paths in the same command.
 
 The viewer starts with a grey Blinn-Phong material and directional light. Rendered shapes retain their JT node identity, so selection and visibility apply to individual nodes rather than the full model.
 
-The viewer also opens a **JT Scene Graph** control window. Select a node in the expandable tree to highlight its geometry; use **Toggle Visibility** to hide/show a node and its rendered descendants. Hover a node to inspect its parsed metadata and attributes for debugging.
+The window has three parts: the **scene tree** on the left, the **render canvas** on the right, and the **controls** floated over the top-left of the canvas. Select a node in the expandable tree to highlight its geometry; use **Toggle visibility** to hide/show a node and its rendered descendants. Hover a node to inspect its parsed metadata and attributes for debugging. The controls fold into more rows as the window narrows, so nothing is ever cut off.
 
 Viewer controls:
 
@@ -282,7 +282,7 @@ try (VoyagerEmbed embed = VoyagerEmbed.open(parentComposite, SWT.NONE, path)) {
 `VoyagerEmbed.forScene(parent, style, scene)` takes a scene the host built itself, and `close()`
 throws the widgets away — the renderer goes with them, the scene stays alive for the host.
 
-the two halves are one split pane, and the embed is that pane:
+the three parts are one split pane, and the embed is that pane:
 
 ```java
 RenderScene scene = RenderScene.fromSession(SceneSession.of(JtFile.open(path)));
@@ -291,22 +291,39 @@ VoyagerView view = new VoyagerView(parentComposite, SWT.NONE, scene);
 
 that is the whole integration. the tree on the left and the renderer on the right already agree with
 each other: clicking geometry selects the row, selecting the row highlights the geometry, and the
-panel's `Reset camera` and `Fit all` buttons reframe the view's camera.
+controls floated over the canvas act on whatever is selected and reframe the view's camera.
+`view.showControls(false)` gets them out of the way; the canvas keeps every pixel either way.
 
 to arrange them differently — a tree in one view and the 3d view in another, or the renderer in a
-dialog — build the two panels over the same scene:
+dialog — build the three panels over the same scene:
 
 ```java
 SceneGraphPanel graph = new SceneGraphPanel(treeSite, SWT.NONE, scene);
 Viewer3DPanel viewer = new Viewer3DPanel(editorSite, SWT.NONE, scene);
-graph.setCameraReset(viewer::resetView);
-graph.setCameraFit(viewer::fitAll);
+SceneControlsPanel controls = new SceneControlsPanel(controlSite, SWT.NONE, scene);
+controls.setCameraReset(viewer::resetView);
+controls.setCameraFit(viewer::fitAll);
+controls.setCameraFitSelection(viewer::fitSelection);
 ```
 
-the scene is what keeps them in step, not the widgets, so only the two camera calls have to be wired
-by hand. a host that changes the scene itself is heard by both panels automatically; if it edits the
+the scene is what keeps them in step, not the widgets, so only the three camera calls have to be wired
+by hand. a host that changes the scene itself is heard by all three parts automatically; if it edits the
 `SceneSession` directly instead of going through `RenderScene`, it announces that with
 `scene.announce(new RenderScene.Change(...))`.
+
+to float the controls over the renderer rather than giving them a strip of their own, put both in one
+composite with `OverlayLayout`: the child without layout data fills the area, the others are pinned to
+a corner and asked for their size with the area's width as the hint, which is what folds a long row of
+controls into rows that fit.
+
+```java
+Composite area = new Composite(site, SWT.NONE);
+area.setLayout(new OverlayLayout());
+Viewer3DPanel viewer = new Viewer3DPanel(area, SWT.NONE, scene);
+SceneControlsPanel controls = new SceneControlsPanel(area, SWT.NONE, scene);
+controls.setLayoutData(OverlayData.topLeft());
+controls.moveAbove(null); // on Windows a later child is still behind an earlier one
+```
 
 some cad files are modelled upside down for a y-up viewer: they carry no upright matrix and no origin
 tree, so the geometry is only correct once it is turned. that is a statement about the model, not the
@@ -318,8 +335,8 @@ scene.setUpAxis(RenderScene.UpAxis.NEGATIVE_Y); // or scene.flipUpsideDown()
 
 the orientation is composed into the transform used for drawing, bounds and picking, so the tree, the
 highlight and `Fit all` all follow it. `fileDisplayTransform()` and the saved session stay faithful to
-the file, so a flip never leaks into an export. both panels and the `View` menu expose the choice, and
-they stay in step because they read it back from the scene.
+the file, so a flip never leaks into an export. the controls and the `View` menu both expose the
+choice, and they stay in step because they read it back from the scene.
 
 saving and exporting stay the host's business — it has its own dialogs and commands — but the rules
 behind them are in `core` so a host does not have to re-derive them: `SceneFiles.write(session, target)`
@@ -400,13 +417,13 @@ a colour is scene state too, and deliberately **not** an edit. `scene.setMateria
 is the colour a renderer should draw with, `clearMaterial(node)` lets the file's colour back in and
 `clearAllMaterials()` drops every override at once. `materialOverrideCount()` says how many are in
 place. An override does not travel down to the children: a file that colours each part individually
-would be wiped by one repaint of the assembly, so the tree's **Whole subtree** tick is how a person
+would be wiped by one repaint of the assembly, so the controls' **Whole subtree** tick is how a person
 asks for that. Because a colour is not an edit, `resetSelected()` and `discardAllEdits()` leave it
 alone, and it never shows up in `editCount()` or in an export of the edits.
 
 `setMaterial` on a group announces one `Change` of kind `MATERIAL` rather than one per element, and
 setting the colour a node already wears announces nothing. A node from another scene is refused rather
-than silently ignored. In the SWT widgets the scene graph panel has a **Colour** row: a swatch of what
+than silently ignored. In the SWT widgets the controls panel has a **Colour** row: a swatch of what
 the selection is currently drawing with, **Colour...** for the system picker, **Reset colour**, and the
 subtree tick. The embed mirrors all of it as `setMaterial`, `setMaterialOnSelection`, `materialFor`,
 `clearMaterial` and `clearAllMaterials`, each of which asks for a redraw.
