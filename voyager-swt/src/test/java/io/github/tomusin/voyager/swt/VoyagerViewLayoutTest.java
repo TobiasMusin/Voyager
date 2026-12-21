@@ -204,18 +204,20 @@ class VoyagerViewLayoutTest {
     }
 
     /** How many rows of children the controls are showing: children are laid out left to right, so a new
-     * row starts wherever the next child begins again at the left. */
+     * row starts wherever the next child begins again at the left. The y of a child cannot be used, because
+     * a row is centred on its tallest control — a picture button beside a combo sits higher than that combo
+     * without being on a row of its own. */
     private static int rowsIn(Composite controls) {
         int rows = 0;
-        int top = Integer.MIN_VALUE;
+        int left = Integer.MIN_VALUE;
         for (Control child : controls.getChildren()) {
             if (!child.getVisible()) {
                 continue;
             }
-            if (child.getBounds().y != top) {
+            if (child.getBounds().x <= left) {
                 rows++;
-                top = child.getBounds().y;
             }
+            left = child.getBounds().x;
         }
         return rows;
     }

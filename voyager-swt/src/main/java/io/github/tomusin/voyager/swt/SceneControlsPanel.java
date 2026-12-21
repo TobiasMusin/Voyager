@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.function.Consumer;
 
 import org.eclipse.swt.SWT;
+import org.eclipse.swt.accessibility.AccessibleListener;
 import org.eclipse.swt.graphics.Color;
 import org.eclipse.swt.graphics.RGB;
 import org.eclipse.swt.layout.RowData;
@@ -23,6 +24,7 @@ import io.github.tomusin.voyager.core.Units;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.render.AntiAliasing;
+import io.github.tomusin.voyager.swt.ViewerIcons.Glyph;
 
 /**
  * The controls that act on the selection, as a widget of their own.
@@ -86,6 +88,9 @@ public final class SceneControlsPanel extends Composite {
     private boolean applyingGrid;
     /** The interaction modes as one radio button each, in {@link RenderScene.InteractionMode}'s order. */
     private Button[] modeButtons;
+
+    /** The pictures on this panel's buttons: made once, shared, freed with the panel. */
+    private final ViewerIcons icons;
     private Slider spread;
     private Label spreadValue;
     private Button spreadAll;
@@ -113,6 +118,7 @@ public final class SceneControlsPanel extends Composite {
     public SceneControlsPanel(Composite parent, int style, RenderScene scene) {
         super(parent, style);
         this.scene = java.util.Objects.requireNonNull(scene, "scene");
+        this.icons = new ViewerIcons(getDisplay());
 
         RowLayout rows = new RowLayout(SWT.HORIZONTAL);
         rows.wrap = true;
@@ -170,42 +176,45 @@ public final class SceneControlsPanel extends Composite {
     // ---------------------------------------------------------------- the rows
 
     private void createActions() {
-        Button visibility = new Button(this, SWT.PUSH);
-        visibility.setText("Toggle visibility");
+        Button visibility = push(Glyph.EYE, "Show or hide the selected elements (H)", "Visible");
         visibility.addListener(SWT.Selection, event -> scene.toggleSelectedVisibility());
 
-        Button resetNode = new Button(this, SWT.PUSH);
-        resetNode.setText("Reset node");
+        Button resetNode = push(Glyph.RESET,
+                "Put the selected elements back the way the file had them (R)", "Reset");
         resetNode.addListener(SWT.Selection, event -> scene.resetSelected());
 
-        Button resetAll = new Button(this, SWT.PUSH);
-        resetAll.setText("Discard all edits");
+        Button resetAll = push(Glyph.DISCARD, "Undo every edit made to the whole scene",
+                "Discard all");
         resetAll.addListener(SWT.Selection, event -> scene.discardAllEdits());
 
-        Button resetCamera = new Button(this, SWT.PUSH);
-        resetCamera.setText("Reset camera");
+        separator();
+
+        Button resetCamera = push(Glyph.CAMERA,
+                "Look straight at the part from the front, at the distance it was framed at",
+                "Reset camera");
         resetCamera.addListener(SWT.Selection, event -> {
             if (cameraReset != null) {
                 cameraReset.run();
             }
         });
 
-        Button fitAll = new Button(this, SWT.PUSH);
-        fitAll.setText("Fit all");
+        Button fitAll = push(Glyph.FIT_ALL, "Move in until the whole part fills the view (F)",
+                "Fit all");
         fitAll.addListener(SWT.Selection, event -> {
             if (cameraFit != null) {
                 cameraFit.run();
             }
         });
 
-        Button fitSelection = new Button(this, SWT.PUSH);
-        fitSelection.setText("Fit selection");
-        fitSelection.setToolTipText("Move in until the selected node fills the view (T)");
+        Button fitSelection = push(Glyph.FIT_SELECTION,
+                "Move in until the selected node fills the view (T)", "Fit selection");
         fitSelection.addListener(SWT.Selection, event -> {
             if (cameraFitSelection != null) {
                 cameraFitSelection.run();
             }
         });
+
+        separator();
 
         // A file says how its parts sit relative to each other, not which way the thing being modelled
         // stands, so the viewer has to be told. Both controls turn the scene rather than the camera, so
@@ -229,9 +238,7 @@ public final class SceneControlsPanel extends Composite {
             }
         });
 
-        Button flip = new Button(this, SWT.PUSH);
-        flip.setText("Flip upside down");
-        flip.setToolTipText("Turn the model over, whichever way up it was set");
+        Button flip = push(Glyph.FLIP, "Turn the model over, whichever way up it was set", "Flip");
         flip.addListener(SWT.Selection, event -> {
             scene.flipUpsideDown();
             selectUpAxis();
@@ -286,12 +293,15 @@ public final class SceneControlsPanel extends Composite {
         // tick only mirrors that.
         groundGrid = new Button(this, SWT.CHECK);
         groundGrid.setText("Ground grid");
+        groundGrid.setImage(icons.image(Glyph.GRID));
         groundGrid.setToolTipText("The measuring grid on the floor under the part");
         groundGrid.addListener(SWT.Selection, event -> {
             if (groundGridSink != null && !applyingGrid) {
                 groundGridSink.accept(groundGrid.getSelection());
             }
         });
+
+        separator();
     }
 
     /**
@@ -310,6 +320,11 @@ public final class SceneControlsPanel extends Composite {
             RenderScene.InteractionMode mode = modes[i];
             Button radio = new Button(this, SWT.RADIO);
             radio.setText(mode.label());
+            radio.setImage(icons.image(switch (mode) {
+                case SELECT -> Glyph.CURSOR;
+                case TRANSLATE -> Glyph.MOVE;
+                case SCALE -> Glyph.SCALE;
+            }));
             radio.setToolTipText(switch (mode) {
                 case SELECT -> "Click selects parts; the mouse only moves the camera.";
                 case TRANSLATE -> "Drag an arrow to move the selection along that axis.";
@@ -329,13 +344,26 @@ public final class SceneControlsPanel extends Composite {
         moveStep = new Combo(this, SWT.READ_ONLY);
         moveStep.setItems(MOVE_STEPS);
         moveStep.select(2);
-        for (String[] axis : new String[][] {{"-X", "-1", "0", "0"}, {"+X", "1", "0", "0"},
-                {"-Y", "0", "-1", "0"}, {"+Y", "0", "1", "0"}, {"-Z", "0", "0", "-1"},
-                {"+Z", "0", "0", "1"}}) {
+        for (String[] axis : new String[][] {{"X", "-1", "0", "0"}, {"X", "1", "0", "0"},
+                {"Y", "0", "-1", "0"}, {"Y", "0", "1", "0"}, {"Z", "0", "0", "-1"},
+                {"Z", "0", "0", "1"}}) {
+            char richtung = axis[0].charAt(0);
+            boolean vorwaerts = !axis[1].startsWith("-") && !axis[2].startsWith("-")
+                    && !axis[3].startsWith("-");
+            RGB farbe = ViewerIcons.achse(richtung);
             Button button = new Button(this, SWT.PUSH);
-            button.setText(axis[0]);
+            // The word is left off on purpose: the arrow points the way and is painted in
+            // the axis's own colour, the same red, green and blue as the gizmo in the view.
+            // What the button does is still spoken, so a screen reader hears "+X".
+            button.setImage(vorwaerts ? icons.image(Glyph.ARROW, farbe)
+                    : icons.imageDown(Glyph.ARROW, farbe));
+            button.setToolTipText("Move the selection " + (vorwaerts ? "+" : "-") + richtung
+                    + " by one step");
+            named(button, (vorwaerts ? "+" : "-") + richtung);
             button.addListener(SWT.Selection, event -> nudge(axis));
         }
+
+        separator();
     }
 
     private void createSpreadRow() {
@@ -353,9 +381,7 @@ public final class SceneControlsPanel extends Composite {
         });
         spreadValue = new Label(this, SWT.NONE);
 
-        Button spreadReset = new Button(this, SWT.PUSH);
-        spreadReset.setText("Collapse");
-        spreadReset.setToolTipText("Undo the spread");
+        Button spreadReset = push(Glyph.COLLAPSE, "Undo the spread", "Collapse");
         spreadReset.addListener(SWT.Selection, event -> {
             spread.setSelection(0);
             applySpread(0.0f);
@@ -378,14 +404,13 @@ public final class SceneControlsPanel extends Composite {
         swatchData.height = 16;
         colourSwatch.setLayoutData(swatchData);
 
-        Button pickColour = new Button(this, SWT.PUSH);
-        pickColour.setText("Colour...");
-        pickColour.setToolTipText("Repaint the selected elements; the file's own colour comes back with reset");
+        Button pickColour = push(Glyph.DROPLET,
+                "Repaint the selected elements; the file's own colour comes back with reset",
+                "Colour");
         pickColour.addListener(SWT.Selection, event -> chooseColour());
 
-        Button clearColour = new Button(this, SWT.PUSH);
-        clearColour.setText("Reset colour");
-        clearColour.setToolTipText("Let the colour the file carries show through again");
+        Button clearColour = push(Glyph.RESET,
+                "Let the colour the file carries show through again", "Reset colour");
         clearColour.addListener(SWT.Selection, event -> resetColour());
 
         colourSubtree = new Button(this, SWT.CHECK);
@@ -703,6 +728,58 @@ public final class SceneControlsPanel extends Composite {
 
     private void onDispose(Event event) {
         scene.removeListener(changeListener);
+        icons.dispose();
         swatchColor = null;
+    }
+
+    // ---------------------------------------------------------------- Knöpfe
+
+    /**
+     * A push button with a picture and a word.
+     *
+     * <p>The word is kept rather than traded for the picture alone: a picture of a camera
+     * could be a screenshot, and the tooltip only appears once the mouse is already over
+     * the button. What shrinks is the wording, not the meaning — "Reset camera" becomes
+     * "Camera" because the camera glyph has already said the rest.</p>
+     */
+    /**
+     * A picture-only push button.
+     *
+     * <p>The word is left off on purpose: a row of these is read as shapes long before it is read as
+     * words, and the shapes are the same ones the rest of the viewer uses. The name is still there for
+     * anything that cannot see, and the tooltip spells out what the button does.</p>
+     */
+    private Button push(Glyph glyph, String hilfe, String name) {
+        Button button = new Button(this, SWT.PUSH);
+        button.setImage(icons.image(glyph));
+        button.setToolTipText(hilfe);
+        named(button, name);
+        return button;
+    }
+
+    /**
+     * Gives a picture-only control a name a screen reader can speak.
+     *
+     * <p>A button with no text has nothing for accessibility to read, so the "+X" that the
+     * arrow used to spell out would simply be gone. SWT answers that question through a
+     * listener rather than a setter.</p>
+     */
+    private static void named(Button button, String name) {
+        button.getAccessible().addAccessibleListener(AccessibleListener.getNameAdapter(event -> {
+            if (event.result == null || event.result.isEmpty()) {
+                event.result = name;
+            }
+        }));
+    }
+
+    /**
+     * A vertical rule between the groups of controls, so the eye sorts them before the
+     * brain has read a word.
+     */
+    private void separator() {
+        Label rule = new Label(this, SWT.SEPARATOR);
+        RowData data = new RowData();
+        data.height = icons.size() + 10;
+        rule.setLayoutData(data);
     }
 }
