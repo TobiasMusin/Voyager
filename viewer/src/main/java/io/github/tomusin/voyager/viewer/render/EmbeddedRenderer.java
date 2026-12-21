@@ -209,6 +209,20 @@ final class EmbeddedRenderer implements RendererHandle {
         renderer.fitSelection(camera, scene.selectedNode());
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>The pivot is carried to the selection here, which is what makes this differ from
+     * {@link #fitSelection()}: the part is framed by its own size and lands in the middle of the
+     * window. As with the other fits, the camera is told the scene's box first, so a scene that was
+     * rescaled or turned since the last frame is fitted at its new size.</p>
+     */
+    @Override
+    public void flyTo() {
+        frameScene();
+        renderer.flyTo(camera, scene.selectedNode());
+    }
+
     @Override
     public void fitVisible() {
         // The camera is told the whole scene's size, because the depth range and the conversion between

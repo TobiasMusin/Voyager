@@ -203,6 +203,9 @@ public final class Camera {
      *               alone, because there is no window to fit into
      */
     public void fitAll(float aspect) {
+        if (!canFit(aspect)) {
+            return;
+        }
         // Look at the box the geometry actually occupies, not at wherever the pivot happens to be.
         // Panning and cursor-anchored zooming slide the pivot across the scene, and a fit that left it
         // where the last gesture abandoned it would size a window around the part while the camera went
@@ -249,6 +252,45 @@ public final class Camera {
     }
 
     /**
+     * Move the camera so it looks straight at one box and that box fills the viewport.
+     *
+     * <p>This is the "fly to" of every CAD viewer, and the difference from {@link #fitAround(float,
+     * float, float, float, float, float, float)} is the whole point of it: a fit of the selection that
+     * keeps the pivot leaves a part far from the middle of the assembly small in the picture, because
+     * the sphere that holds it also has to hold the circle it sweeps while the view turns. Here the
+     * pivot is carried to the box, so the part is framed by its own size and lands in the middle of
+     * the window. The orientation is left alone, so the part does not spin while it is approached —
+     * whoever asked for it keeps the angle they were looking at it from.</p>
+     *
+     * <p>Because the eye is derived from the pivot, moving the pivot slides the eye with it: the view
+     * direction never changes, and the part travels to the centre of the picture rather than the
+     * camera swinging around to find it.</p>
+     *
+     * <p>As with the other fits, the box is measured by the sphere that holds it, so the framing holds
+     * through any orbit that follows.</p>
+     *
+     * @param aspect viewport width divided by its height; at or below zero leaves the camera alone
+     */
+    public void focusOn(float cx, float cy, float cz, float sizeX, float sizeY, float sizeZ,
+            float aspect) {
+        if (!canFit(aspect)) {
+            return; // the whole gesture is skipped, pivot included, so the camera is left as it was
+        }
+        pivotX = cx;
+        pivotY = cy;
+        pivotZ = cz;
+        fit(cx, cy, cz, cx, cy, cz, sizeX, sizeY, sizeZ, aspect);
+    }
+
+    /**
+     * Whether a fit can be measured at all: there has to be a window to fit into and a scene whose size
+     * the distance can be expressed in.
+     */
+    private boolean canFit(float aspect) {
+        return aspect > 0.0f && extent > 0.0f;
+    }
+
+    /**
      * @param cx    what to look at
      * @param cy    what to look at
      * @param cz    what to look at
@@ -262,7 +304,7 @@ public final class Camera {
      */
     private void fit(float cx, float cy, float cz, float boxX, float boxY, float boxZ,
             float sizeX, float sizeY, float sizeZ, float aspect) {
-        if (aspect <= 0.0f || extent <= 0.0f) {
+        if (!canFit(aspect)) {
             return; // nothing framed, or no viewport to fit against
         }
 

@@ -156,6 +156,10 @@ class Viewer3DPanelRedrawTest {
         }
 
         @Override
+        public void flyTo() {
+        }
+
+        @Override
         public void fitVisible() {
         }
 

@@ -1,6 +1,7 @@
 package io.github.tomusin.voyager.core.hub;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -788,6 +789,47 @@ public final class RenderScene {
         }
         for (RenderSceneNode node : selection) {
             node.setVisible(visible);
+        }
+    }
+
+    /**
+     * Shows {@code nodes} and hides everything else in the scene.
+     *
+     * <p>"Isolate this part" is the question people actually ask: an assembly of two thousand pieces
+     * is unreadable, and switching the other nineteen hundred off by hand is not a gesture anyone
+     * performs. The selection is the natural subject of the sentence, so the menu item that reads
+     * "hide all others" calls this with it.</p>
+     *
+     * <p>Two rules make the result predictable. A node stays visible if it is in {@code nodes} or if
+     * any ancestor is, because a part whose assembly has been hidden cannot be drawn — the draw list
+     * prunes a hidden subtree — so hiding an ancestor of what was asked for would answer the request
+     * with an empty canvas. And a node already hidden stays hidden: this reveals what the caller
+     * asked for and switches off the rest, it does not resurrect parts somebody switched off earlier,
+     * which is why it never calls {@code setVisible(true)} on anything.</p>
+     *
+     * <p>Nothing is undoable as a single step, and none of it needs to be: visibility is scene state
+     * rather than an edit to the file, so {@link #discardAllEdits()} deliberately leaves it alone and
+     * the tree's own checkboxes are the way back.</p>
+     *
+     * @param nodes the nodes to keep; {@code null} and empty both hide every geometry node, which is
+     *              what a caller with no selection means when it asks to isolate the selection
+     */
+    public synchronized void hideAllExcept(Collection<? extends RenderSceneNode> nodes) {
+        Set<RenderSceneNode> keep = new HashSet<>();
+        if (nodes != null) {
+            for (RenderSceneNode node : nodes) {
+                for (RenderSceneNode walk = node; walk != null; walk = walk.parent()) {
+                    keep.add(walk);
+                }
+            }
+        }
+        for (RenderSceneNode node : nodes()) {
+            // visible() already answers false for anything under a hidden ancestor, so skipping those
+            // both keeps the edits to the nodes that really change and leaves a subtree somebody hid
+            // earlier exactly as they left it.
+            if (!keep.contains(node) && node.visible()) {
+                node.setVisible(false);
+            }
         }
     }
 
@@ -1625,13 +1667,13 @@ public final class RenderScene {
 
     /**
      * The travel one explosion step gives each node: the direction it sits away from the centre of the
-     * group, scaled by the spacing of the group. Measured in the space the scene draws in;
-     * {@link #nodeAxisUnit} turns it into the space an edit delta is stored in.
+     * group, scaled by the spacing of the group. {@link #sceneShift} turns that travel, measured in the
+     * space the scene draws in, into the edit delta stored on the node.
      *
-     * <p>Spacing is measured as the smallest gap between any two parts, which is the distance a person
-     * perceives as "how close these are". A group of one part has no gap to measure, and a part sitting
-     * exactly at the centre has no direction to move in; both fall back to a tenth of the group's own
-     * size, so a lone part still separates from its neighbours by a visible amount.</p>
+     * <p>Spacing is the larger of the gap a part typically has to its nearest neighbour and a tenth of
+     * the group's own size, so the spread is both right for the parts and always large enough to see.
+     * A part sitting exactly at the centre has no direction to move in and stays put; everything else
+     * opens around it.</p>
      */
     private static float[] explosionShift(List<RenderSceneNode> nodes, float factor) {
         int count = nodes.size();
@@ -1656,10 +1698,11 @@ public final class RenderScene {
         if (measured == 0) {
             return new float[count * 3];
         }
-        float spacing = smallestGap(boxes, count);
-        if (!(spacing > 0.0f)) {
-            spacing = 0.1f * Math.max(maxX - minX, Math.max(maxY - minY, maxZ - minZ));
-        }
+        // A spread has to read as an exploded view at a glance, so the gap the parts actually have is
+        // only the lower bound when it is generous: a group packed tighter than a tenth of its own size
+        // still opens by that tenth.
+        float extent = Math.max(maxX - minX, Math.max(maxY - minY, maxZ - minZ));
+        float spacing = Math.max(typicalNearestGap(boxes, count), 0.1f * extent);
         if (!(spacing > 0.0f)) {
             // Every part sits on one point: there is no arrangement to pull apart, and inventing a
             // direction would move the assembly rather than open it.
@@ -1690,22 +1733,36 @@ public final class RenderScene {
     }
 
     /**
-     * The smallest distance between two parts, discounting their own size.
+     * The gap a part of this group typically has to its closest neighbour: the median of the nearest
+     * gap of every part.
      *
-     * <p>Discounting matters: a stack of ten thin plates a millimetre apart and a pair of engines two
-     * metres apart should both open by an amount that looks right for them, so the measure is the gap
-     * between the surfaces rather than between the centres.</p>
+     * <p>Discounting size matters: a stack of ten thin plates a millimetre apart and a pair of engines
+     * two metres apart should both open by an amount that looks right for them, so the measure is the
+     * gap between the surfaces rather than between the centres.</p>
+     *
+     * <p>The median of the per-part nearest gaps, rather than the smallest gap in the whole group, is
+     * what makes the spread visible. A real assembly always contains one pair of faces that nearly
+     * touch — a washer resting on a flange, a clip snapped into a panel — and a spread measured by that
+     * single contact opens the whole assembly by a fraction of a millimetre, which is how an explode
+     * command comes to look as though it did nothing. The median asks the opposite question: how far is
+     * a part from the part nearest it, for a typical part? Overlapping parts have no positive gap, so
+     * they fall back to a tenth of their own size, which keeps a tightly packed group measurable.</p>
+     *
+     * <p>Cost is the {@code O(n²)} scan of the boxes, once when a spread is opened rather than on every
+     * slider step; a two-thousand-part assembly is a few million subtractions.</p>
      */
-    private static float smallestGap(DrawBounds[] boxes, int count) {
-        float smallest = Float.MAX_VALUE;
+    private static float typicalNearestGap(DrawBounds[] boxes, int count) {
+        float[] nearest = new float[count];
+        int measured = 0;
         for (int a = 0; a < count; a++) {
             DrawBounds first = boxes[a];
             if (first == null) {
                 continue;
             }
-            for (int b = a + 1; b < count; b++) {
+            float smallest = Float.MAX_VALUE;
+            for (int b = 0; b < count; b++) {
                 DrawBounds second = boxes[b];
-                if (second == null) {
+                if (b == a || second == null) {
                     continue;
                 }
                 float dx = first.centerX() - second.centerX();
@@ -1720,8 +1777,16 @@ public final class RenderScene {
                     smallest = gap;
                 }
             }
+            if (smallest != Float.MAX_VALUE) {
+                nearest[measured++] = smallest;
+            }
         }
-        return smallest == Float.MAX_VALUE ? 0.0f : smallest;
+        if (measured == 0) {
+            return 0.0f;
+        }
+        float[] gaps = measured == nearest.length ? nearest : Arrays.copyOf(nearest, measured);
+        Arrays.sort(gaps);
+        return gaps[gaps.length / 2];
     }
 
     /**

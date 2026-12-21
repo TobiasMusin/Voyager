@@ -156,6 +156,25 @@ public interface RendererHandle extends AutoCloseable {
     void fitSelection();
 
     /**
+     * Move in until the selected node fills the viewport <em>and</em> point the camera at it, carrying
+     * the point the camera orbits along the way.
+     *
+     * <p>{@link #fitSelection()} keeps the orbit centre where it is, which is what makes a zoom gesture
+     * feel stable: the scene grows around the point under the cursor. That is the wrong answer for
+     * "take me to this part" — an off-centre part stays framed by the circle it sweeps around the old
+     * centre, so it stays small and off to one side. This moves the orbit centre onto the part first,
+     * which lets it be framed by its own size and land in the middle of the window.</p>
+     *
+     * <p>The orientation is never changed: the eye travels with the pivot, so the view direction is
+     * exactly what it was. When nothing is selected this fits the whole scene, so the call is never a
+     * no-op the user has to guess at.</p>
+     *
+     * <p>Like the other fits, it is measured against the frame last drawn and does nothing before the
+     * first {@link #draw()}.</p>
+     */
+    void flyTo();
+
+    /**
      * Move in until everything that is currently visible fills the viewport, and look at that rather
      * than at the middle of the whole scene.
      *

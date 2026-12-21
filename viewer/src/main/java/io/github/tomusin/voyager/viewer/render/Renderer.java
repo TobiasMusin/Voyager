@@ -736,6 +736,31 @@ public final class Renderer implements AutoCloseable {
     }
 
     /**
+     * Move the camera in until one node and its subtree fill the viewport, and look at that node.
+     *
+     * <p>The pair to {@link #fitSelection(Camera, RenderSceneNode)}, and the difference is the pivot:
+     * a fit of the selection keeps the point the camera has been turning about, which leaves a part at
+     * the edge of a large assembly small, because the framing has to leave room for the wide circle it
+     * sweeps as the view turns. This carries the pivot to the part instead, so the part is framed by
+     * its own size and arrives in the middle of the picture. The orientation is untouched, so nothing
+     * spins on the way in.</p>
+     *
+     * <p>A null node, or one whose subtree holds no usable geometry, falls back to framing the whole
+     * scene. As with the other fits, this is measured against the frame last drawn, so before the first
+     * {@link #render} there is no viewport and nothing moves.</p>
+     */
+    public void flyTo(Camera camera, RenderSceneNode node) {
+        float aspect = viewportAspect();
+        DrawList.BoundingBox bounds = DrawList.boundsOf(node);
+        if (bounds.isEmpty()) {
+            camera.fitAll(aspect);
+            return;
+        }
+        camera.focusOn(bounds.centerX(), bounds.centerY(), bounds.centerZ(),
+                bounds.sizeX(), bounds.sizeY(), bounds.sizeZ(), aspect);
+    }
+
+    /**
      * The rectangle the frame last drawn was painted into.
      *
      * <p>{@link #viewportAspect()} is the number the maths needs; this is the number a host needs when

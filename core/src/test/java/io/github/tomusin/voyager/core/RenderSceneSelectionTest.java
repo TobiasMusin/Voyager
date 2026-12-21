@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -268,6 +270,35 @@ class RenderSceneSelectionTest {
     }
 
     @Test
+    void anExplosionOnARealAssemblyMovesThePartsFarEnoughToSee() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+        scene.setSelection(parts);
+
+        float[][] before = parts.stream().map(RenderSceneSelectionTest::centre).toArray(float[][]::new);
+        float span = 0.0f;
+        for (int a = 0; a < parts.size(); a++) {
+            for (int b = a + 1; b < parts.size(); b++) {
+                span = Math.max(span, distance(before[a], before[b]));
+            }
+        }
+
+        scene.explodeSelected();
+
+        float[] travel = new float[parts.size()];
+        for (int i = 0; i < parts.size(); i++) {
+            travel[i] = distance(before[i], centre(parts.get(i)));
+        }
+        Arrays.sort(travel);
+        float typical = travel[travel.length / 2];
+
+        assertTrue(typical >= 0.05f * span,
+                "a spread that moves a typical part by " + typical + " on an assembly " + span
+                        + " units across reads as doing nothing; the parts have to separate visibly");
+    }
+
+    @Test
     void draggingTheFactorBackAndForthDoesNotDrift() throws IOException {
         Fixture fixture = fixture();
         RenderScene scene = fixture.scene;
@@ -517,5 +548,111 @@ class RenderSceneSelectionTest {
         assertFalse(parts.get(2).visible());
         scene.setSelectedVisibility(true);
         assertTrue(parts.get(0).visible() && parts.get(1).visible() && parts.get(2).visible());
+    }
+
+    /**
+     * "Hide all others" is the gesture that makes a two-thousand-part assembly readable in one click.
+     * The kept part has to stay drawable, which means every assembly above it has to stay switched on:
+     * a draw list prunes a hidden subtree, so hiding an ancestor would answer the request with an
+     * empty canvas.
+     */
+    @Test
+    void isolatingOnePartHidesEveryOtherPartAndKeepsItsOwnAssembliesOn() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+        RenderSceneNode kept = parts.get(parts.size() / 2);
+
+        scene.hideAllExcept(List.of(kept));
+
+        assertTrue(kept.visible(), "the part asked for was hidden");
+        for (RenderSceneNode walk = kept.parent(); walk != null; walk = walk.parent()) {
+            assertTrue(walk.visible(), "an assembly above the kept part was hidden, which would prune it");
+        }
+        for (RenderSceneNode part : parts) {
+            if (part != kept) {
+                assertFalse(part.visible(), "a part that was not asked for stayed visible: " + part.name());
+            }
+        }
+        assertEquals(List.of(kept), scene.visibleGeometryNodes(),
+                "the draw list still holds something other than the isolated part");
+    }
+
+    /**
+     * A multi-selection is isolated as a group, which is what a person who picked three brackets and
+     * asked to see them expects.
+     */
+    @Test
+    void isolatingASelectionKeepsEveryPartOfIt() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+        List<RenderSceneNode> kept = List.of(parts.get(0), parts.get(3), parts.get(6));
+
+        scene.hideAllExcept(kept);
+
+        assertEquals(kept, scene.visibleGeometryNodes());
+    }
+
+    /**
+     * A menu item is only useful when it never leaves the user guessing. With nothing selected, "hide
+     * all others" has no subject, and the honest answer is an empty scene rather than a silent no-op
+     * that looks like a broken button.
+     */
+    @Test
+    void isolatingAnEmptySelectionHidesEveryPart() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+
+        scene.hideAllExcept(List.of());
+
+        assertEquals(List.of(), scene.visibleGeometryNodes());
+        scene.hideAllExcept((Collection<RenderSceneNode>) null);
+        assertEquals(List.of(), scene.visibleGeometryNodes());
+    }
+
+    /**
+     * Isolating reveals what was asked for and switches off the rest; it is not "show everything then
+     * hide the rest". A part somebody had already switched off has to stay off, or the gesture quietly
+     * undoes their work.
+     */
+    @Test
+    void isolatingAPartLeavesPartsThatWereAlreadyHiddenHidden() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+        RenderSceneNode hiddenFirst = parts.get(parts.size() - 1);
+        hiddenFirst.setVisible(false);
+
+        scene.hideAllExcept(List.of(parts.get(0)));
+
+        assertFalse(hiddenFirst.visible(), "isolating another part brought a hidden part back");
+        assertTrue(parts.get(0).visible());
+
+        int editsAfterIsolating = scene.editCount();
+        scene.hideAllExcept(List.of(parts.get(0)));
+        assertEquals(editsAfterIsolating, scene.editCount(),
+                "isolating twice wrote edits for parts that were already hidden");
+    }
+
+    /**
+     * The tree and the canvas both listen rather than poll, so an isolation that announced nothing
+     * would leave the tree's checkboxes ticked while the picture went blank.
+     */
+    @Test
+    void isolatingAnnouncesAVisibilityChangeForEveryPartItSwitchedOff() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        List<RenderSceneNode> parts = geometryOf(scene);
+
+        scene.hideAllExcept(List.of(parts.get(0)));
+
+        List<RenderSceneNode> announced = fixture.changes.stream()
+                .filter(change -> change.kind() == Change.Kind.VISIBILITY)
+                .map(Change::node)
+                .toList();
+        assertFalse(announced.isEmpty(), "hiding the rest of the scene announced nothing");
+        assertTrue(announced.stream().noneMatch(parts.get(0)::equals),
+                "the kept part was reported as a visibility change");
     }
 }

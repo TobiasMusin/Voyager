@@ -388,6 +388,17 @@ public final class VoyagerEmbed implements AutoCloseable {
     }
 
     /**
+     * Moves in on the selection and looks at it, carrying the orbit centre with the camera.
+     *
+     * <p>{@link #fitSelection()} keeps the orbit where it is, so an off-centre part stays small and to
+     * one side. This is the "take me there" version: the part is framed by its own size and lands in
+     * the middle of the canvas. With nothing selected this frames the whole scene.</p>
+     */
+    public void flyTo() {
+        view.viewer().flyTo();
+    }
+
+    /**
      * Frames the geometry that is switched on, which is what a host means by "show me the part".
      *
      * <p>{@link #fitAll()} sizes the view for everything that was loaded, hidden hardware included, so

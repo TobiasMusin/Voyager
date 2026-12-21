@@ -113,6 +113,11 @@ class Viewer3DPanelFitTest {
         }
 
         @Override
+        public void flyTo() {
+            note("flyTo");
+        }
+
+        @Override
         public void fitVisible() {
             note("fitVisible");
         }

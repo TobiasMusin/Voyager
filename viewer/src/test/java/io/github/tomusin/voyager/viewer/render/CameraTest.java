@@ -848,6 +848,127 @@ class CameraTest {
     }
 
     /**
+     * A fly-to is a fit that also looks at the part, so the pivot has to end up on it. The angles and
+     * the scene's scale are untouched: whoever asked to be taken to a part expects to keep the angle
+     * they were looking at it from, and a fit that rescaled the scene would change what every later
+     * gesture means.
+     */
+    @Test
+    void flyingToASelectionCarriesThePivotOntoIt() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 100.0f, 100.0f, 40.0f, 20.0f);
+        camera.rotateBy(18.0f, -64.0f);
+        float before = camera.zoom();
+
+        camera.focusOn(12.0f, -6.0f, 3.0f, 8.0f, 8.0f, 8.0f, 1.6f);
+
+        assertEquals(12.0f, camera.pivotX());
+        assertEquals(-6.0f, camera.pivotY());
+        assertEquals(3.0f, camera.pivotZ());
+        assertEquals(Camera.DEFAULT_ROTATION_X + 18.0f, camera.rotationX());
+        assertEquals(Camera.DEFAULT_ROTATION_Y - 64.0f, camera.rotationY());
+        assertEquals(100.0f, camera.extent(), "a fly-to must not rescale the scene");
+        assertTrue(camera.zoom() < before, "a fly-to onto a small box has to move in");
+    }
+
+    /**
+     * The difference between a fly-to and a zoom-to-selection is worth a number: a part far from the
+     * old pivot is framed by the wide circle it sweeps as the view turns, so it stays a thumbnail. The
+     * fly-to frames the part by its own size instead, which is the whole reason the menu offers both.
+     */
+    @Test
+    void flyingToAnOffCentreSelectionMovesInFurtherThanFittingAroundTheOldPivot() {
+        Camera around = new Camera();
+        around.frame(0.0f, 0.0f, 0.0f, 100.0f, 100.0f, 40.0f, 20.0f);
+        around.fitAround(40.0f, 0.0f, 0.0f, 4.0f, 4.0f, 4.0f, 1.6f);
+
+        Camera flown = new Camera();
+        flown.frame(0.0f, 0.0f, 0.0f, 100.0f, 100.0f, 40.0f, 20.0f);
+        flown.focusOn(40.0f, 0.0f, 0.0f, 4.0f, 4.0f, 4.0f, 1.6f);
+
+        assertTrue(flown.zoom() < around.zoom(),
+                "a fly-to left the part no larger than a fit that kept the old pivot: "
+                        + flown.zoom() + " against " + around.zoom());
+    }
+
+    /**
+     * A fly-to is usually the start of an inspection, so the framing has to survive the orbit that
+     * follows it. Checking the corners at several poses and window shapes is what catches a fit that
+     * measured the box from the camera's direction at the moment it was made and nowhere else.
+     */
+    @Test
+    void aFlownToSelectionStillFillsTheWindowAfterAnyRotation() {
+        for (float[] pose : new float[][] {{0.0f, 0.0f}, {25.0f, -35.0f}, {70.0f, 130.0f}}) {
+            for (float aspect : new float[] {0.6f, 1.0f, 2.2f}) {
+                Camera camera = new Camera();
+                camera.frame(0.0f, 0.0f, 0.0f, 100.0f, 100.0f, 40.0f, 20.0f);
+                camera.rotateBy(pose[0], pose[1]);
+                camera.focusOn(30.0f, 8.0f, -6.0f, 4.0f, 4.0f, 4.0f, aspect);
+                camera.rotateBy(37.0f, -105.0f);
+
+                Matrix4f clip = camera.projectionMatrix(new Matrix4f(), aspect)
+                        .mul(camera.viewMatrix(new Matrix4f()));
+                for (int corner = 0; corner < 8; corner++) {
+                    float x = 30.0f + ((corner & 1) == 0 ? -2.0f : 2.0f);
+                    float y = 8.0f + ((corner & 2) == 0 ? -2.0f : 2.0f);
+                    float z = -6.0f + ((corner & 4) == 0 ? -2.0f : 2.0f);
+                    org.joml.Vector4f p = clip.transform(new org.joml.Vector4f(x, y, z, 1.0f));
+                    assertTrue(p.w > 0.0f, "a flown-to selection landed behind the near plane at pose "
+                            + pose[0] + "," + pose[1]);
+                    assertTrue(Math.abs(p.x) <= p.w && Math.abs(p.y) <= p.w,
+                            "corner " + corner + " of a selection flown to at aspect " + aspect + " pose "
+                                    + pose[0] + "," + pose[1] + " falls outside the viewport");
+                }
+            }
+        }
+    }
+
+    /**
+     * A parallel projection has no eye to carry, so a fly-to shrinks the visible world and moves the
+     * pivot. The part has to end up in the middle of the picture, which is what the pivot move is for.
+     */
+    @Test
+    void anOrthographicFlightToASelectionShowsJustEnoughWorld() {
+        for (float aspect : new float[] {0.6f, 1.0f, 2.2f}) {
+            Camera camera = new Camera();
+            camera.frame(0.0f, 0.0f, 0.0f, 100.0f, 100.0f, 40.0f, 20.0f);
+            camera.setProjection(Projection.orthographic(4000.0f));
+            camera.focusOn(30.0f, 8.0f, -6.0f, 4.0f, 4.0f, 4.0f, aspect);
+
+            if (!(camera.projection() instanceof Projection.Orthographic(float viewHeight))) {
+                throw new AssertionError("a fly-to must not change the kind of projection");
+            }
+            assertTrue(viewHeight < 4000.0f, "an orthographic fly-to did not change the view");
+            assertTrue(viewHeight > 0.0f);
+
+            Matrix4f clip = camera.projectionMatrix(new Matrix4f(), aspect)
+                    .mul(camera.viewMatrix(new Matrix4f()));
+            for (int corner = 0; corner < 8; corner++) {
+                float x = 30.0f + ((corner & 1) == 0 ? -2.0f : 2.0f);
+                float y = 8.0f + ((corner & 2) == 0 ? -2.0f : 2.0f);
+                float z = -6.0f + ((corner & 4) == 0 ? -2.0f : 2.0f);
+                org.joml.Vector4f p = clip.transform(new org.joml.Vector4f(x, y, z, 1.0f));
+                assertEquals(1.0f, p.w, 1e-5f, "a parallel projection must not scale w");
+                assertTrue(Math.abs(p.x) <= 1.0f && Math.abs(p.y) <= 1.0f,
+                        "corner " + corner + " of a selection flown to at aspect " + aspect
+                                + " falls outside the viewport");
+            }
+        }
+    }
+
+    /** A fly-to against a window that does not exist yet must leave the camera alone. */
+    @Test
+    void flyingToASelectionOnAnUnframedCameraLeavesItAlone() {
+        Camera camera = new Camera();
+        camera.focusOn(1.0f, 2.0f, 3.0f, 4.0f, 4.0f, 4.0f, 0.0f);
+        assertEquals(0.0f, camera.pivotX());
+        assertEquals(0.0f, camera.pivotY());
+        assertEquals(0.0f, camera.pivotZ());
+        assertEquals(Camera.DEFAULT_ZOOM, camera.zoom());
+        assertTrue(camera.distance() > 0.0f);
+    }
+
+    /**
      * The whole point of a pan: the bit of the part under the cursor follows the cursor. A pivot moved
      * along the wrong axis, or with the wrong sign, still moves the picture, so only measuring the
      * pixel a point lands on catches it. The point is chosen level with the pivot — a point nearer or

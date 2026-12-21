@@ -14,6 +14,8 @@ import org.eclipse.swt.graphics.Rectangle;
 import org.eclipse.swt.widgets.Canvas;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Event;
+import org.eclipse.swt.widgets.Menu;
+import org.eclipse.swt.widgets.MenuItem;
 
 import io.github.tomusin.voyager.core.BoundingBox;
 import io.github.tomusin.voyager.core.hub.RenderScene;
@@ -60,6 +62,12 @@ public final class Viewer3DPanel extends Canvas
      * the drag was meant to orbit.
      */
     private static final double CLICK_TOLERANCE_PX = 3.0;
+
+    /**
+     * The button that opens the {@linkplain #contextMenu() context menu}. SWT numbers it three, which
+     * is the button no gesture here uses: the left one orbits and picks, the middle one pans.
+     */
+    private static final int BUTTON_MENU = 3;
 
     /** Orbit radians per device pixel of drag, matching the standalone viewer. */
     private static final float ROTATE_PER_PIXEL = 0.4f;
@@ -177,6 +185,20 @@ public final class Viewer3DPanel extends Canvas
      * otherwise queue its own paint.
      */
     private final AtomicBoolean redrawQueued = new AtomicBoolean();
+
+    /**
+     * The menu the right button opens, built the first time it is needed.
+     *
+     * <p>Lazily created because a menu is a window-system resource: a widget that is constructed and
+     * thrown away by a layout, or one in a dialog nobody right-clicks in, should not have paid for one.
+     * The items are created once and their enabled state is settled on every {@code Show}, so the menu
+     * always describes the selection as it is now without being rebuilt.</p>
+     */
+    private Menu contextMenu;
+    private MenuItem flyToItem;
+    private MenuItem hideOthersItem;
+    private MenuItem explodeItem;
+    private MenuItem explodeWithChildrenItem;
 
     /**
      * Creates the view over {@code scene}, taking the renderer from the first
@@ -603,6 +625,24 @@ public final class Viewer3DPanel extends Canvas
     }
 
     /**
+     * Moves in until the selected node fills the viewport and points the camera at it.
+     *
+     * <p>{@link #fitSelection()} grows the part around the point the camera already orbits, which is
+     * what a zoom gesture wants and what leaves a part off to one side of the widget. This carries the
+     * orbit centre onto the part, so it is framed by its own size and lands in the middle. The
+     * orientation is untouched. With nothing selected it behaves like {@link #fitAll()}.</p>
+     *
+     * <p>Like the other fits, this draws a frame first so the fit measures the canvas that is actually
+     * on screen.</p>
+     */
+    public void flyTo() {
+        if (drawNow()) {
+            renderer.flyTo();
+            requestRedraw();
+        }
+    }
+
+    /**
      * Moves in until the geometry that is switched on fills the viewport, keeping the current
      * orientation.
      *
@@ -620,6 +660,38 @@ public final class Viewer3DPanel extends Canvas
             renderer.fitVisible();
             requestRedraw();
         }
+    }
+
+    /**
+     * Switches off every part that is not selected, keeping the assemblies the selection hangs from.
+     *
+     * <p>The scene does the work; this exists so a host and the widget's own context menu ask for the
+     * same thing. With nothing selected it hides everything, which is the honest answer to "isolate the
+     * selection" when there is no selection.</p>
+     */
+    public void hideAllOthers() {
+        scene.hideAllExcept(scene.selection());
+        requestRedraw();
+    }
+
+    /**
+     * Spreads the selected parts apart, at full {@linkplain RenderScene#explosionFactor() explosion}.
+     */
+    public void explodeSelected() {
+        scene.explodeSelected();
+        requestRedraw();
+    }
+
+    /**
+     * Spreads the selected parts apart <em>along with everything beneath them</em>.
+     *
+     * <p>A selection of one has no pair to measure a gap between, so the plain spread would move it
+     * nowhere; naming the descendants gives the spread something to separate. This is "explode this
+     * subassembly".</p>
+     */
+    public void explodeSelectedWithChildren() {
+        scene.explodeSelectedWithChildren();
+        requestRedraw();
     }
 
     /**
@@ -775,6 +847,17 @@ public final class Viewer3DPanel extends Canvas
         dragButton = event.button;
         dragModifiers = event.stateMask;
         dragHandle = grabHandle(event);
+        if (event.button == BUTTON_MENU) {
+            // The menu opens on the press, as every native menu does, so it is already up while the
+            // button is still down. Nothing else is armed: the right button pans on a drag, and a pan
+            // that also opened a menu would be unreadable, so the menu takes the press only when the
+            // cursor was not already over a gizmo handle.
+            dragButton = 0;
+            dragModifiers = 0;
+            if (dragHandle == null) {
+                contextMenu().setVisible(true);
+            }
+        }
     }
 
     @Override
@@ -874,6 +957,73 @@ public final class Viewer3DPanel extends Canvas
         requestRedraw();
     }
 
+    // ------------------------------------------------------------- the context menu
+
+    /**
+     * The menu the right button opens over the canvas.
+     *
+     * <p>Five commands, in the order a person reaches for them: look at the whole thing, look at this
+     * part, get everything else out of the way, and take the part apart two ways. They are the same
+     * commands the controls strip and the keyboard offer, so the menu adds a way in rather than a new
+     * behaviour — which is also why every item calls a public method on this panel instead of
+     * duplicating the maths.</p>
+     *
+     * <p>The items are built once and their enabled state is settled each time the menu is about to
+     * show. Rebuilding on every right click would be simpler to read and worse to use: the state of a
+     * menu that was built at click time is a snapshot of a selection the user may have changed since,
+     * and SWT would animate a menu whose items had already gone stale.</p>
+     */
+    Menu contextMenu() {
+        if (contextMenu != null) {
+            return contextMenu;
+        }
+        Menu menu = new Menu(this);
+        MenuItem fitAllItem = new MenuItem(menu, SWT.NONE);
+        fitAllItem.setText("Fit all");
+        fitAllItem.addListener(SWT.Selection, event -> fitAll());
+
+        flyToItem = new MenuItem(menu, SWT.NONE);
+        flyToItem.setText("Fly to");
+        flyToItem.addListener(SWT.Selection, event -> flyTo());
+
+        hideOthersItem = new MenuItem(menu, SWT.NONE);
+        hideOthersItem.setText("Hide all others");
+        hideOthersItem.addListener(SWT.Selection, event -> hideAllOthers());
+
+        new MenuItem(menu, SWT.SEPARATOR);
+
+        explodeItem = new MenuItem(menu, SWT.NONE);
+        explodeItem.setText("Explode selected");
+        explodeItem.addListener(SWT.Selection, event -> explodeSelected());
+
+        explodeWithChildrenItem = new MenuItem(menu, SWT.NONE);
+        explodeWithChildrenItem.setText("Explode selected and children");
+        explodeWithChildrenItem.addListener(SWT.Selection, event -> explodeSelectedWithChildren());
+
+        // Settled at Show rather than at build: the selection moves between right clicks, and an item
+        // that is greyed out for a reason the user cannot see is worse than one that does nothing.
+        menu.addListener(SWT.Show, event -> {
+            boolean hasSelection = scene.selectionSize() > 0;
+            flyToItem.setEnabled(hasSelection);
+            hideOthersItem.setEnabled(hasSelection);
+            explodeItem.setEnabled(hasSelection);
+            explodeWithChildrenItem.setEnabled(hasSelection);
+        });
+        contextMenu = menu;
+        return menu;
+    }
+
+    /**
+     * The menu that has been built, or {@code null} while there is none.
+     *
+     * <p>{@link #contextMenu()} builds on demand, so without this there is no way to tell a menu that
+     * appeared because the user pressed the right button from one that was created up front. Nothing
+     * outside this package should want it.</p>
+     */
+    Menu createdContextMenu() {
+        return contextMenu;
+    }
+
     /**
      * A mouse position in the pixels of the frame that was drawn.
      *
@@ -957,6 +1107,12 @@ public final class Viewer3DPanel extends Canvas
 
     private void onDispose(Event event) {
         scene.removeListener(sceneChangeListener);
+        if (contextMenu != null) {
+            // SWT disposes only the menu installed with setMenu(). This one was built with
+            // new Menu(this), which is how a popup over a canvas is made, so it is ours to free.
+            contextMenu.dispose();
+            contextMenu = null;
+        }
         if (renderer == null) {
             return;
         }

@@ -337,6 +337,10 @@ class Viewer3DPanelGizmoTest {
         }
 
         @Override
+        public void flyTo() {
+        }
+
+        @Override
         public void fitVisible() {
         }
 
