@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.eclipse.swt.graphics.Image;
 import org.eclipse.swt.graphics.ImageData;
-import org.eclipse.swt.graphics.RGB;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.Shell;
 import org.junit.jupiter.api.AfterEach;
@@ -19,11 +18,10 @@ import io.github.tomusin.voyager.swt.ViewerIcons.Glyph;
 /**
  * Every glyph has to actually paint something, at the size of the display it was asked for, and hand
  * out the same image when asked twice. A glyph whose drawing code forgets a shape would otherwise
- * silently produce a blank button.
+ * silently produce a blank button. The words painted under the glyphs of the main row have to land
+ * under them, not beside them, because that is the only place SWT will put them.
  */
 class ViewerIconsTest {
-
-    private static final RGB ACHSE_X = new RGB(242, 66, 66);
 
     private Display display;
     private Shell shell;
@@ -56,25 +54,40 @@ class ViewerIconsTest {
     }
 
     @Test
-    void aColouredGlyphIsAlsoPainted() {
-        assertTrue(painted(icons.image(Glyph.MOVE, ACHSE_X).getImageData()) > 0);
+    void aCaptionIsPaintedUnderTheGlyph() {
+        ImageData ohne = icons.image(Glyph.CAMERA).getImageData();
+        ImageData mit = icons.image(Glyph.CAMERA, "Camera").getImageData();
+        assertEquals(icons.size(), ohne.height, "ohne Wort ist das Bild so hoch wie der Glyph");
+        assertEquals(icons.size() + ViewerIcons.CAPTION_GAP + icons.fontHeight(), mit.height, "Höhe");
+        assertTrue(painted(mit) > painted(ohne), "das Wort malt nichts");
+        assertTrue(paintedBelow(mit, icons.size()) > 0, "unter dem Glyph ist kein Text");
+        assertEquals(paintedBelow(ohne, icons.size()), 0, "ohne Wort ist unten Text");
     }
 
     @Test
-    void theDownArrowIsTheUpArrowTurnedAround() {
-        ImageData hoch = icons.image(Glyph.ARROW, ACHSE_X).getImageData();
-        ImageData runter = icons.imageDown(Glyph.ARROW, ACHSE_X).getImageData();
-        assertEquals(painted(hoch), painted(runter), "beide Pfeile müssen gleich viel Farbe haben");
-        // Die Spitze ist die breiteste Zeile eines Pfeils: wo sie liegt, zeigt der Pfeil hin.
-        assertTrue(breitesteZeile(hoch) < hoch.height / 2, "der Aufwärtspfeil zeigt nicht nach oben");
-        assertTrue(breitesteZeile(runter) > runter.height / 2, "der Abwärtspfeil zeigt nicht nach unten");
+    void aLongCaptionWidensThePicture() {
+        ImageData schmal = icons.image(Glyph.EYE, "Eye").getImageData();
+        ImageData breit = icons.image(Glyph.EYE, "Discard all").getImageData();
+        assertTrue(breit.width > schmal.width, "das Bild wächst nicht mit dem Text");
+        assertEquals(breit.height, schmal.height, "die Höhe darf vom Text nicht abhängen");
+    }
+
+    @Test
+    void aLongCaptionLeavesTheGlyphCentred() {
+        ImageData data = icons.image(Glyph.EYE, "Discard all").getImageData();
+        assertTrue(data.width > icons.size() + 8, "ohne breiten Text ist Mittigkeit nicht prüfbar");
+        double mitte = schwerpunktX(data, icons.size());
+        double erwartet = (data.width - 1) / 2.0;
+        assertTrue(Math.abs(mitte - erwartet) <= 1.5,
+                "der Glyph sitzt bei " + mitte + ", die Bildmitte ist bei " + erwartet);
     }
 
     @Test
     void theSameGlyphIsHandedOutTwice() {
         assertSame(icons.image(Glyph.CAMERA), icons.image(Glyph.CAMERA));
-        assertSame(icons.image(Glyph.MOVE, ACHSE_X), icons.image(Glyph.MOVE, ACHSE_X));
-        assertNotNull(icons.image(Glyph.MOVE, new RGB(1, 2, 3)));
+        assertSame(icons.image(Glyph.EYE, "Eye"), icons.image(Glyph.EYE, "Eye"));
+        assertTrue(icons.image(Glyph.CAMERA) != icons.image(Glyph.CAMERA, "Camera"),
+                "ein Glyph mit Wort ist ein anderes Bild als ohne");
     }
 
     @Test
@@ -82,13 +95,6 @@ class ViewerIconsTest {
         Image image = icons.image(Glyph.RESET);
         icons.dispose();
         assertTrue(image.isDisposed(), "das Bild wurde nicht freigegeben");
-    }
-
-    @Test
-    void theAxisColoursMatchTheGizmo() {
-        assertEquals(new RGB(242, 66, 66), ViewerIcons.achse('X'));
-        assertEquals(new RGB(77, 217, 82), ViewerIcons.achse('Y'));
-        assertEquals(new RGB(71, 133, 250), ViewerIcons.achse('Z'));
     }
 
     private static int painted(ImageData data) {
@@ -103,25 +109,34 @@ class ViewerIconsTest {
         return getroffen;
     }
 
-    /** Die Zeile mit dem meisten Farbanteil - bei einem Pfeil die Zeile seiner Spitze. */
-    private static int breitesteZeile(ImageData data) {
-        int beste = 0;
-        int besteZeile = -1;
-        for (int y = 0; y < data.height; y++) {
-            int getroffen = filledRow(data, y);
-            if (getroffen > beste) {
-                beste = getroffen;
-                besteZeile = y;
+    /**
+     * Der waagerechte Schwerpunkt der Farbe in den ersten {@code hoehe} Zeilen - also nur der Glyph,
+     * nicht das Wort darunter.
+     */
+    private static double schwerpunktX(ImageData data, int hoehe) {
+        double summe = 0;
+        int gewicht = 0;
+        for (int y = 0; y < hoehe; y++) {
+            for (int x = 0; x < data.width; x++) {
+                int a = alpha(data, x, y);
+                if (a > 0) {
+                    summe += (double) x * a;
+                    gewicht += a;
+                }
             }
         }
-        return besteZeile;
+        assertTrue(gewicht > 0, "in den oberen Zeilen ist keine Farbe");
+        return summe / gewicht;
     }
 
-    private static int filledRow(ImageData data, int y) {
+    /** Wie viel Farbe unterhalb der {@code hoehe} ersten Zeilen gemalt wird - die Zeile des Wortes. */
+    private static int paintedBelow(ImageData data, int hoehe) {
         int getroffen = 0;
-        for (int x = 0; x < data.width; x++) {
-            if (alpha(data, x, y) > 0) {
-                getroffen++;
+        for (int y = hoehe; y < data.height; y++) {
+            for (int x = 0; x < data.width; x++) {
+                if (alpha(data, x, y) > 0) {
+                    getroffen++;
+                }
             }
         }
         return getroffen;

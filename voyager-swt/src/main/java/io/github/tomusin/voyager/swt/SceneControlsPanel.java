@@ -688,23 +688,17 @@ public final class SceneControlsPanel extends Composite {
     // ---------------------------------------------------------------- Knöpfe
 
     /**
-     * A push button with a picture and a word.
+     * A push button: the glyph with {@code name} painted under it.
      *
-     * <p>The word is kept rather than traded for the picture alone: a picture of a camera
-     * could be a screenshot, and the tooltip only appears once the mouse is already over
-     * the button. What shrinks is the wording, not the meaning — "Reset camera" becomes
+     * <p>The word is painted into the picture rather than set as the button's text because SWT draws
+     * text beside an image and never below it. It is kept rather than traded for the picture alone:
+     * a picture of a camera could be a screenshot, and the tooltip only appears once the mouse is
+     * already over the button. What shrinks is the wording, not the meaning — "Reset camera" becomes
      * "Camera" because the camera glyph has already said the rest.</p>
-     */
-    /**
-     * A picture-only push button.
-     *
-     * <p>The word is left off on purpose: a row of these is read as shapes long before it is read as
-     * words, and the shapes are the same ones the rest of the viewer uses. The name is still there for
-     * anything that cannot see, and the tooltip spells out what the button does.</p>
      */
     private Button push(Glyph glyph, String hilfe, String name) {
         Button button = new Button(this, SWT.PUSH);
-        button.setImage(icons.image(glyph));
+        button.setImage(icons.image(glyph, name));
         button.setToolTipText(hilfe);
         named(button, name);
         return button;
@@ -732,7 +726,7 @@ public final class SceneControlsPanel extends Composite {
     private void separator() {
         Label rule = new Label(this, SWT.SEPARATOR);
         RowData data = new RowData();
-        data.height = icons.size() + 10;
+        data.height = icons.captionedHeight() + 10;
         rule.setLayoutData(data);
     }
 }

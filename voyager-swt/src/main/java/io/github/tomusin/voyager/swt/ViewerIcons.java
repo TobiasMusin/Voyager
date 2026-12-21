@@ -10,6 +10,7 @@ import org.eclipse.swt.graphics.Image;
 import org.eclipse.swt.graphics.ImageData;
 import org.eclipse.swt.graphics.PaletteData;
 import org.eclipse.swt.graphics.Path;
+import org.eclipse.swt.graphics.Point;
 import org.eclipse.swt.graphics.RGB;
 
 /**
@@ -62,60 +63,46 @@ final class ViewerIcons {
         SCALE,
         /** Two arrow heads on a line: gather the children back in. */
         COLLAPSE,
-        /** A shaft with a head, pointing up: one step along an axis. */
-        ARROW,
         /** A drop of paint: the colour the user chose. */
         DROPLET
     }
 
-    private record Key(Glyph glyph, boolean turned, RGB color) {
+    private record Key(Glyph glyph, String caption) {
     }
 
-    /**
-     * The colour of an axis, the same red, green and blue as the arrow of that axis in
-     * the 3D view. A button that names an axis can be drawn in the colour of the arrow
-     * it moves along, which teaches the mapping faster than any word can.
-     */
-    static RGB achse(char achse) {
-        return switch (achse) {
-            case 'X' -> new RGB(242, 66, 66);
-            case 'Y' -> new RGB(77, 217, 82);
-            default -> new RGB(71, 133, 250);
-        };
-    }
+    /** Blank rows between a glyph and the word under it, in pixels. */
+    static final int CAPTION_GAP = 3;
 
     private final Device device;
     private final int size;
+    private final int fontHeight;
     private final Map<Key, Image> cache = new LinkedHashMap<>();
 
     ViewerIcons(Device device) {
         this.device = device;
         this.size = scaledSize(device);
+        this.fontHeight = measure(device, "Ag").y;
     }
 
     /**
-     * The picture for {@code glyph}, drawn in the colour this panel draws text in, so a
+     * The picture for {@code glyph} on its own, drawn in the colour this panel draws text in, so a
      * glyph and its label always agree - including in a dark theme.
      */
     Image image(Glyph glyph) {
-        return image(glyph, null);
+        return cached(new Key(glyph, null), () -> paint(glyph, null));
     }
 
     /**
-     * The picture for {@code glyph} drawn in {@code color}. A null colour means the
-     * panel's own text colour.
+     * The picture for {@code glyph} with {@code caption} painted under it.
+     *
+     * <p>The word is part of the picture because SWT has nowhere else to put it. A {@code Button}
+     * draws text beside its image, never below it, and a {@code ToolBar} laid out vertically is one
+     * tall column that refuses to wrap into a grid of them. Painting the two together is the only way
+     * to get the shape over the word, and it keeps them the same colour and the same font as the rest
+     * of the panel for free.</p>
      */
-    Image image(Glyph glyph, RGB color) {
-        return cached(new Key(glyph, false, color), () -> paint(glyph, color));
-    }
-
-    /**
-     * The picture for {@code glyph} turned upside down, for the negative end of an axis.
-     * Mirroring the pixels rather than redrawing the shape keeps the line weight exactly
-     * the same as the upward arrow's.
-     */
-    Image imageDown(Glyph glyph, RGB color) {
-        return cached(new Key(glyph, true, color), () -> mirror(paint(glyph, color)));
+    Image image(Glyph glyph, String caption) {
+        return cached(new Key(glyph, caption), () -> paint(glyph, caption));
     }
 
     /**
@@ -128,9 +115,14 @@ final class ViewerIcons {
         return Math.max(GRUNDGROESSE, Math.round(GRUNDGROESSE * dpi / 96f));
     }
 
-    /** How wide and tall every picture here is, in pixels. */
+    /** How tall a glyph picture is, in pixels. */
     int size() {
         return size;
+    }
+
+    /** How tall a line of the panel's font is, in pixels. */
+    int fontHeight() {
+        return fontHeight;
     }
 
     /**
@@ -143,6 +135,14 @@ final class ViewerIcons {
             }
         }
         cache.clear();
+    }
+
+    /**
+     * How tall a picture with a word under it is. A rule between two groups of buttons has to be about
+     * as tall as the buttons it separates, and the layout cannot be asked what it decided.
+     */
+    int captionedHeight() {
+        return size + CAPTION_GAP + fontHeight;
     }
 
     private Image cached(Key key, Supplier factory) {
@@ -158,59 +158,55 @@ final class ViewerIcons {
         Image make();
     }
 
-    /**
-     * Turns a freshly painted picture upside down. The source is consumed, so this is only
-     * ever for a picture nobody has been handed yet.
-     */
-    private Image mirror(Image up) {
-        try {
-            ImageData data = up.getImageData();
-            byte[] alpha = data.alphaData;
-            ImageData turned = filled(data.palette);
-            for (int y = 0; y < size; y++) {
-                for (int x = 0; x < size; x++) {
-                    turned.setPixel(x, size - 1 - y, data.getPixel(x, y));
-                    turned.setAlpha(x, size - 1 - y, alpha == null ? 255 : alpha[y * size + x] & 0xFF);
-                }
-            }
-            return new Image(device, turned);
-        } finally {
-            up.dispose();
-        }
-    }
-
     /** A picture whose every pixel is {@code farbe} and whose alpha starts out fully opaque. */
-    private ImageData filled(PaletteData palette) {
-        ImageData data = new ImageData(size, size, 24, palette);
-        data.alphaData = new byte[size * size];
+    private ImageData filled(PaletteData palette, int width, int height) {
+        ImageData data = new ImageData(width, height, 24, palette);
+        data.alphaData = new byte[width * height];
         java.util.Arrays.fill(data.alphaData, (byte) 0xFF);
         return data;
     }
 
+    /** How wide and tall {@code text} is in the font a button would use for it. */
+    private static Point measure(Device device, String text) {
+        Image dummy = new Image(device, 1, 1);
+        GC gc = new GC(dummy);
+        try {
+            gc.setFont(device.getSystemFont());
+            return gc.textExtent(text);
+        } finally {
+            gc.dispose();
+            dummy.dispose();
+        }
+    }
+
     /**
-     * Paints {@code glyph} in {@code color} (or the panel's text colour) onto a transparent
-     * picture.
+     * Paints {@code glyph}, and {@code caption} under it when there is one, in the panel's text
+     * colour onto a transparent picture.
      *
-     * <p>The shapes are first drawn white on black, which turns the grey value of a pixel into
-     * exactly the share of that pixel the ink covered - antialiasing included. That coverage
-     * becomes the alpha channel of a picture whose colour is the ink everywhere. Marking one
-     * colour transparent instead would erase the glyph on a light theme, where the ink is black
-     * and so is the untouched background.
+     * <p>The shapes and the word are first drawn white on black, which turns the grey value of a
+     * pixel into exactly the share of that pixel the ink covered - antialiasing included. That
+     * coverage becomes the alpha channel of a picture whose colour is the ink everywhere. Marking one
+     * colour transparent instead would erase the glyph on a light theme, where the ink is black and
+     * so is the untouched background.</p>
      */
-    private Image paint(Glyph glyph, RGB color) {
-        RGB ink = color == null ? device.getSystemColor(SWT.COLOR_WIDGET_FOREGROUND).getRGB() : color;
+    private Image paint(Glyph glyph, String caption) {
+        Point extent = caption == null ? null : measure(device, caption);
+        int width = extent == null ? size : Math.max(size, extent.x);
+        int band = extent == null ? 0 : Math.max(fontHeight, extent.y);
+        int height = size + CAPTION_GAP * (caption == null ? 0 : 1) + band;
         PaletteData palette = new PaletteData(0xFF0000, 0xFF00, 0xFF);
-        ImageData coverage = new ImageData(size, size, 24, palette);
-        Image stencil = new Image(device, coverage);
+        Image stencil = new Image(device, new ImageData(width, height, 24, palette));
         GC gc = new GC(stencil);
         try {
             gc.setBackground(device.getSystemColor(SWT.COLOR_BLACK));
-            gc.fillRectangle(0, 0, size, size);
+            gc.fillRectangle(0, 0, width, height);
             gc.setBackground(device.getSystemColor(SWT.COLOR_WHITE));
             gc.setForeground(device.getSystemColor(SWT.COLOR_WHITE));
             gc.setAntialias(SWT.ON);
+            gc.setTextAntialias(SWT.ON);
             gc.setLineWidth(Math.max(1, Math.round(size / 16f)));
-            Pen pen = new Pen(gc, size, device);
+            // A long word makes the picture wider than the glyph; the glyph stays centred over it.
+            Pen pen = new Pen(gc, size, device, (width - size) / 2);
             switch (glyph) {
                 case EYE -> eye(pen);
                 case RESET -> reset(pen);
@@ -224,24 +220,28 @@ final class ViewerIcons {
                 case MOVE -> move(pen);
                 case SCALE -> scale(pen);
                 case COLLAPSE -> collapse(pen);
-                case ARROW -> arrow(pen);
                 case DROPLET -> droplet(pen);
+            }
+            if (caption != null) {
+                gc.setFont(device.getSystemFont());
+                // Transparent, or drawText would fill the whole text extent with the background
+                // colour - which is white here, and would print a solid bar instead of a word.
+                gc.drawText(caption, (width - extent.x) / 2, size + CAPTION_GAP, true);
             }
         } finally {
             gc.dispose();
         }
         try {
             ImageData deck = stencil.getImageData();
-            byte[] alpha = new byte[size * size];
-            for (int y = 0; y < size; y++) {
-                for (int x = 0; x < size; x++) {
-                    alpha[y * size + x] = (byte) deck.palette.getRGB(deck.getPixel(x, y)).red;
-                }
+            RGB ink = device.getSystemColor(SWT.COLOR_WIDGET_FOREGROUND).getRGB();
+            byte[] alpha = new byte[width * height];
+            for (int i = 0; i < alpha.length; i++) {
+                alpha[i] = (byte) deck.palette.getRGB(deck.getPixel(i % width, i / width)).red;
             }
-            ImageData out = filled(palette);
+            ImageData out = filled(palette, width, height);
             int pixel = palette.getPixel(ink);
             for (int i = 0; i < alpha.length; i++) {
-                out.setPixel(i % size, i / size, pixel);
+                out.setPixel(i % width, i / width, pixel);
             }
             out.alphaData = alpha;
             return new Image(device, out);
@@ -254,12 +254,15 @@ final class ViewerIcons {
     private static final class Pen {
         final GC gc;
         final float u;
+        /** Pixels of slack to the glyph's left, so a wide caption can sit centred under it. */
+        private final int dx;
         private final Device device;
 
-        Pen(GC gc, int size, Device device) {
+        Pen(GC gc, int size, Device device, int dx) {
             this.gc = gc;
             this.u = size;
             this.device = device;
+            this.dx = dx;
         }
 
         /** A fresh path, which the caller must dispose. */
@@ -268,21 +271,22 @@ final class ViewerIcons {
         }
 
         void line(float x1, float y1, float x2, float y2) {
-            gc.drawLine(Math.round(x1 * u), Math.round(y1 * u), Math.round(x2 * u), Math.round(y2 * u));
+            gc.drawLine(dx + Math.round(x1 * u), Math.round(y1 * u), dx + Math.round(x2 * u),
+                    Math.round(y2 * u));
         }
 
         void disc(float cx, float cy, float r) {
             int d = Math.max(1, Math.round(2 * r * u));
-            gc.fillOval(Math.round((cx - r) * u), Math.round((cy - r) * u), d, d);
+            gc.fillOval(dx + Math.round((cx - r) * u), Math.round((cy - r) * u), d, d);
         }
 
         void ring(float cx, float cy, float r) {
             int d = Math.max(1, Math.round(2 * r * u));
-            gc.drawOval(Math.round((cx - r) * u), Math.round((cy - r) * u), d, d);
+            gc.drawOval(dx + Math.round((cx - r) * u), Math.round((cy - r) * u), d, d);
         }
 
         void rect(float x1, float y1, float x2, float y2) {
-            gc.drawRectangle(Math.round(x1 * u), Math.round(y1 * u), Math.round((x2 - x1) * u),
+            gc.drawRectangle(dx + Math.round(x1 * u), Math.round(y1 * u), Math.round((x2 - x1) * u),
                     Math.round((y2 - y1) * u));
         }
 
@@ -297,9 +301,9 @@ final class ViewerIcons {
         private void polygon(float[] points, boolean fill) {
             Path path = path();
             try {
-                path.moveTo(points[0] * u, points[1] * u);
+                path.moveTo(dx + points[0] * u, points[1] * u);
                 for (int i = 2; i + 1 < points.length; i += 2) {
-                    path.lineTo(points[i] * u, points[i + 1] * u);
+                    path.lineTo(dx + points[i] * u, points[i + 1] * u);
                 }
                 path.close();
                 if (fill) {
@@ -408,11 +412,6 @@ final class ViewerIcons {
         pen.filled(0.5f, 0.08f, 0.32f, 0.32f, 0.68f, 0.32f);
         pen.filled(0.5f, 0.92f, 0.32f, 0.68f, 0.68f, 0.68f);
         pen.line(0.1f, 0.5f, 0.9f, 0.5f);
-    }
-
-    private static void arrow(Pen pen) {
-        pen.line(0.5f, 0.9f, 0.5f, 0.34f);
-        pen.filled(0.5f, 0.08f, 0.24f, 0.4f, 0.76f, 0.4f);
     }
 
     private static void droplet(Pen pen) {
