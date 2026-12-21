@@ -19,7 +19,12 @@ import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.JtSnapshot;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.SceneSession;
+import io.github.tomusin.voyager.core.render.CameraPose;
+import io.github.tomusin.voyager.core.render.CaptureView;
+import io.github.tomusin.voyager.core.render.FramingMode;
+import io.github.tomusin.voyager.core.render.Projection;
 import io.github.tomusin.voyager.core.render.RenderCapture;
+import io.github.tomusin.voyager.core.render.Viewport;
 
 /**
  * What a capture owes the window it was taken from.
@@ -234,6 +239,110 @@ class EmbeddedRendererCaptureTest {
             assertTrue(ratio > 100.0f && ratio < 1000.0f * 10.0f,
                     "the fit moved by " + ratio + "x for a 1000x rescale");
         }
+    }
+
+    /**
+     * A host exporting the front, left and isometric views of a part asks for each frame from a view it
+     * owns, and whoever is orbiting the part in the window must not notice. The capture is drawn from a
+     * camera of its own, so the window's pose, its viewport and the world-per-pixel a drag is measured
+     * against all have to come back exactly as they were.
+     */
+    @Test
+    void aCaptureFromACallersOwnViewLeavesTheWindowUntouched() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface widget = new OffscreenSurface();
+                EmbeddedRenderer renderer = new EmbeddedRenderer(RenderScene.fromSession(SceneSession.of(snapshot)),
+                        widget)) {
+            widget.resize(64, 48);
+            renderer.draw();
+            renderer.fitAll();
+            CameraPose windowPose = renderer.cameraPose();
+            Viewport windowFrame = renderer.viewport();
+            float perPixel = renderer.worldUnitsPerPixel();
+
+            CaptureView fromTheFront = new CaptureView(
+                    new CameraPose(0.0f, 0.0f, 0.0f, 10.0f * windowPose.distance(), 0.0f, 0.0f),
+                    new Projection.Perspective(45.0f), FramingMode.MANUAL);
+            RenderCapture capture = renderer.capture(24, 24, fromTheFront);
+            assertEquals(24 * 24, capture.argb().length);
+
+            assertEquals(windowPose, renderer.cameraPose());
+            assertEquals(windowFrame, renderer.viewport());
+            assertEquals(perPixel, renderer.worldUnitsPerPixel(), 1e-6f);
+        }
+    }
+
+    /**
+     * The view has to actually be used. A pose a long way from the part, drawn exactly as given, leaves
+     * the part a handful of pixels wide; the same scene through the window's fitted camera fills a good
+     * part of the frame. If the capture ignored the view and drew the window's camera instead, both
+     * counts would come out the same.
+     */
+    @Test
+    void aCaptureFromACallersOwnViewDrawsFromThatView() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface widget = new OffscreenSurface();
+                EmbeddedRenderer renderer = new EmbeddedRenderer(RenderScene.fromSession(SceneSession.of(snapshot)),
+                        widget)) {
+            widget.resize(64, 64);
+            renderer.draw();
+            renderer.fitAll();
+            // Only the part counts as solid, so the backdrop has to carry no alpha of its own.
+            renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 0.0f);
+            int throughTheWindow = solidPixels(renderer.capture(64, 64));
+
+            CameraPose farAway = new CameraPose(0.0f, 0.0f, 0.0f,
+                    40.0f * renderer.cameraPose().distance(), 0.0f, 0.0f);
+            int fromTheCallersView = solidPixels(renderer.capture(64, 64,
+                    new CaptureView(farAway, new Projection.Perspective(45.0f), FramingMode.MANUAL)));
+
+            assertTrue(solidPixels(renderer.capture(64, 64)) > 64, "the window stopped drawing the part");
+            assertTrue(fromTheCallersView < throughTheWindow / 20,
+                    "a view forty times further out still filled " + fromTheCallersView + " of "
+                            + throughTheWindow + " pixels");
+        }
+    }
+
+    /**
+     * A view asked for in automatic framing keeps its direction and hands the distance back, which is
+     * what a thumbnail wants: a square capture of a part seen in a wide window is framed for the square
+     * rather than letterboxed. The far pose of the test above therefore comes back filling the frame
+     * once the framing mode is {@link FramingMode#AUTO}.
+     */
+    @Test
+    void aCaptureInAutomaticFramingFitsTheFrameItIsCapturedInto() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface widget = new OffscreenSurface();
+                EmbeddedRenderer renderer = new EmbeddedRenderer(RenderScene.fromSession(SceneSession.of(snapshot)),
+                        widget)) {
+            widget.resize(64, 64);
+            renderer.draw();
+            renderer.fitAll();
+            renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 0.0f);
+            int throughTheWindow = solidPixels(renderer.capture(64, 64));
+
+            CameraPose farAway = new CameraPose(0.0f, 0.0f, 0.0f,
+                    40.0f * renderer.cameraPose().distance(), 0.0f, 0.0f);
+            int fitted = solidPixels(renderer.capture(64, 64,
+                    new CaptureView(farAway, new Projection.Perspective(45.0f), FramingMode.AUTO)));
+
+            assertTrue(fitted > throughTheWindow / 2,
+                    "automatic framing left only " + fitted + " solid pixels of " + throughTheWindow);
+        }
+    }
+
+    /** How many pixels of a capture are opaque enough to be part of the geometry. */
+    private static int solidPixels(RenderCapture capture) {
+        int solid = 0;
+        for (int pixel : capture.argb()) {
+            if (((pixel >> 24) & 0xFF) > 0xF0) {
+                solid++;
+            }
+        }
+        return solid;
     }
 
     @Test

@@ -370,6 +370,38 @@ public final class Renderer implements AutoCloseable {
     }
 
     /**
+     * Puts the viewport bookkeeping back at the frame the window is showing.
+     *
+     * <p>{@link #render} records the size of whatever surface it was handed, because everything
+     * measured in pixels — a pick, a pan, a drag, a fit and a gizmo grab — has to be worth what the
+     * user sees. Drawing a second frame somewhere else, such as a capture into an offscreen buffer,
+     * overwrites that record with the size of the other surface, and the window then answers clicks
+     * against a picture nobody is looking at. A host that captures a 24x24 thumbnail and keeps
+     * orbiting the part would find its drags a hundred times too large.</p>
+     *
+     * <p>Restoring the numbers is not enough on its own: {@code glViewport} is global state, so the
+     * window's rectangle has to be re-issued as well, and the surface has to reclaim its own draw
+     * target, which {@link GraphicsSurface#bind()} exists for. A window has no target to choose and
+     * its {@code bind()} does nothing, which is why this takes the surface rather than assuming one.</p>
+     *
+     * <p>No frame is drawn. The pixels already in the window's framebuffer are the ones the record
+     * describes, so claiming the target back and re-issuing the viewport is all it takes; a host that
+     * wants the window to show the new state asks for a frame itself.</p>
+     *
+     * @param surface             the surface whose frame is being restored
+     * @param width               its width in device pixels
+     * @param height              its height in device pixels
+     * @param worldUnitsPerPixel  how wide a pixel of that frame was, from the camera that drew it
+     */
+    public void restoreWindow(GraphicsSurface surface, int width, int height, float worldUnitsPerPixel) {
+        surface.bind();
+        glViewport(0, 0, Math.max(1, width), Math.max(1, height));
+        lastWidth = width;
+        lastHeight = height;
+        lastWorldUnitsPerPixel = worldUnitsPerPixel;
+    }
+
+    /**
      * Draw one frame and hand it to the surface.
      *
      * @param draw    what to draw, from {@code DrawList.from(scene)}; a node's geometry is

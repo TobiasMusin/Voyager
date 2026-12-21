@@ -365,6 +365,37 @@ public interface RendererHandle extends AutoCloseable {
      */
     RenderCapture capture(int width, int height);
 
+    /**
+     * Draws the scene into a frame of {@code width} by {@code height} pixels from a view the caller
+     * owns, and hands back the pixels.
+     *
+     * <p>This is the capture a host with its own cameras wants. The picture a drawing is built from is
+     * usually asked for from several saved views in a row - front, left, isometric - and doing that
+     * through {@link #capture(int, int)} means borrowing the window's camera: the host sets each view,
+     * captures, and puts the original back, and whoever was orbiting the part in the meantime has their
+     * view stolen for the length of the export. Here the view travels with the request, the window's
+     * camera is never touched, and the frames can be captured one after another without the picture on
+     * screen changing at all.</p>
+     *
+     * <p>Everything else is the same as {@link #capture(int, int)}: the same draw options, the same
+     * background, no gizmo in the picture, and the window left showing its own frame with its own
+     * viewport, so picking, panning and fitting keep agreeing with what the user sees.</p>
+     *
+     * <p>A handle that cannot draw from another view draws the frame the window shows and ignores
+     * {@code view}; {@link #capture(int, int)} is the same picture either way.</p>
+     *
+     * @param width  frame width in pixels; must be positive
+     * @param height frame height in pixels; must be positive
+     * @param view   the view to draw from, or null for the window's own camera
+     * @return the pixels, row-major from the top left
+     * @throws IllegalArgumentException  when either size is not positive
+     * @throws IllegalStateException     when the renderer has been closed, or when the driver refuses
+     *                                   a framebuffer of that size
+     */
+    default RenderCapture capture(int width, int height, CaptureView view) {
+        return capture(width, height);
+    }
+
     @Override
     void close();
 }

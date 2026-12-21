@@ -4,6 +4,7 @@ import io.github.tomusin.voyager.core.BoundingBox;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.render.CameraPose;
+import io.github.tomusin.voyager.core.render.CaptureView;
 import io.github.tomusin.voyager.core.render.FramingMode;
 import io.github.tomusin.voyager.core.render.GraphicsSurface;
 import io.github.tomusin.voyager.core.render.OrbitPose;
@@ -66,6 +67,16 @@ final class EmbeddedRenderer implements RendererHandle {
     private OffscreenSurface captureSurface;
     /** The read-back buffer behind {@link #captureSurface}, likewise reused. */
     private RenderFrame captureFrame;
+    /**
+     * The camera a capture with a view of its own is drawn from.
+     *
+     * <p>A scratch camera rather than a save-and-restore of {@link #camera}: a host exporting the four
+     * or eight views a drawing is built from would otherwise be rewriting the camera the user is
+     * orbiting for the length of the export, and putting back values that a drag has since moved.
+     * Nothing outside {@link #capture(int, int, CaptureView)} reads this camera, so the window's view
+     * cannot be disturbed by a capture at all.</p>
+     */
+    private Camera captureCamera;
     private boolean closed;
 
     EmbeddedRenderer(RenderScene scene, GraphicsSurface surface) {
@@ -141,6 +152,17 @@ final class EmbeddedRenderer implements RendererHandle {
     @Override
     public Viewport viewport() {
         return renderer.viewport();
+    }
+
+    /**
+     * How wide one pixel of the window was in scene units, in the frame last drawn to the window.
+     *
+     * <p>A drag is measured in pixels and applied in scene units, so a host comparing what it saw with
+     * what a capture of a different size would see needs this number; it is also what a capture has to
+     * put back afterwards, or the next click is measured against the thumbnail.</p>
+     */
+    public float worldUnitsPerPixel() {
+        return renderer.worldUnitsPerPixel();
     }
 
     @Override
@@ -538,6 +560,11 @@ final class EmbeddedRenderer implements RendererHandle {
 
     @Override
     public RenderCapture capture(int width, int height) {
+        return capture(width, height, null);
+    }
+
+    @Override
+    public RenderCapture capture(int width, int height, CaptureView view) {
         if (closed) {
             throw new IllegalStateException("This renderer has been closed");
         }
@@ -554,23 +581,66 @@ final class EmbeddedRenderer implements RendererHandle {
         // building the list here is what a host that captures without ever showing a window needs.
         DrawList draw = lastDraw == null ? DrawList.from(scene) : lastDraw;
         // A capture is a picture of the part, not of the tools lying on top of it: a thumbnail for a
-        // report or a PNG for a export must not carry the handles of whatever mode the user happens to
+        // report or a PNG for an export must not carry the handles of whatever mode the user happens to
         // be in. The layout is put back afterwards, so the window keeps its gizmo.
         GizmoLayout handles = renderer.gizmo();
         renderer.setGizmo(null);
+        // What the window's frame was measured at, recorded before the capture overwrites it: the
+        // numbers describe the pixels the widget is holding, and they have to survive a capture of a
+        // different size, or the next click is measured against the thumbnail instead.
+        int windowWidth = renderer.viewport().width();
+        int windowHeight = renderer.viewport().height();
+        float pixelsPerWorldUnit = renderer.worldUnitsPerPixel();
         captureSurface.resize(width, height);
         // resize() keeps an existing framebuffer of the same size, and with it its binding, which the
         // frame drawn afterwards will have moved on from.
         captureSurface.bind();
-        renderer.render(draw, camera, options, captureSurface);
+        renderer.render(draw, view == null ? camera : captureCameraFor(view, draw, width, height),
+                options, captureSurface);
         captureSurface.readInto(captureFrame);
         renderer.setGizmo(handles);
         int[] argb = captureFrame.argb();
-        // The capture overwrote the viewport the renderer measures picks, pans and fits against, and
-        // drew over whatever the widget's framebuffer held. Another window frame puts both back; the
-        // camera is untouched by it, because framing has already learned the scene's size.
-        draw();
+        // The capture left its own framebuffer current and its own viewport issued, and the renderer
+        // now has the capture's size on record. Claiming the window back and putting the numbers back
+        // is all the window needs: its framebuffer still holds the frame it was showing, and the
+        // camera was never touched. Drawing a fresh window frame here would cost a whole frame per
+        // capture, which is most of the time a run of captures takes.
+        renderer.restoreWindow(surface, windowWidth, windowHeight, pixelsPerWorldUnit);
         return new RenderCapture(width, height, argb);
+    }
+
+    /**
+     * The camera one captured frame is drawn from, set to the view the caller asked for.
+     *
+     * <p>A camera of its own rather than a save-and-restore of the window's: a host exporting the
+     * front, left and isometric views of a part would otherwise spend the whole export rewriting the
+     * camera the user is orbiting, and would put back values that the drags of the last few seconds
+     * never produced.</p>
+     *
+     * <p>The scene's size is learned before the pose is applied, because {@link Camera#setPose} turns a
+     * distance in scene units into the zoom a camera stores by dividing by the extent it knows; a
+     * camera that has never measured a scene divides by one instead, which would put the eye a scene's
+     * width away rather than at the distance the host asked for.</p>
+     *
+     * <p>{@link FramingMode#AUTO} hands the distance back to the renderer, which is what a thumbnail
+     * wants: the pose supplies where the eye looks from, and the frame is fitted to the size being
+     * captured rather than to the window's aspect, so a square capture of a part seen in a wide window
+     * is not letterboxed. {@link FramingMode#MANUAL} draws from the pose exactly as given, which is
+     * what a saved camera means.</p>
+     */
+    private Camera captureCameraFor(CaptureView view, DrawList draw, int width, int height) {
+        if (captureCamera == null) {
+            captureCamera = new Camera();
+        }
+        captureCamera.setFramingMode(view.framing());
+        captureCamera.setProjection(view.projection());
+        captureCamera.frame(draw.centerX(), draw.centerY(), draw.centerZ(), draw.extent(),
+                draw.sizeX(), draw.sizeY(), draw.sizeZ());
+        captureCamera.setPose(view.pose());
+        if (view.framing() == FramingMode.AUTO) {
+            captureCamera.fitAll((float) width / height);
+        }
+        return captureCamera;
     }
 
     @Override
