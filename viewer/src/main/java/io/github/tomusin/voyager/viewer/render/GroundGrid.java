@@ -1,5 +1,7 @@
 package io.github.tomusin.voyager.viewer.render;
 
+import org.joml.Vector3f;
+
 /**
  * The vertices of the ground grid a frame can paint under the part.
  *
@@ -67,6 +69,19 @@ public final class GroundGrid {
     /** The alpha of an axis line, which has to survive being drawn over the grid. */
     static final float DECKKRAFT_ACHSE = 0.85f;
 
+    /** How many axis bands {@link #axisRibbons} writes, and the only grid geometry that is not grey. */
+    static final int ACHSEN = 3;
+
+    /**
+     * How thick an axis band should look, in device pixels.
+     *
+     * <p>Two device pixels: wide enough to read as an axis among one-pixel grey lines, narrow enough
+     * that it never looks like a painted bar. It is a width in pixels rather than in world units, so
+     * {@link Renderer} converts it with the frame's {@code worldUnitsPerPixel} and the axes stay the
+     * same thickness however far the camera is zoomed.</p>
+     */
+    static final float ACHSEN_BREITE_PX = 2.0f;
+
     /** The same axis palette the move handles use, so one colour means one axis everywhere. */
     static final float[] ACHSE_X = {0.95f, 0.26f, 0.26f};
     static final float[] ACHSE_Z = {0.28f, 0.52f, 0.98f};
@@ -79,7 +94,7 @@ public final class GroundGrid {
     /**
      * The world units one grid cell should span for a scene of this size seen at this zoom.
      *
-     * <p>The raw step is the cell target in world units, {@code pixels · worldUnitsPerPixel}, and the
+     * <p>The raw step is the cell target in world units, {@code pixels Â· worldUnitsPerPixel}, and the
      * answer is the nearest power of two to it. Powers of two are chosen rather than 1/2/5 decades
      * because the grid then changes spacing at a handful of zoom levels and never in between.</p>
      *
@@ -121,7 +136,7 @@ public final class GroundGrid {
      * How far the grid reaches from the middle of the scene in x and z.
      *
      * <p>Half the part's footprint plus {@link #RAENDER_ZELLEN} cells, so the grid always extends past
-     * the part — a grid that ends at the silhouette looks like a decal on the part rather than the
+     * the part â€” a grid that ends at the silhouette looks like a decal on the part rather than the
      * floor it stands on. A scene with no geometry still gets a grid a few cells wide.</p>
      */
     public static float halfReach(float sizeX, float sizeZ, float step) {
@@ -133,16 +148,17 @@ public final class GroundGrid {
     }
 
     /**
-     * The grid's vertices, interleaved position then colour, ready for one {@code GL_LINES} call.
+     * The grey raster, interleaved position then colour, ready for one {@code GL_LINES} call.
      *
      * <p>Lines run at multiples of {@code step} from the world origin, which is what aligns them with
-     * the authored coordinates and with the axis lines. The axis lines are written last so they land
-     * on top of the grid wherever they coincide.</p>
+     * the authored coordinates and with the axis bands. The two raster lines that would fall exactly on
+     * an axis are left out: a line drawn over a line at the same depth loses the depth test, and which
+     * one wins is up to the driver. Leaving the gap means the axis is always the thing that is visible.</p>
      *
      * @param centerX middle of the enclosing box in x
      * @param plane   the height from {@link #planeHeight}
      * @param centerZ middle of the enclosing box in z
-     * @param sizeY   the box's height, which sets how tall the vertical axis line is
+     * @param sizeY   the box's height, unused here; the vertical axis lives in {@link #axisRibbons}
      * @param step    the cell size from {@link #step}
      * @param reach   the half-width from {@link #halfReach}
      * @return a multiple of {@link #FLOATS_PER_VERTEX} floats; empty for a step or reach that makes
@@ -154,9 +170,9 @@ public final class GroundGrid {
                 || !Float.isFinite(centerX) || !Float.isFinite(centerZ) || !Float.isFinite(plane)) {
             return new float[0];
         }
-        // Two lines per grid line, two grid directions, three axis lines, and a little slack so the
-        // growth branch below never runs in practice.
-        float[] out = new float[(2 * MAXIMALE_LINIEN + 3) * 2 * FLOATS_PER_VERTEX];
+        // Two lines per grid line, two grid directions, and a little slack so the copy at the end
+        // never has to grow.
+        float[] out = new float[2 * MAXIMALE_LINIEN * 2 * FLOATS_PER_VERTEX];
         int at = 0;
 
         float minX = centerX - reach;
@@ -165,35 +181,94 @@ public final class GroundGrid {
         float maxZ = centerZ + reach;
         int limit = (int) Math.min(MAXIMALE_LINIEN, Math.floor(2.0 * reach / step) + 2.0);
 
-        // Lines parallel to z, placed at whole multiples of the step in x.
+        // Lines parallel to z, placed at whole multiples of the step in x. The line that would fall on
+        // x=0 is left out: the z axis already runs there, and two lines at the same depth mean one of
+        // them loses the depth test, which is how the axes used to vanish without a trace.
         int firstK = (int) Math.ceil(minX / step - 1e-4);
         for (int i = 0; i < limit; i++) {
             float x = (firstK + i) * step;
             if (x > maxX + 1e-4f) {
                 break;
             }
+            if (x == 0.0f) {
+                continue;
+            }
             at = addLine(out, at, x, plane, minZ, x, plane, maxZ, RASTER_FARBE, DECKKRAFT_RASTER);
         }
-        // Lines parallel to x, placed at whole multiples of the step in z.
+        // Lines parallel to x, placed at whole multiples of the step in z; the x axis owns z=0.
         int firstL = (int) Math.ceil(minZ / step - 1e-4);
         for (int i = 0; i < limit; i++) {
             float z = (firstL + i) * step;
             if (z > maxZ + 1e-4f) {
                 break;
             }
+            if (z == 0.0f) {
+                continue;
+            }
             at = addLine(out, at, minX, plane, z, maxX, plane, z, RASTER_FARBE, DECKKRAFT_RASTER);
         }
-
-        // The two axes lying in the plane, then the vertical one. Written last so they read over the
-        // grid, and long enough to span the grid so they are not mistaken for a cell edge.
-        at = addLine(out, at, minX, plane, 0.0f, maxX, plane, 0.0f, ACHSE_X, DECKKRAFT_ACHSE);
-        at = addLine(out, at, 0.0f, plane, minZ, 0.0f, plane, maxZ, ACHSE_Z, DECKKRAFT_ACHSE);
-        at = addLine(out, at, 0.0f, plane, 0.0f, 0.0f, plane + Math.max(sizeY, 0.0f), 0.0f, ACHSE_Y,
-                DECKKRAFT_ACHSE);
 
         float[] packed = new float[at];
         System.arraycopy(out, 0, packed, 0, at);
         return packed;
+    }
+
+    /**
+     * The three axis bands, as triangles: two per band, six vertices per band, same interleaved
+     * position-then-colour layout as {@link #vertices} so the grid's shader and vertex array serve both.
+     *
+     * <h2>Why bands and not lines</h2>
+     *
+     * <p>A wide line is the obvious way to make an axis stand out among one-pixel grey lines, and it is
+     * unavailable: modern core-profile drivers refuse a line width above one. This driver answers
+     * {@code glLineWidth(2)} with {@code GL_INVALID_OPERATION} and leaves the state at one, even though
+     * it advertises an aliased line-width range of 1..10 — so a request-based implementation is not
+     * merely thin, it is silently dead and poisons the error state of everything drawn after it. A band
+     * made of two triangles is thick because it is geometry, which works on every driver.</p>
+     *
+     * <h2>Why the bands are camera-facing</h2>
+     *
+     * <p>They are extruded along {@code seitlich}, the direction that is both perpendicular to the axis
+     * and perpendicular to the way the camera looks. That keeps the band {@link #ACHSEN_BREITE_PX} pixels
+     * wide in the picture from every angle. Lying flat in the floor instead, the bands would vanish
+     * edge-on as soon as the camera dropped to a low view, which is exactly when a floor reference is
+     * most wanted.</p>
+     *
+     * @param centerX  middle of the enclosing box in x
+     * @param plane    the height from {@link #planeHeight}
+     * @param centerZ  middle of the enclosing box in z
+     * @param sizeY    the box's height, which sets how tall the vertical band is
+     * @param reach    the half-width from {@link #halfReach}
+     * @param halfWidth half the band's width in world units, i.e.
+     *                  {@code ACHSEN_BREITE_PX / 2 · worldUnitsPerPixel}
+     * @param towardsViewer the direction from the picture towards the eye, from
+     *                      {@link Camera#viewDirectionTowardsViewer(Vector3f)}
+     * @return six vertices per axis band, in the order x, z, y; empty when nothing could be built from
+     *         the numbers given
+     */
+    public static float[] axisRibbons(float centerX, float plane, float centerZ, float sizeY, float reach,
+            float halfWidth, Vector3f towardsViewer) {
+        if (!Float.isFinite(reach) || reach <= 0.0f || !(halfWidth > 0.0f) || !Float.isFinite(halfWidth)
+                || !Float.isFinite(centerX) || !Float.isFinite(centerZ) || !Float.isFinite(plane)
+                || towardsViewer == null) {
+            return new float[0];
+        }
+        float minX = centerX - reach;
+        float maxX = centerX + reach;
+        float minZ = centerZ - reach;
+        float maxZ = centerZ + reach;
+
+        float[] out = new float[ACHSEN * 6 * FLOATS_PER_VERTEX];
+        int at = 0;
+        // The two axes lying in the floor, then the vertical one, in the same order the gizmo and the
+        // colours are listed so one colour keeps meaning one axis everywhere in the view.
+        at = addRibbon(out, at, minX, plane, 0.0f, maxX, plane, 0.0f, 1.0f, 0.0f, 0.0f,
+                towardsViewer, halfWidth, ACHSE_X);
+        at = addRibbon(out, at, 0.0f, plane, minZ, 0.0f, plane, maxZ, 0.0f, 0.0f, 1.0f,
+                towardsViewer, halfWidth, ACHSE_Z);
+        at = addRibbon(out, at, 0.0f, plane, 0.0f, 0.0f, plane + Math.max(sizeY, 0.0f), 0.0f,
+                0.0f, 1.0f, 0.0f, towardsViewer, halfWidth, ACHSE_Y);
+        return out;
     }
 
     /**
@@ -212,6 +287,60 @@ public final class GroundGrid {
             float z1, float[] rgb, float alpha) {
         at = write(out, at, x0, y0, z0, rgb, alpha);
         return write(out, at, x1, y1, z1, rgb, alpha);
+    }
+
+    /**
+     * Write one band as two triangles.
+     *
+     * <p>The side offset is {@code richtung × towardsViewer}, which is perpendicular to both, so the
+     * band faces the camera rather than the floor. When the two are parallel — looking straight down the
+     * vertical axis, say — the cross product collapses and the band would have no width at all; there a
+     * fixed perpendicular does the job, since a band seen end-on is invisible either way and only the
+     * width matters as soon as the view tilts.</p>
+     */
+    private static int addRibbon(float[] out, int at, float x0, float y0, float z0, float x1, float y1,
+            float z1, float dirX, float dirY, float dirZ, Vector3f towardsViewer, float halfWidth,
+            float[] rgb) {
+        float vx = towardsViewer.x;
+        float vy = towardsViewer.y;
+        float vz = towardsViewer.z;
+        float sx = dirY * vz - dirZ * vy;
+        float sy = dirZ * vx - dirX * vz;
+        float sz = dirX * vy - dirY * vx;
+        double laenge = Math.sqrt((double) sx * sx + (double) sy * sy + (double) sz * sz);
+        if (!(laenge > 1e-9)) {
+            // The view runs along the axis. Cross it with the world axis least aligned with it, which
+            // is the shortest way to guarantee a perpendicular that cannot collapse a second time —
+            // crossing with "up" would, for the vertical axis itself.
+            float hx = 0.0f, hy = 0.0f, hz = 0.0f;
+            if (Math.abs(dirX) <= Math.abs(dirY) && Math.abs(dirX) <= Math.abs(dirZ)) {
+                hx = 1.0f;
+            } else if (Math.abs(dirY) <= Math.abs(dirZ)) {
+                hy = 1.0f;
+            } else {
+                hz = 1.0f;
+            }
+            sx = dirY * hz - dirZ * hy;
+            sy = dirZ * hx - dirX * hz;
+            sz = dirX * hy - dirY * hx;
+            laenge = Math.sqrt((double) sx * sx + (double) sy * sy + (double) sz * sz);
+        }
+        if (!(laenge > 1e-9)) {
+            return at;
+        }
+        float ox = (float) (sx / laenge) * halfWidth;
+        float oy = (float) (sy / laenge) * halfWidth;
+        float oz = (float) (sz / laenge) * halfWidth;
+
+        // Two triangles sharing the long edge. Winding is irrelevant: the grid is drawn with culling
+        // left off, and a band two pixels wide on screen cannot show a seam either way.
+        at = write(out, at, x0 - ox, y0 - oy, z0 - oz, rgb, DECKKRAFT_ACHSE);
+        at = write(out, at, x1 - ox, y1 - oy, z1 - oz, rgb, DECKKRAFT_ACHSE);
+        at = write(out, at, x1 + ox, y1 + oy, z1 + oz, rgb, DECKKRAFT_ACHSE);
+        at = write(out, at, x0 - ox, y0 - oy, z0 - oz, rgb, DECKKRAFT_ACHSE);
+        at = write(out, at, x1 + ox, y1 + oy, z1 + oz, rgb, DECKKRAFT_ACHSE);
+        at = write(out, at, x0 + ox, y0 + oy, z0 + oz, rgb, DECKKRAFT_ACHSE);
+        return at;
     }
 
     private static int write(float[] out, int at, float x, float y, float z, float[] rgb, float alpha) {

@@ -756,6 +756,68 @@ class OffscreenSurfaceTest {
         }
     }
 
+    /**
+     * The coloured axes are painted wider than the grey raster they sit in.
+     *
+     * <p>A coloured one-pixel line among one-pixel grey lines is only a slightly prettier grid line,
+     * which is not what the axes are for: they have to read as x, z and up at a glance. This checks the
+     * pixels rather than the drawing call, because core-profile OpenGL deprecates line widths above one
+     * and a driver is free to answer a wider line with a single pixel — which is exactly what this driver
+     * does, so the axes have to be bands of triangles instead.</p>
+     *
+     * <p>The x axis is the only red thing in the picture, so its pixels can be picked out by colour.
+     * Dividing how many of them there are by how long the run of them is gives the average thickness
+     * of the band, which is the one number that does not depend on how the line happens to be turned
+     * on screen.</p>
+     */
+    @Test
+    void anAxisLineIsPaintedWiderThanARasterLine() throws Exception {
+        assumeTrue(haveContext());
+        DrawList empty = new DrawList(List.of(), 0.0f, 0.0f, 0.0f, 10.0f, 10.0f, 2.0f, 10.0f);
+
+        try (OffscreenSurface surface = new OffscreenSurface();
+                RenderFrame frame = new RenderFrame()) {
+            surface.resize(160, 120);
+            try (Renderer renderer = new Renderer(Shaders.DEFAULT)) {
+                renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 1.0f);
+                renderer.setGroundGrid(true);
+                renderer.render(empty, new Camera(), DrawOptions.DEFAULT, surface);
+            }
+            surface.readInto(frame);
+
+            List<int[]> rot = new ArrayList<>();
+            for (int y = 0; y < frame.height(); y++) {
+                for (int x = 0; x < frame.width(); x++) {
+                    if (istRot(frame.rgbaAt(x, y))) {
+                        rot.add(new int[] {x, y});
+                    }
+                }
+            }
+            assertTrue(rot.size() > 50, "the x axis painted " + rot.size() + " pixels: too little to measure");
+
+            double laenge = 0.0;
+            for (int i = 0; i < rot.size(); i++) {
+                for (int j = i + 1; j < rot.size(); j++) {
+                    double dx = rot.get(i)[0] - rot.get(j)[0];
+                    double dy = rot.get(i)[1] - rot.get(j)[1];
+                    laenge = Math.max(laenge, Math.sqrt(dx * dx + dy * dy));
+                }
+            }
+            double breite = rot.size() / laenge;
+            assertTrue(breite >= 1.5,
+                    "the axis band is " + breite + " px wide over " + laenge + " px of run: the driver"
+                            + " answered the wider line with a single pixel");
+        }
+    }
+
+    /** Whether a pixel is clearly red, which in this frame can only be the x axis. */
+    private static boolean istRot(int rgba) {
+        int r = (rgba >>> 24) & 0xFF;
+        int g = (rgba >>> 16) & 0xFF;
+        int b = (rgba >>> 8) & 0xFF;
+        return r - Math.max(g, b) >= 20;
+    }
+
     private static int offColour(RenderFrame frame, int expected) {
         int count = 0;
         for (int y = 0; y < frame.height(); y++) {

@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import org.joml.Vector3f;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -13,6 +14,9 @@ import org.junit.jupiter.api.Test;
 class GroundGridTest {
 
     private static final float EPSILON = 1e-5f;
+
+    /** An ordinary three-quarter view: the way back towards the eye. */
+    private static final Vector3f BLICK = new Vector3f(0.3f, 0.6f, 0.75f).normalize();
 
     @Test
     void theStepIsAPowerOfTwoSizedToTheZoom() {
@@ -80,10 +84,9 @@ class GroundGridTest {
     void everyGridLineLiesOnThePlane() {
         float plane = -2.0f;
         float[] vertices = GroundGrid.vertices(3.0f, plane, -5.0f, 10.0f, 4.0f, 24.0f);
-        // Every vertex of the raster and of the two flat axes shares the plane height; only the
-        // vertical axis, written last, may leave it.
-        int flatLines = vertices.length / (2 * GroundGrid.FLOATS_PER_VERTEX) - 1;
-        for (int line = 0; line < flatLines; line++) {
+        // The raster is the floor; the axes stand up out of it separately.
+        int linien = vertices.length / (2 * GroundGrid.FLOATS_PER_VERTEX);
+        for (int line = 0; line < linien; line++) {
             int at = line * 2 * GroundGrid.FLOATS_PER_VERTEX;
             assertEquals(plane, vertices[at + 1], EPSILON, "line " + line + " left the plane");
             assertEquals(plane, vertices[at + GroundGrid.FLOATS_PER_VERTEX + 1], EPSILON);
@@ -108,14 +111,135 @@ class GroundGridTest {
         return Math.abs(value / step - Math.rint(value / step)) < 1e-3;
     }
 
+    /**
+     * The raster leaves the axis positions empty.
+     *
+     * <p>The grid is drawn with the depth test on, so two lines at the same depth mean one of them is
+     * thrown away — and which one wins is the driver's choice. That is how the coloured axes vanished
+     * without a trace: the grey line on x=0 and the red axis on x=0 are the same line, and the axis lost.
+     * A gap in the raster is the fix that does not depend on draw order.</p>
+     */
     @Test
-    void theAxisLinesComeLastSoTheyReadOverTheRaster() {
+    void theRasterLeavesAGapWhereTheAxesRun() {
         float[] vertices = GroundGrid.vertices(0.0f, 0.0f, 0.0f, 10.0f, 4.0f, 20.0f);
-        int last = vertices.length - GroundGrid.FLOATS_PER_VERTEX;
-        // The vertical axis is the only vertex above the plane, and it is the very last one written.
-        assertTrue(vertices[last + 1] > 0.0f, "the last vertex should be the top of the y axis");
-        assertEquals(0.0f, vertices[last], EPSILON);
-        assertEquals(0.0f, vertices[last + 2], EPSILON);
+        int linien = vertices.length / (2 * GroundGrid.FLOATS_PER_VERTEX);
+        assertTrue(linien > 4, "there was barely a raster to test");
+        for (int line = 0; line < linien; line++) {
+            int at = line * 2 * GroundGrid.FLOATS_PER_VERTEX;
+            int other = at + GroundGrid.FLOATS_PER_VERTEX;
+            boolean parallelToZ = Math.abs(vertices[at] - vertices[other]) < EPSILON;
+            if (parallelToZ) {
+                assertNotEquals(0.0f, vertices[at], EPSILON, "a raster line sits on the z axis");
+            } else {
+                assertNotEquals(0.0f, vertices[at + 2], EPSILON, "a raster line sits on the x axis");
+            }
+        }
+    }
+
+    /**
+     * The three axis bands are the only coloured grid geometry, and each carries its own axis colour.
+     *
+     * <p>The grid is a ruler, but a ruler with no origin is not much use: the coloured bands say where
+     * x=0, z=0 and where up is, and they use the same red/green/blue as the gizmo so one colour means
+     * one axis everywhere in the view. The raster stays near-grey so it can never be mistaken for one
+     * of them.</p>
+     */
+    @Test
+    void theAxisBandsAreTheOnlyColouredGridGeometry() {
+        float[] raster = GroundGrid.vertices(0.0f, 0.0f, 0.0f, 10.0f, 4.0f, 20.0f);
+        for (int at = 0; at < raster.length; at += GroundGrid.FLOATS_PER_VERTEX) {
+            assertEquals(GroundGrid.RASTER_FARBE[0], raster[at + 3], EPSILON, "a raster line is coloured");
+            assertEquals(GroundGrid.RASTER_FARBE[1], raster[at + 4], EPSILON);
+            assertEquals(GroundGrid.RASTER_FARBE[2], raster[at + 5], EPSILON);
+            assertEquals(GroundGrid.DECKKRAFT_RASTER, raster[at + 6], EPSILON);
+        }
+
+        float[] bänder = GroundGrid.axisRibbons(0.0f, 0.0f, 0.0f, 10.0f, 20.0f, 0.1f, BLICK);
+        assertEquals(GroundGrid.ACHSEN * 6, bänder.length / GroundGrid.FLOATS_PER_VERTEX,
+                "an axis band is two triangles");
+        float[][] farben = {GroundGrid.ACHSE_X, GroundGrid.ACHSE_Z, GroundGrid.ACHSE_Y};
+        for (int achse = 0; achse < GroundGrid.ACHSEN; achse++) {
+            for (int eck = 0; eck < 6; eck++) {
+                int at = (achse * 6 + eck) * GroundGrid.FLOATS_PER_VERTEX;
+                assertEquals(farben[achse][0], bänder[at + 3], EPSILON, "axis " + achse + " is off-colour");
+                assertEquals(farben[achse][1], bänder[at + 4], EPSILON);
+                assertEquals(farben[achse][2], bänder[at + 5], EPSILON);
+                assertEquals(GroundGrid.DECKKRAFT_ACHSE, bänder[at + 6], EPSILON);
+            }
+        }
+    }
+
+    /**
+     * An axis band is as wide in the world as it is meant to be on screen.
+     *
+     * <p>The width is asked for in device pixels, so the geometry has to be built from the frame's
+     * world-units-per-pixel; if the two ever drift apart the axes are either a wall or invisible, and
+     * they change with the zoom. The offset between the two long edges of the band is the width, and it
+     * is measured here for a band running along x seen from an ordinary three-quarter view.</p>
+     */
+    @Test
+    void anAxisBandIsAsWideAsItIsAskedForInPixels() {
+        float worldUnitsPerPixel = 0.2f;
+        float halfWidth = GroundGrid.ACHSEN_BREITE_PX * 0.5f * worldUnitsPerPixel;
+        float[] bänder = GroundGrid.axisRibbons(0.0f, 0.0f, 0.0f, 10.0f, 20.0f, halfWidth, BLICK);
+
+        // First band is the x axis. Corners 0 and 5 are the two ends of one short edge of it, so the
+        // distance between them is the band's width; corners 0 and 4 would be a diagonal of the quad.
+        int a = 0;
+        int b = 5 * GroundGrid.FLOATS_PER_VERTEX;
+        float dx = bänder[a] - bänder[b];
+        float dy = bänder[a + 1] - bänder[b + 1];
+        float dz = bänder[a + 2] - bänder[b + 2];
+        double breite = Math.sqrt((double) dx * dx + (double) dy * dy + (double) dz * dz);
+        assertEquals(GroundGrid.ACHSEN_BREITE_PX * worldUnitsPerPixel, (float) breite, 1e-4f,
+                "the band is not the asked-for number of pixels wide");
+
+        // And the width is measured across the band, not along it: the offset between the two long edges
+        // has to be perpendicular to the axis, or the band is a slanted smear.
+        float laengs = bänder[GroundGrid.FLOATS_PER_VERTEX] - bänder[0];
+        assertEquals(0.0f, laengs * dx, 1e-4f);
+    }
+
+    /**
+     * Every band keeps its width, however the camera looks.
+     *
+     * <p>Looking straight down an axis, the camera-facing offset is the cross product of the axis with
+     * itself, which is zero: a naive implementation collapses that band to nothing and the axis
+     * disappears whenever the camera lines up with it, reappearing the moment the view tilts — which
+     * reads as a rendering glitch rather than a bug in the geometry. All three axes are checked against
+     * the view direction that makes them degenerate.</p>
+     */
+    @Test
+    void aBandSeenEndOnStillHasWidth() {
+        for (Vector3f blick : new Vector3f[] {
+                new Vector3f(0.0f, 0.0f, 1.0f),   // the z axis end-on
+                new Vector3f(0.0f, 1.0f, 0.0f),   // the y axis end-on
+                new Vector3f(1.0f, 0.0f, 0.0f),   // the x axis end-on
+        }) {
+            float[] bänder = GroundGrid.axisRibbons(0.0f, 0.0f, 0.0f, 10.0f, 20.0f, 0.1f, blick);
+            assertEquals(GroundGrid.ACHSEN * 6 * GroundGrid.FLOATS_PER_VERTEX, bänder.length);
+            for (int at = 0; at < bänder.length; at += GroundGrid.FLOATS_PER_VERTEX) {
+                assertTrue(Float.isFinite(bänder[at]), "a vertex went non-finite at " + at);
+            }
+            for (int achse = 0; achse < GroundGrid.ACHSEN; achse++) {
+                int eck0 = achse * 6 * GroundGrid.FLOATS_PER_VERTEX;
+                int eck5 = eck0 + 5 * GroundGrid.FLOATS_PER_VERTEX;
+                float dx = bänder[eck0] - bänder[eck5];
+                float dy = bänder[eck0 + 1] - bänder[eck5 + 1];
+                float dz = bänder[eck0 + 2] - bänder[eck5 + 2];
+                double breite = Math.sqrt((double) dx * dx + (double) dy * dy + (double) dz * dz);
+                assertEquals(0.2f, (float) breite, 1e-4f,
+                        "the band for axis " + achse + " collapsed for view " + blick);
+            }
+        }
+    }
+
+    @Test
+    void anAxisBandNeedsNumbersThatMakeSense() {
+        assertEquals(0, GroundGrid.axisRibbons(0.0f, 0.0f, 0.0f, 10.0f, 0.0f, 0.1f, BLICK).length);
+        assertEquals(0, GroundGrid.axisRibbons(0.0f, 0.0f, 0.0f, 10.0f, 20.0f, 0.0f, BLICK).length);
+        assertEquals(0, GroundGrid.axisRibbons(0.0f, 0.0f, 0.0f, 10.0f, 20.0f, 0.1f, null).length);
+        assertEquals(0, GroundGrid.axisRibbons(Float.NaN, 0.0f, 0.0f, 10.0f, 20.0f, 0.1f, BLICK).length);
     }
 
     @Test

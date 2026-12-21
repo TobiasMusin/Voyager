@@ -46,7 +46,6 @@ import static org.lwjgl.opengl.GL11.glDisable;
 import static org.lwjgl.opengl.GL11.glDrawArrays;
 import static org.lwjgl.opengl.GL11.glDrawElements;
 import static org.lwjgl.opengl.GL11.glEnable;
-import static org.lwjgl.opengl.GL11.glLineWidth;
 import static org.lwjgl.opengl.GL11.glPolygonMode;
 import static org.lwjgl.opengl.GL11.glViewport;
 import static org.lwjgl.opengl.GL15.GL_ARRAY_BUFFER;
@@ -258,6 +257,8 @@ public final class Renderer implements AutoCloseable {
     private int uGridFadeRadius;
     private int gridVertexArray;
     private int gridBuffer;
+    /** Scratch for the direction the axis bands are extruded perpendicular to. */
+    private final Vector3f gridViewDirection = new Vector3f();
 
     /**
      * The light arrays, sized by the same constant the shader's arrays are sized by, so the two can
@@ -681,6 +682,17 @@ public final class Renderer implements AutoCloseable {
         glBindBuffer(GL_ARRAY_BUFFER, gridBuffer);
         glBufferData(GL_ARRAY_BUFFER, gridVertices, GL_DYNAMIC_DRAW);
         glDrawArrays(GL_LINES, 0, gridVertices.length / GroundGrid.FLOATS_PER_VERTEX);
+        // The axes are bands of two triangles rather than wide lines: a core-profile driver refuses a
+        // line width above one (this one answers glLineWidth(2) with GL_INVALID_OPERATION and leaves the
+        // width at one), so a wider axis has to be geometry. The width is measured in device pixels, so
+        // the bands stay two pixels thick however far the camera is zoomed.
+        float[] achsen = GroundGrid.axisRibbons(draw.centerX(), plane, draw.centerZ(), draw.sizeY(),
+                reach, GroundGrid.ACHSEN_BREITE_PX * 0.5f * lastWorldUnitsPerPixel,
+                camera.viewDirectionTowardsViewer(gridViewDirection));
+        if (achsen.length > 0) {
+            glBufferData(GL_ARRAY_BUFFER, achsen, GL_DYNAMIC_DRAW);
+            glDrawArrays(GL_TRIANGLES, 0, achsen.length / GroundGrid.FLOATS_PER_VERTEX);
+        }
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         glBindVertexArray(0);
         glDisable(GL_BLEND);
@@ -1026,7 +1038,8 @@ public final class Renderer implements AutoCloseable {
             }
             if (options.edges()) {
                 glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
-                glLineWidth(2.0f);
+                // No glLineWidth here: a core-profile driver rejects a width above one outright, so the
+                // call would only add a GL_INVALID_OPERATION to the frame. Edges are one pixel wide.
                 glDrawElements(GL_TRIANGLES, mesh.triangleIndexCount(), GL_UNSIGNED_INT, 0);
                 glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
             }
