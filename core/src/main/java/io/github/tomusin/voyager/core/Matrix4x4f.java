@@ -68,6 +68,47 @@ public record Matrix4x4f(float m00, float m10, float m20, float m30,
     }
 
     /**
+     * An enlargement by {@code factor} along the line through {@code (px, py, pz)} running in the
+     * direction {@code (axisX, axisY, axisZ)}: distances measured perpendicular to that line grow by
+     * {@code factor}, distances along it are untouched.
+     *
+     * <p>A scale gizmo drags one axis of a part at a time, and the part sits wherever its placement
+     * put it, so the axis is an arbitrary direction through an arbitrary point rather than a coordinate
+     * axis through the origin. Writing it out directly avoids a chain of rotate-scale-rotate matrices:
+     * with the direction normalised, the linear part is {@code I + (factor - 1) · (axis ⊗ axis)}, and
+     * the translation follows from the pivot.</p>
+     *
+     * @throws IllegalArgumentException if the direction has no length to normalise
+     */
+    public static Matrix4x4f scaledAlong(float axisX, float axisY, float axisZ, float factor,
+            float px, float py, float pz) {
+        double length = Math.sqrt((double) axisX * axisX + (double) axisY * axisY
+                + (double) axisZ * axisZ);
+        if (length < 1.0e-12) {
+            throw new IllegalArgumentException("Eine Achse ohne Laenge kann nicht skaliert werden: "
+                    + axisX + ", " + axisY + ", " + axisZ);
+        }
+        double x = axisX / length;
+        double y = axisY / length;
+        double z = axisZ / length;
+        double k = factor - 1.0;
+        // Column-major: the linear part is I + k * outer(axis, axis), the last column moves the pivot.
+        float m00 = (float) (1.0 + k * x * x);
+        float m10 = (float) (k * y * x);
+        float m20 = (float) (k * z * x);
+        float m01 = (float) (k * x * y);
+        float m11 = (float) (1.0 + k * y * y);
+        float m21 = (float) (k * z * y);
+        float m02 = (float) (k * x * z);
+        float m12 = (float) (k * y * z);
+        float m22 = (float) (1.0 + k * z * z);
+        float dx = (float) (px - (m00 * px + m01 * py + m02 * pz));
+        float dy = (float) (py - (m10 * px + m11 * py + m12 * pz));
+        float dz = (float) (pz - (m20 * px + m21 * py + m22 * pz));
+        return new Matrix4x4f(m00, m10, m20, 0, m01, m11, m21, 0, m02, m12, m22, 0, dx, dy, dz, 1);
+    }
+
+    /**
      * The cosine of a right angle is not zero but a residue of about 1e-16, and the sine of no turn
      * is negative zero. Both would make a quarter turn compare unequal to the same turn written out
      * by hand, so the residue is snapped away: a right angle means an exact 0, 1 or -1.

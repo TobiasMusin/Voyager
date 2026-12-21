@@ -65,7 +65,87 @@ public final class RenderScene {
             /** The scene's {@link RenderScene#lights()} changed, or how many of them are evaluated. */
             LIGHTS,
             /** A {@link RenderScene#setMaterial material override} was set or cleared. */
-            MATERIAL
+            MATERIAL,
+            /** {@link RenderScene#setInteractionMode what a drag on the canvas does} changed. */
+            INTERACTION_MODE
+        }
+    }
+
+    /**
+     * What a drag on the canvas means, and therefore what a viewer draws to drag with.
+     *
+     * <p>The three states a person works in: pick parts, move parts, resize parts. They are held by
+     * the scene rather than by whichever panel happens to be showing, because a scene-graph tree, a
+     * canvas and a controls strip all read the same scene and have to agree about what a click is
+     * going to do — and a host with its own toolbar can drive the same
+     * switch from its own buttons.</p>
+     */
+    public enum InteractionMode {
+        /** A click picks a part; nothing is dragged by hand. */
+        SELECT("Select"),
+        /** A drag slides the selection along one of the scene's axes. */
+        TRANSLATE("Move"),
+        /** A drag stretches the selection along one of the scene's axes. */
+        SCALE("Scale");
+
+        private final String label;
+
+        InteractionMode(String label) {
+            this.label = label;
+        }
+
+        /** Human-readable name for a picker. */
+        public String label() {
+            return label;
+        }
+    }
+
+    /**
+     * One axis of the space the scene draws in.
+     *
+     * <p>A gizmo handle, a nudge button and a drag all name a direction this way, which keeps them
+     * talking about the same line: the axes of the scene, not the axes of whichever part happens to be
+     * selected. Moving a group along the scene's X carries every part the same way, whatever direction
+     * its own placement points in.</p>
+     */
+    public enum Axis {
+        /** The scene's X axis. */
+        X("X", 1.0f, 0.0f, 0.0f),
+        /** The scene's Y axis. */
+        Y("Y", 0.0f, 1.0f, 0.0f),
+        /** The scene's Z axis. */
+        Z("Z", 0.0f, 0.0f, 1.0f);
+
+        private final String label;
+        private final float x;
+        private final float y;
+        private final float z;
+
+        Axis(String label, float x, float y, float z) {
+            this.label = label;
+            this.x = x;
+            this.y = y;
+            this.z = z;
+        }
+
+        /** Human-readable name for a handle or a picker. */
+        public String label() {
+            return label;
+        }
+
+        /** The axis' direction in the space the scene draws in. */
+        public float x() {
+            return x;
+        }
+
+        /** See {@link #x()}. */
+        public float y() {
+            return y;
+        }
+
+        /** See {@link #x()}. */
+        public float z() {
+            return z;
         }
     }
 
@@ -152,6 +232,15 @@ public final class RenderScene {
      * - wants the answer without a search.</p>
      */
     private RenderSceneNode selectedNode;
+
+    /**
+     * What a drag on the canvas means right now. {@link #setInteractionMode(InteractionMode)} changes it.
+     *
+     * <p>Held here so the tree, the canvas and the controls cannot disagree, and so a host with its own
+     * toolbar has one place to switch it.</p>
+     */
+    private InteractionMode interactionMode = InteractionMode.SELECT;
+
     private Matrix4x4f orientation = Matrix4x4f.IDENTITY;
     private float modelScale = 1.0f;
 
@@ -552,6 +641,7 @@ public final class RenderScene {
         if (selectedNode == node && selection.size() == (node == null ? 0 : 1)) {
             return;
         }
+        endDrag();
         setSelected(false, selection.toArray(RenderSceneNode[]::new));
         selection.clear();
         selectedNode = node;
@@ -581,6 +671,7 @@ public final class RenderScene {
         if (wanted.equals(List.copyOf(selection))) {
             return;
         }
+        endDrag();
         setSelected(false, selection.toArray(RenderSceneNode[]::new));
         selection.clear();
         for (RenderSceneNode node : wanted) {
@@ -599,6 +690,7 @@ public final class RenderScene {
         if (node == null || !selection.add(node)) {
             return;
         }
+        endDrag();
         node.setSelected(true);
         selectedNode = node;
         notifyListeners(new Change(Change.Kind.SELECTION, node));
@@ -614,6 +706,7 @@ public final class RenderScene {
         if (node == null) {
             return;
         }
+        endDrag();
         if (selection.remove(node)) {
             node.setSelected(false);
             if (selectedNode == node) {
@@ -632,6 +725,7 @@ public final class RenderScene {
         if (selection.isEmpty()) {
             return;
         }
+        endDrag();
         setSelected(false, selection.toArray(RenderSceneNode[]::new));
         selection.clear();
         selectedNode = null;
@@ -753,6 +847,308 @@ public final class RenderScene {
         if (last != null) {
             notifyListeners(new Change(Change.Kind.TRANSFORM, last));
         }
+    }
+
+    /**
+     * Slides the selection along {@code axis} by {@code units}, measured in the space the scene draws
+     * in. The pair to {@link #scaleSelectedBy(Axis, float)} for a stepper or a keyboard shortcut; a
+     * drag on a gizmo handle wants {@link #beginDrag()} with {@link #translateSelectedTo(Axis, float)}.
+     */
+    public synchronized void translateSelectedAlong(Axis axis, float units) {
+        Objects.requireNonNull(axis, "axis");
+        moveSelected(axis.x() * units, axis.y() * units, axis.z() * units);
+    }
+
+    /**
+     * Stretches the selection along {@code axis} by {@code factor} relative to how it stands now.
+     * Repeated calls accumulate, which is what a stepper or a keyboard shortcut wants; a drag on a
+     * gizmo handle wants {@link #beginDrag()} with {@link #scaleSelectedTo(Axis, float)}.
+     *
+     * <p>The stretch is anchored on the middle of the selection, so a part grows outwards from its own
+     * centre rather than sliding along the axis while it grows.</p>
+     */
+    public synchronized void scaleSelectedBy(Axis axis, float factor) {
+        Objects.requireNonNull(axis, "axis");
+        if (!Float.isFinite(factor) || factor <= 0.0f || factor == 1.0f) {
+            return;
+        }
+        List<RenderSceneNode> targets = drawersOf(selection);
+        if (targets.isEmpty()) {
+            return;
+        }
+        BoundingBox bounds = boundsOf(targets);
+        float pivotX = bounds.isValid() ? bounds.centerX() : 0.0f;
+        float pivotY = bounds.isValid() ? bounds.centerY() : 0.0f;
+        float pivotZ = bounds.isValid() ? bounds.centerZ() : 0.0f;
+        Matrix4x4f stretch = Matrix4x4f.scaledAlong(axis.x(), axis.y(), axis.z(), factor,
+                pivotX, pivotY, pivotZ);
+        for (RenderSceneNode node : targets) {
+            applySimilar(node, stretch);
+        }
+        notifyListeners(new Change(Change.Kind.TRANSFORM, targets.get(targets.size() - 1)));
+    }
+
+    /** What a drag on the canvas means right now. */
+    public synchronized InteractionMode interactionMode() {
+        return interactionMode;
+    }
+
+    /**
+     * Chooses what a drag on the canvas means: picking, moving or resizing.
+     *
+     * <p>Asking for the mode that is already set announces nothing, so a host that mirrors the mode in
+     * several widgets cannot send itself into a loop. Everything reading the scene - the canvas drawing
+     * a gizmo, the controls highlighting the right button, a status line - hears the change.</p>
+     */
+    public synchronized void setInteractionMode(InteractionMode mode) {
+        InteractionMode wanted = Objects.requireNonNull(mode, "mode");
+        if (interactionMode == wanted) {
+            return;
+        }
+        interactionMode = wanted;
+        notifyListeners(new Change(Change.Kind.INTERACTION_MODE, null));
+    }
+
+    // ------------------------------------------------------ one drag of a gizmo handle
+
+    /** The nodes the open drag is moving, empty while none is. */
+    private List<RenderSceneNode> dragTargets = List.of();
+
+    /**
+     * The edit each node in {@link #dragTargets} carried when the drag opened, {@code null} where it sat
+     * in its file pose. Every amount is written from this rather than composed onto the amount applied
+     * last time, which is what lets a handle be dragged out and back without drift.
+     */
+    private Matrix4x4f[] dragBaselines = new Matrix4x4f[0];
+
+    /** The point the open drag stretches around, in the space the scene draws in. */
+    private float dragPivotX;
+    private float dragPivotY;
+    private float dragPivotZ;
+
+    /** How far the open drag has moved the selection along each scene axis, in scene units. */
+    private float dragShiftX;
+    private float dragShiftY;
+    private float dragShiftZ;
+
+    /** How large the open drag has made the selection along each scene axis, 1.0 for unchanged. */
+    private float dragScaleX = 1.0f;
+    private float dragScaleY = 1.0f;
+    private float dragScaleZ = 1.0f;
+
+    /**
+     * Opens a drag: remembers where the selected nodes sit now, and the middle of the selection.
+     *
+     * <p>A drag on a handle reports an absolute amount - "this part has moved 12 units", "it is at 140%
+     * now" - rather than a stream of little steps. Composing a hundred tiny steps loses precision and
+     * slowly walks the part away from the amount the user asked for, and it leaves a part that was
+     * dragged out and back somewhere near, but not at, its starting pose. Writing every amount from the
+     * pose remembered here gives the same placement for the same amount, and an amount of nothing gives
+     * that pose back exactly.</p>
+     *
+     * <p>Opening a drag re-anchors on the current pose, so a part that was moved, stretched or spread
+     * out by other means in the meantime is dragged from where it stands now. Every element that draws
+     * under the selection is taken, because an edit delta only ever moves the node it is stored on:
+     * writing it on a selected assembly alone would leave the parts underneath exactly where they were.
+     * See {@link #drawersOf(Collection)}.</p>
+     *
+     * @return false when nothing is selected, so there is nothing to drag
+     */
+    public synchronized boolean beginDrag() {
+        List<RenderSceneNode> nodes = drawersOf(selection);
+        if (nodes.isEmpty()) {
+            endDrag();
+            return false;
+        }
+        dragTargets = nodes;
+        dragBaselines = baselinesOf(nodes);
+        BoundingBox bounds = boundsOf(nodes);
+        dragPivotX = bounds.isValid() ? bounds.centerX() : 0.0f;
+        dragPivotY = bounds.isValid() ? bounds.centerY() : 0.0f;
+        dragPivotZ = bounds.isValid() ? bounds.centerZ() : 0.0f;
+        dragShiftX = dragShiftY = dragShiftZ = 0.0f;
+        dragScaleX = dragScaleY = dragScaleZ = 1.0f;
+        return true;
+    }
+
+    /** Closes the open drag without changing any placement. */
+    public synchronized void endDrag() {
+        dragTargets = List.of();
+        dragBaselines = new Matrix4x4f[0];
+        dragShiftX = dragShiftY = dragShiftZ = 0.0f;
+        dragScaleX = dragScaleY = dragScaleZ = 1.0f;
+    }
+
+    /**
+     * Whether a drag is open, i.e. whether {@link #translateAmount(Axis)} and {@link #scaleFactor(Axis)}
+     * say anything about a drag the user is in the middle of.
+     */
+    public synchronized boolean isDragging() {
+        return !dragTargets.isEmpty();
+    }
+
+    /**
+     * Moves the selection so that it sits {@code units} along {@code axis} from where it stood when
+     * {@link #beginDrag()} opened the drag. Dragging back to zero puts it exactly back.
+     *
+     * <p>Every axis the drag has moved so far is kept, so dragging one handle along X and the next along
+     * Y carries the part diagonally instead of undoing the first move.</p>
+     *
+     * @return false when nothing is selected to move
+     */
+    public synchronized boolean translateSelectedTo(Axis axis, float units) {
+        Objects.requireNonNull(axis, "axis");
+        if (!Float.isFinite(units)) {
+            throw new IllegalArgumentException("Eine Verschiebung braucht einen endlichen Betrag, nicht "
+                    + units);
+        }
+        switch (axis) {
+            case X -> dragShiftX = units;
+            case Y -> dragShiftY = units;
+            case Z -> dragShiftZ = units;
+        }
+        return writeDrag();
+    }
+
+    /**
+     * Stretches the selection along {@code axis} to {@code factor} times the size it had when
+     * {@link #beginDrag()} opened the drag. A factor of 1.0 gives that size back exactly.
+     *
+     * <p>Only the extent along that axis changes: the part grows in the direction of the handle and
+     * stays as thick as it was across it, which is what dragging one coloured handle of a scale gizmo
+     * means. The stretch is anchored on the middle of the selection, so it grows outwards from its
+     * centre rather than sliding along the axis.</p>
+     *
+     * @return false when nothing is selected to stretch
+     */
+    public synchronized boolean scaleSelectedTo(Axis axis, float factor) {
+        Objects.requireNonNull(axis, "axis");
+        if (!Float.isFinite(factor) || factor <= 0.0f) {
+            throw new IllegalArgumentException("Eine Skalierung braucht einen positiven Faktor, nicht "
+                    + factor);
+        }
+        switch (axis) {
+            case X -> dragScaleX = factor;
+            case Y -> dragScaleY = factor;
+            case Z -> dragScaleZ = factor;
+        }
+        return writeDrag();
+    }
+
+    /** How far the open drag has moved the selection along {@code axis}, in scene units. */
+    public synchronized float translateAmount(Axis axis) {
+        Objects.requireNonNull(axis, "axis");
+        return switch (axis) {
+            case X -> dragShiftX;
+            case Y -> dragShiftY;
+            case Z -> dragShiftZ;
+        };
+    }
+
+    /** How large the selection has become along {@code axis} in the open drag, 1.0 for unchanged. */
+    public synchronized float scaleFactor(Axis axis) {
+        Objects.requireNonNull(axis, "axis");
+        return switch (axis) {
+            case X -> dragScaleX;
+            case Y -> dragScaleY;
+            case Z -> dragScaleZ;
+        };
+    }
+
+    /**
+     * Writes the open drag's amounts onto every dragged node, from the pose each one had when the drag
+     * opened.
+     *
+     * <p>The scene-space step is the shift outside the stretch, both measured around the middle of the
+     * selection as it was at the start. Each node's edit delta is that step read back through the node's
+     * own drawn basis, which is what keeps a turned or scaled model dragged in the direction the screen
+     * says rather than the direction the file happens to point.</p>
+     *
+     * <p>Nothing here touches the matrices the file stores, so the whole drag stays reversible with
+     * {@link #resetSelected()}.</p>
+     */
+    private boolean writeDrag() {
+        if (dragTargets.isEmpty() && !beginDrag()) {
+            return false;
+        }
+        if (dragShiftX == 0.0f && dragShiftY == 0.0f && dragShiftZ == 0.0f
+                && dragScaleX == 1.0f && dragScaleY == 1.0f && dragScaleZ == 1.0f) {
+            // Nothing asked for: hand every node back the pose the drag started from rather than
+            // composing a near-identity, whose rounding residue would both count as an edit and
+            // leave a part dragged out and back a hair away from where it began.
+            for (int i = 0; i < dragTargets.size(); i++) {
+                RenderSceneNode node = dragTargets.get(i);
+                node.session().setTransform(node.sourceNode().id(),
+                        i < dragBaselines.length ? dragBaselines[i] : null);
+            }
+            notifyListeners(new Change(Change.Kind.TRANSFORM, dragTargets.get(dragTargets.size() - 1)));
+            return true;
+        }
+        Matrix4x4f sceneStep = Matrix4x4f.IDENTITY;
+        if (dragScaleX != 1.0f) {
+            sceneStep = sceneStep.multiply(Matrix4x4f.scaledAlong(Axis.X.x(), Axis.X.y(), Axis.X.z(),
+                    dragScaleX, dragPivotX, dragPivotY, dragPivotZ));
+        }
+        if (dragScaleY != 1.0f) {
+            sceneStep = sceneStep.multiply(Matrix4x4f.scaledAlong(Axis.Y.x(), Axis.Y.y(), Axis.Y.z(),
+                    dragScaleY, dragPivotX, dragPivotY, dragPivotZ));
+        }
+        if (dragScaleZ != 1.0f) {
+            sceneStep = sceneStep.multiply(Matrix4x4f.scaledAlong(Axis.Z.x(), Axis.Z.y(), Axis.Z.z(),
+                    dragScaleZ, dragPivotX, dragPivotY, dragPivotZ));
+        }
+        if (dragShiftX != 0.0f || dragShiftY != 0.0f || dragShiftZ != 0.0f) {
+            sceneStep = Matrix4x4f.translation(dragShiftX, dragShiftY, dragShiftZ).multiply(sceneStep);
+        }
+        boolean written = false;
+        for (int i = 0; i < dragTargets.size(); i++) {
+            RenderSceneNode node = dragTargets.get(i);
+            Matrix4x4f step = sceneSimilar(node, sceneStep);
+            if (step == null) {
+                continue; // no usable axes: this part stays as it is rather than guess at a placement
+            }
+            Matrix4x4f baseline = i < dragBaselines.length ? dragBaselines[i] : null;
+            node.session().setTransform(node.sourceNode().id(),
+                    baseline == null ? step : step.multiply(baseline));
+            written = true;
+        }
+        if (!written) {
+            return false;
+        }
+        notifyListeners(new Change(Change.Kind.TRANSFORM, dragTargets.get(dragTargets.size() - 1)));
+        return true;
+    }
+
+    /**
+     * The box around {@code nodes} as they draw now, in scene units.
+     *
+     * <p>The middle of this box is where a gizmo is drawn and what a scale is anchored on, and the box
+     * itself decides how long a gizmo handle has to be to be recognisable next to the part.</p>
+     *
+     * @return the box, or {@link BoundingBox#EMPTY} when none of the nodes carries geometry
+     */
+    public synchronized BoundingBox boundsOf(Collection<? extends RenderSceneNode> nodes) {
+        BoundingBox bounds = BoundingBox.EMPTY;
+        if (nodes == null) {
+            return bounds;
+        }
+        for (RenderSceneNode node : nodes) {
+            if (node == null) {
+                continue;
+            }
+            DrawBounds box = boundsOfNode(node);
+            if (box == null) {
+                continue;
+            }
+            bounds = bounds.merge(new BoundingBox(box.minX(), box.minY(), box.minZ(),
+                    box.maxX(), box.maxY(), box.maxZ()));
+        }
+        return bounds;
+    }
+
+    /** The box around the selection, or {@link BoundingBox#EMPTY} when it carries no geometry. */
+    public synchronized BoundingBox selectionBounds() {
+        return boundsOf(selection);
     }
 
     /**
@@ -899,15 +1295,7 @@ public final class RenderScene {
      * somewhere plausible rather than not at all, so the shift comes back {@code null} for that node.</p>
      */
     private Matrix4x4f sceneShift(RenderSceneNode node, float dx, float dy, float dz) {
-        Matrix4x4f base = node.fileDisplayTransform();
-        Matrix4x4f turned = orientation;
-        if (!turned.isIdentity()) {
-            base = turned.multiply(base);
-        }
-        float scale = modelScale;
-        if (scale != 1.0f) {
-            base = Matrix4x4f.scale(scale).multiply(base);
-        }
+        Matrix4x4f base = drawnBasis(node);
         Matrix4x4f step = Matrix4x4f.translation(dx, dy, dz);
         if (base.isIdentity()) {
             return step;
@@ -917,6 +1305,79 @@ public final class RenderScene {
         } catch (IllegalArgumentException degeneratePlacement) {
             return null;
         }
+    }
+
+    /**
+     * The edit delta that carries a stretch wanted in the space the scene draws in.
+     *
+     * <p>The same read-back as {@link #sceneShift(RenderSceneNode, float, float, float)}: a node draws
+     * with {@code base · edit}, so a scene-space stretch {@code S} becomes {@code base⁻¹ · S · base} on
+     * the node's delta. Reading it back through the scene's orientation and scale as well is what keeps
+     * a stretched part upright and the right size when the model is shown turned or scaled.</p>
+     */
+    private Matrix4x4f sceneSimilar(RenderSceneNode node, Matrix4x4f sceneStep) {
+        Matrix4x4f base = drawnBasis(node);
+        if (base.isIdentity()) {
+            return sceneStep;
+        }
+        try {
+            return base.inverted().multiply(sceneStep).multiply(base);
+        } catch (IllegalArgumentException degeneratePlacement) {
+            return null;
+        }
+    }
+
+    /** Everything the scene puts left of a node's edit delta: its scale, orientation and file pose. */
+    private Matrix4x4f drawnBasis(RenderSceneNode node) {
+        Matrix4x4f base = node.fileDisplayTransform();
+        Matrix4x4f turned = orientation;
+        if (!turned.isIdentity()) {
+            base = turned.multiply(base);
+        }
+        float scale = modelScale;
+        if (scale != 1.0f) {
+            base = Matrix4x4f.scale(scale).multiply(base);
+        }
+        return base;
+    }
+
+    /**
+     * Composes a scene-space stretch into one node's edit delta, on the left, exactly as
+     * {@link #applyTranslation(RenderSceneNode, float, float, float)} does for a shift.
+     */
+    private void applySimilar(RenderSceneNode node, Matrix4x4f sceneStep) {
+        Matrix4x4f step = sceneSimilar(node, sceneStep);
+        if (step == null) {
+            return;
+        }
+        SceneSession session = node.session();
+        NodeId id = node.sourceNode().id();
+        Matrix4x4f recorded = session.editTransform(id);
+        session.setTransform(id, recorded == null ? step : step.multiply(recorded));
+    }
+
+    /**
+     * The nodes a drag of {@code nodes} has to write: every element that draws under them, listed once.
+     *
+     * <p>An edit delta is stored on one node and is applied only to that node's own placement, so a
+     * delta written on an assembly moves nothing its children draw - the children were placed by the
+     * transforms the file composed on the way down, before the delta. A drag that stopped at the
+     * selected assembly would therefore leave the parts where they are, and a selection holding both
+     * the assembly and one of its parts would still have to be written on that part. Walking down to
+     * the elements that carry geometry is what makes a gizmo drag move what the user can see, and
+     * listing each of them once is what keeps a part selected under its own assembly from being
+     * stretched twice.</p>
+     *
+     * <p>The same walk the explosion uses, for the same reason.</p>
+     */
+    private static List<RenderSceneNode> drawersOf(Collection<? extends RenderSceneNode> nodes) {
+        List<RenderSceneNode> drawers = new ArrayList<>();
+        for (RenderSceneNode node : nodes) {
+            if (node != null) {
+                collectDrawers(node, drawers);
+            }
+        }
+        return drawers.size() > 1 ? new ArrayList<>(new LinkedHashSet<>(drawers)) : drawers;
     }
 
     /**
@@ -1369,6 +1830,7 @@ public final class RenderScene {
         if (selection.isEmpty()) {
             return;
         }
+        endDrag(); // the poses a drag was measured from are about to be gone
         boolean touchedAnExplosion = false;
         for (RenderSceneNode node : exploded) {
             if (selection.contains(node)) {
@@ -1406,6 +1868,7 @@ public final class RenderScene {
 
     /** Drops the edits on every node of every session in the scene. */
     public synchronized void discardAllEdits() {
+        endDrag(); // every baseline a drag was measured from is about to be gone
         for (SceneSession session : sessions) {
             session.discardEdits();
         }

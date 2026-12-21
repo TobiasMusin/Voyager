@@ -190,6 +190,39 @@ class Matrix4x4fTest {
                 1, 1, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1).inverted());
     }
 
+    /**
+     * The stretch a scale gizmo handle asks for: grow along one direction, stay the same size across
+     * it, and keep the pivot where it was so the part grows outwards instead of sliding away.
+     */
+    @Test
+    void scalingAlongAnAxisStretchesAboutAPivot() {
+        Matrix4x4f stretch = Matrix4x4f.scaledAlong(1, 0, 0, 2.0f, 0, 0, 0);
+        assertArrayEquals(new float[] { 4, 2, 3 }, apply(stretch, new float[] { 2, 2, 3 }), 1e-6f);
+        assertArrayEquals(new float[] { 1, 5, -3 }, apply(stretch, new float[] { 0.5f, 5, -3 }), 1e-6f);
+
+        // A pivot that is not the origin: the pivot itself does not move, and the growth is measured
+        // from it in both directions.
+        Matrix4x4f about = Matrix4x4f.scaledAlong(0, 1, 0, 3.0f, 0, 10, 0);
+        assertArrayEquals(new float[] { 7, 10, -1 }, apply(about, new float[] { 7, 10, -1 }), 1e-6f);
+        assertArrayEquals(new float[] { 7, 40, -1 }, apply(about, new float[] { 7, 20, -1 }), 1e-6f);
+        assertArrayEquals(new float[] { 7, -20, -1 }, apply(about, new float[] { 7, 0, -1 }), 1e-6f);
+
+        // A direction that is not a coordinate axis, and not normalised: the factory normalises it, so
+        // the same line gives the same answer however long the vector handed in happens to be.
+        Matrix4x4f diagonal = Matrix4x4f.scaledAlong(1, 1, 0, 3.0f, 0, 0, 0);
+        assertArrayEquals(apply(diagonal, new float[] { 1, 1, 0 }),
+                apply(Matrix4x4f.scaledAlong(5, 5, 0, 3.0f, 0, 0, 0), new float[] { 1, 1, 0 }), 1e-6f);
+        // Along the line it grows, across it it does not: (1,-1,0) is across and stays put.
+        assertArrayEquals(new float[] { 1, -1, 0 }, apply(diagonal, new float[] { 1, -1, 0 }), 1e-6f);
+
+        assertEquals(Matrix4x4f.IDENTITY, Matrix4x4f.scaledAlong(0, 0, 1, 1.0f, 4, 5, 6),
+                "a factor of one is no stretch at all, and must not leave a near-identity behind");
+
+        IllegalArgumentException degenerate = assertThrows(IllegalArgumentException.class,
+                () -> Matrix4x4f.scaledAlong(0, 0, 0, 2.0f, 0, 0, 0));
+        org.junit.jupiter.api.Assertions.assertTrue(degenerate.getMessage().contains("Achse"));
+    }
+
     /** Multiplies the matrix by a point, returning the transformed x, y, z. */
     private static float[] apply(Matrix4x4f m, float[] p) {
         float[] s = m.storage();
