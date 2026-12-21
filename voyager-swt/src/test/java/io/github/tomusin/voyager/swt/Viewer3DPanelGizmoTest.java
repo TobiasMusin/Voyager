@@ -2,6 +2,7 @@ package io.github.tomusin.voyager.swt;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -232,6 +233,61 @@ class Viewer3DPanelGizmoTest {
         }
     }
 
+    /**
+     * Moving the cursor over a handle lights it up without starting a drag.
+     *
+     * <p>The highlight is the only answer a handle can give before it is grabbed: without it a user cannot
+     * tell which of six grips a press would take, and the gizmo reads as a decoration. The hover must also
+     * cost nothing while the cursor stays put, so the panel only repeats the question when the grip under
+     * the cursor really changed — a cursor sliding along one arrow asks once.</p>
+     */
+    @Test
+    void movingOverAHandleLightsItUpWithoutDraggingIt() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = openFixture();
+            scene.select(scene.nodes().get(1));
+            RecordingHandle renderer = new RecordingHandle(X_ARROW, scene);
+            Viewer3DPanel panel = new Viewer3DPanel(shell, SWT.NONE, scene, factoryFor(renderer));
+            realize(panel);
+
+            move(panel, 20, 20, 0, 0);
+            assertEquals(1, renderer.hovers, "moving over a handle did not light it up");
+            assertEquals(X_ARROW, renderer.hovered, "the wrong handle was lit up");
+            assertTrue(!scene.isDragging(), "hovering a handle opened a drag session");
+            assertEquals(0, renderer.dragSteps.size(), "hovering a handle dragged the selection");
+
+            move(panel, 24, 21, 0, 0);
+            move(panel, 28, 22, 0, 0);
+            assertEquals(1, renderer.hovers, "a cursor that stayed on the same grip was asked again");
+
+            renderer.handle = null; // the cursor has left the arrow
+            move(panel, 120, 120, 0, 0);
+            assertEquals(2, renderer.hovers, "leaving the handle did not put it back to rest");
+            assertNull(renderer.hovered, "a handle was left lit up after the cursor moved away");
+        }
+    }
+
+    /**
+     * A press does not ask what the cursor is resting on.
+     *
+     * <p>The press already asks that question once, as a grab. A second answer would be a second hit test
+     * for the same pixel, and a hover written at press time would light a handle the press might refuse.</p>
+     */
+    @Test
+    void aPressAsksAboutTheHandleOnce() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = openFixture();
+            scene.select(scene.nodes().get(1));
+            RecordingHandle renderer = new RecordingHandle(X_ARROW, scene);
+            Viewer3DPanel panel = new Viewer3DPanel(shell, SWT.NONE, scene, factoryFor(renderer));
+            realize(panel);
+
+            press(panel, 20, 20, BUTTON_LEFT, 0);
+            assertEquals(0, renderer.hovers, "the press also wrote a hover");
+            release(panel, 20, 20, BUTTON_LEFT, 0);
+        }
+    }
+
     private static final int BUTTON_LEFT = 1;
 
     private static void press(Viewer3DPanel panel, int x, int y, int button, int stateMask) {
@@ -263,7 +319,7 @@ class Viewer3DPanelGizmoTest {
     /** A renderer that records which gesture each mouse move turned into. */
     private static final class RecordingHandle implements RendererHandle {
 
-        private final GizmoHandle handle;
+        private GizmoHandle handle;
         private final RenderScene scene;
         private final List<Float> dragSteps = new ArrayList<>();
         private int handleQueries;
@@ -271,6 +327,9 @@ class Viewer3DPanelGizmoTest {
         private int pans;
         private int moves;
         private int picks;
+        /** How often the panel said which handle the cursor is resting on, and what it said last. */
+        private int hovers;
+        private GizmoHandle hovered;
 
         private RecordingHandle(GizmoHandle handle, RenderScene scene) {
             this.handle = handle;
@@ -429,6 +488,12 @@ class Viewer3DPanelGizmoTest {
                 return null;
             }
             return handle;
+        }
+
+        @Override
+        public void setHoveredGizmoHandle(GizmoHandle handle) {
+            hovers++;
+            hovered = handle;
         }
 
         @Override

@@ -140,6 +140,17 @@ public final class Viewer3DPanel extends Canvas
      */
     private GizmoHandle dragHandle;
 
+    /**
+     * The handle the cursor was last resting on, or {@code null} when it rested on nothing.
+     *
+     * <p>Only the grip it describes matters, and it is compared by type and axes rather than by value:
+     * the gizmo is rebuilt around the selection for every frame, so a handle that has not moved is still
+     * a different record after a redraw. Keeping the last answer here lets a still cursor cost nothing —
+     * the renderer is only told, and the canvas only redrawn, when the cursor really moved from one grip
+     * to another.</p>
+     */
+    private GizmoHandle hoverHandle;
+
     // The panel mirrors the draw options so a key press can flip them; the handle keeps no readable
     // copy of them.
     private boolean faces = true;
@@ -268,6 +279,7 @@ public final class Viewer3DPanel extends Canvas
         addPaintListener(this::onPaint);
         addListener(SWT.Resize, this::onResize);
         addListener(SWT.KeyDown, this::onKeyDown);
+        addListener(SWT.MouseExit, this::onMouseExit);
         addListener(SWT.Dispose, this::onDispose);
         scene.addListener(sceneChangeListener);
     }
@@ -421,6 +433,7 @@ public final class Viewer3DPanel extends Canvas
         this.scene.removeListener(sceneChangeListener);
         this.scene = next;
         this.scene.addListener(sceneChangeListener);
+        hoverHandle = null; // the new renderer draws its own gizmo, with nothing lit
         if (renderer != null) {
             context.makeCurrent();
             renderer.close();
@@ -981,7 +994,14 @@ public final class Viewer3DPanel extends Canvas
 
     @Override
     public void mouseMove(MouseEvent event) {
-        if (dragButton == 0 || renderer == null) {
+        if (dragButton == 0) {
+            // No button held: the cursor is either over a handle or it is not, and the only thing worth
+            // doing is lighting the handle up. Asking the renderer costs a hit test, so it is asked only
+            // while the canvas can answer one, and the redraw only when the answer actually changed.
+            updateGizmoHover(event);
+            return;
+        }
+        if (renderer == null) {
             return;
         }
         float dx = (float) (event.x - lastX) * surfaceScaleX();
@@ -1025,6 +1045,59 @@ public final class Viewer3DPanel extends Canvas
             return null;
         }
         return renderer.beginGizmoDragAt(pixel[0], pixel[1]);
+    }
+
+    /**
+     * Lights up the gizmo handle under the cursor, or puts it back to rest.
+     *
+     * <p>The question is only worth asking once the widget has a renderer that has drawn a frame, and
+     * the answer is only worth acting on when it differs from the last one: a cursor that travels along
+     * an arrow crosses the same grip over and over, and a redraw per move would rebuild the gizmo for
+     * nothing. A handle that is being dragged is deliberately left alone — the drag already owns it.</p>
+     */
+    private void updateGizmoHover(MouseEvent event) {
+        if (renderer == null || dragHandle != null) {
+            return;
+        }
+        int[] pixel = toDevicePixels(event.x, event.y);
+        if (pixel[0] < 0) {
+            return;
+        }
+        GizmoHandle over = renderer.gizmoHandleAt(pixel[0], pixel[1]);
+        if (gleicherGriff(hoverHandle, over)) {
+            return;
+        }
+        hoverHandle = over;
+        renderer.setHoveredGizmoHandle(over);
+        requestRedraw();
+    }
+
+    /**
+     * Whether two answers name the same grip — the same handle of the same gizmo, wherever each is
+     * sitting right now. {@code null} means no grip, so two nulls match and a null never matches a handle.
+     */
+    private static boolean gleicherGriff(GizmoHandle handle, GizmoHandle other) {
+        if (handle == null || other == null) {
+            return handle == other;
+        }
+        return handle.type() == other.type() && handle.axis() == other.axis()
+                && handle.secondAxis() == other.secondAxis();
+    }
+
+    /**
+     * Puts a lit handle back to rest when the cursor leaves the canvas.
+     *
+     * <p>SWT sends no further move events once the cursor is outside, so without this the last handle the
+     * cursor touched would stay highlighted for as long as the view was looking at it. A drag that leaves
+     * the canvas keeps its handle: the button is still down and the gesture is not over.</p>
+     */
+    private void onMouseExit(Event event) {
+        if (renderer == null || dragButton != 0 || hoverHandle == null) {
+            return;
+        }
+        hoverHandle = null;
+        renderer.setHoveredGizmoHandle(null);
+        requestRedraw();
     }
 
     @Override

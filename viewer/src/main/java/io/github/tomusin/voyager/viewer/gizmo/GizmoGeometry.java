@@ -23,8 +23,26 @@ public final class GizmoGeometry {
     /** Kanten eines Zylinders oder Kegels. */
     private static final int SEGMENTE = 14;
 
-    /** Durchsichtigkeit der Griffe. */
-    private static final float DECKKRAFT = 0.78f;
+    /**
+     * Durchsichtigkeit eines Griffs, über den der Cursor nicht geht.
+     *
+     * <p>Ein Gizmo aus sechs gleich lauten Griffen ist schwer zu lesen: man sieht nicht, welcher gerade
+     * gemeint ist. Die ruhenden Griffe treten deshalb zurück, und nur der Griff unter dem Cursor tritt
+     * heraus — siehe {@link #DECKKRAFT_AKTIV}.</p>
+     */
+    private static final float DECKKRAFT_RUHIG = 0.62f;
+
+    /** Durchsichtigkeit des Griffs, über den der Cursor geht. */
+    private static final float DECKKRAFT_AKTIV = 0.95f;
+
+    /**
+     * Anteil Weiß, der in die ruhenden Farben gemischt wird.
+     *
+     * <p>Zurücktreten heißt nicht abdunkeln: ein blasses Rot liest sich noch als Rot, ein dunkles Rot
+     * als Schatten. Gemischt wird zu jedem Kanal derselbe Anteil Weiß, wodurch die Farbe verblasst, statt
+     * ihre Wirkung zu verlieren.</p>
+     */
+    private static final float ABBLASS_ANTAIL = 0.18f;
 
     /**
      * Halbe Dicke des Schaftes als Anteil an der halben Dicke des Griffes.
@@ -58,11 +76,30 @@ public final class GizmoGeometry {
      * @return die Vertexdaten, leer, wenn das Gizmo keine Griffe hat
      */
     public static float[] interleaved(GizmoLayout layout, float worldUnitsPerPixel) {
+        return interleaved(layout, worldUnitsPerPixel, null);
+    }
+
+    /**
+     * Ein verschachtelter Vertex-Puffer, in dem der Griff unter dem Cursor herausgehoben ist.
+     *
+     * <p>Der hervorgehobene Griff muss nicht derselbe Datensatz sein, den das Layout trägt: das Gizmo
+     * wird für jeden Rahmen um die Auswahl neu gebaut, während der Cursor über mehreren Rahmen an
+     * derselben Stelle bleibt. Verglichen wird deshalb der Griff, nicht seine Lage — derselbe Typ auf
+     * denselben Achsen. Ein hervorgehobener Griff, den dieses Layout nicht zeichnet, hebt nichts hervor;
+     * ein anderer Griff als angesprungener Achse wäre eine Lüge über das, was der Cursor trifft.</p>
+     *
+     * @param layout             das anzuzeigende Gizmo
+     * @param worldUnitsPerPixel Welt-Einheiten pro Pixel des Bildes, in dem das Gizmo erscheint;
+     *                           {@code 0}, wenn das nicht bekannt ist
+     * @param hovered            der Griff, über dem der Cursor steht; {@code null} für keinen
+     * @return die Vertexdaten, leer, wenn das Gizmo keine Griffe hat
+     */
+    public static float[] interleaved(GizmoLayout layout, float worldUnitsPerPixel, GizmoHandle hovered) {
         Objects.requireNonNull(layout, "layout");
         List<Float> out = new ArrayList<>(512);
         float greifbar = greifbareHalbeDicke(worldUnitsPerPixel);
         for (GizmoHandle handle : layout.handles()) {
-            float[] farbe = farbe(handle);
+            float[] farbe = farbe(handle, gleicherGriff(handle, hovered));
             switch (handle.type()) {
                 case MOVE_AXIS -> {
                     // Die Spitze richtet sich nach derselben Untergrenze wie der Schaft, sonst wäre
@@ -91,6 +128,20 @@ public final class GizmoGeometry {
         return interleaved(layout, worldUnitsPerPixel).length / SCHRITT;
     }
 
+    /** Die Zahl der Vertexe, die {@link #interleaved(GizmoLayout, float, GizmoHandle)} erzeugt. */
+    public static int vertexCount(GizmoLayout layout, float worldUnitsPerPixel, GizmoHandle hovered) {
+        return interleaved(layout, worldUnitsPerPixel, hovered).length / SCHRITT;
+    }
+
+    /**
+     * Ob ein Griff desselben Griffs wie ein anderer ist — dieselbe Form auf denselben Achsen, gleichgültig
+     * wo beide gerade sitzen.
+     */
+    private static boolean gleicherGriff(GizmoHandle handle, GizmoHandle other) {
+        return other != null && handle.type() == other.type() && handle.axis() == other.axis()
+                && handle.secondAxis() == other.secondAxis();
+    }
+
     /**
      * Die halbe Dicke, die ein Stab mindestens haben soll, damit man ihn sieht.
      *
@@ -102,15 +153,32 @@ public final class GizmoGeometry {
         return worldUnitsPerPixel > 0.0f ? GizmoHitTest.MINDESTBREITE_PX * 0.5f * worldUnitsPerPixel : 0.0f;
     }
 
-    private static float[] farbe(GizmoHandle handle) {
+    /**
+     * Die Farbe eines Griffs: kräftig, wenn der Cursor darauf steht, verblasst sonst.
+     *
+     * <p>Der Shader mischt die Vertexfarbe über das Bild und gibt ihre Durchsichtigkeit weiter, was hier
+     * also ohne ihn reicht: ruhende Griffe sind blasser und durchsichtiger, der aktive farbig und fast
+     * deckend.</p>
+     */
+    private static float[] farbe(GizmoHandle handle, boolean aktiv) {
+        float[] kern;
         if (handle.axis() == null) {
-            return new float[] {0.86f, 0.86f, 0.86f, DECKKRAFT};
+            kern = new float[] {0.86f, 0.86f, 0.86f};
+        } else {
+            kern = switch (handle.axis().label()) {
+                case "X" -> new float[] {0.95f, 0.26f, 0.26f};
+                case "Y" -> new float[] {0.30f, 0.85f, 0.32f};
+                default -> new float[] {0.28f, 0.52f, 0.98f};
+            };
         }
-        return switch (handle.axis().label()) {
-            case "X" -> new float[] {0.95f, 0.26f, 0.26f, DECKKRAFT};
-            case "Y" -> new float[] {0.30f, 0.85f, 0.32f, DECKKRAFT};
-            default -> new float[] {0.28f, 0.52f, 0.98f, DECKKRAFT};
-        };
+        if (aktiv) {
+            return new float[] {kern[0], kern[1], kern[2], DECKKRAFT_AKTIV};
+        }
+        return new float[] {
+                kern[0] + (1.0f - kern[0]) * ABBLASS_ANTAIL,
+                kern[1] + (1.0f - kern[1]) * ABBLASS_ANTAIL,
+                kern[2] + (1.0f - kern[2]) * ABBLASS_ANTAIL,
+                DECKKRAFT_RUHIG};
     }
 
     /**

@@ -328,6 +328,21 @@ public interface RendererHandle extends AutoCloseable {
     GizmoHandle gizmoHandleAt(int x, int y);
 
     /**
+     * Say which gizmo handle the cursor is over, so the next frame paints that one lit up.
+     *
+     * <p>A gizmo offers six grips and the picture alone does not say which one a drag would take. A
+     * host calls this from its mouse-move handler with what {@link #gizmoHandleAt(int, int)} answered,
+     * and passes {@code null} when the cursor is over nothing. The handle is remembered by the grip it
+     * describes rather than by its coordinates, because the gizmo is rebuilt around the selection on
+     * every frame.</p>
+     *
+     * <p>Do nothing by default: a renderer that paints no handles has nothing to light up, and a widget
+     * should not have to know which renderers do. Hovering never changes what a click or a drag does.</p>
+     */
+    default void setHoveredGizmoHandle(GizmoHandle handle) {
+    }
+
+    /**
      * Opens a drag of the gizmo handle under a pixel, and hands back the handle that was grabbed.
      *
      * <p>A drag has to be opened at the moment the button goes down: the amounts it writes are

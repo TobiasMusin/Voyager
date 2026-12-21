@@ -386,6 +386,17 @@ final class EmbeddedRenderer implements RendererHandle {
     }
 
     /**
+     * Lights up the handle the cursor is over.
+     *
+     * <p>Nothing is drawn here: the next {@link #draw()} paints the gizmo with the hovered grip brighter
+     * than the others. A capture is unaffected either way, because a capture draws no handles at all.</p>
+     */
+    @Override
+    public void setHoveredGizmoHandle(GizmoHandle handle) {
+        renderer.setGizmoHover(handle);
+    }
+
+    /**
      * Opens a drag of whatever handle sits under a pixel.
      *
      * <p>The scene's drag session and this renderer's memory of the grip have to open together: the

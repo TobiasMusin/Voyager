@@ -1,5 +1,6 @@
 package io.github.tomusin.voyager.viewer.render;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -348,6 +349,73 @@ class EmbeddedRendererGizmoTest {
                     "the move gizmo painted rot=" + rot + " gruen=" + gruen + " blau=" + blau
                             + " pixels: an arrow the cursor can grab is hidden");
         }
+    }
+
+    /**
+     * The handle under the cursor is painted more strongly than the handles resting beside it.
+     *
+     * <p>A gizmo whose six grips all shout equally is hard to read, and a user cannot tell which grip a
+     * press would take. So the idle grips step back — paler and see-through — and only the grip the cursor
+     * is on comes forward. The highlight has to reach the picture, not just the hit test, which is what
+     * this compares: the same gizmo drawn twice, once with a hovered handle and once without.</p>
+     */
+    @Test
+    void theHandleUnderTheCursorIsPaintedMoreStronglyThanTheOthers() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface widget = new OffscreenSurface();
+                EmbeddedRenderer renderer = new EmbeddedRenderer(
+                        selectSomething(RenderScene.fromSession(SceneSession.of(snapshot))), widget)) {
+            framedInManualMode(widget, renderer);
+            renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 1.0f);
+            renderer.scene().setInteractionMode(InteractionMode.TRANSLATE);
+
+            renderer.draw();
+            int[] ruhig = widget.readImage().getRGB(0, 0, BREITE, HOEHE, null, 0, BREITE);
+
+            int[] at = pixelWithAHandle(renderer);
+            assumeTrue(at != null, "no gizmo handle was grabbable in a fitted view");
+            GizmoHandle over = renderer.gizmoHandleAt(at[0], at[1]);
+            assertNotNull(over, "a pixel holding a handle answered no handle");
+            renderer.setHoveredGizmoHandle(over);
+            renderer.draw();
+            int[] aktiv = widget.readImage().getRGB(0, 0, BREITE, HOEHE, null, 0, BREITE);
+
+            int changed = 0;
+            for (int i = 0; i < aktiv.length; i++) {
+                if (aktiv[i] != ruhig[i]) {
+                    changed++;
+                }
+            }
+            assertTrue(changed > 20, "hovering a handle changed " + changed + " pixels of the picture");
+            assertTrue(kraeftigeFarbe(aktiv) > kraeftigeFarbe(ruhig),
+                    "the hovered gizmo held " + kraeftigeFarbe(aktiv) + " strong pixels against "
+                            + kraeftigeFarbe(ruhig) + " for the idle one: nothing stepped forward");
+
+            renderer.setHoveredGizmoHandle(null);
+            renderer.draw();
+            int[] wieder = widget.readImage().getRGB(0, 0, BREITE, HOEHE, null, 0, BREITE);
+            assertArrayEquals(ruhig, wieder, "letting go of the hover left the gizmo changed");
+        }
+    }
+
+    /**
+     * Pixels whose colour is unmistakably one of the axis colours.
+     *
+     * <p>A strong difference between the brightest and the dullest channel is what separates a lit arrow
+     * from a washed-out one; the background and the part are both nearly grey and never count.</p>
+     */
+    private static int kraeftigeFarbe(int[] bild) {
+        int anzahl = 0;
+        for (int farbe : bild) {
+            int r = (farbe >> 16) & 0xFF;
+            int g = (farbe >> 8) & 0xFF;
+            int b = farbe & 0xFF;
+            if (Math.max(r, Math.max(g, b)) - Math.min(r, Math.min(g, b)) > 120) {
+                anzahl++;
+            }
+        }
+        return anzahl;
     }
 
     /**

@@ -178,6 +178,87 @@ class GizmoGeometryTest {
                 "the head is " + groessterAbstand + " wide but the shaft is " + halbeSchaftbreite);
     }
 
+    /**
+     * The handle the cursor is on is drawn brighter and more solid than the ones it is not on.
+     *
+     * <p>Without that difference the gizmo gives no answer to "which axis would this drag move", and the
+     * user has to guess by trying. The two levels have to be far enough apart to read at a glance, which
+     * is what the margin below pins.</p>
+     */
+    @Test
+    void theHandleUnderTheCursorIsPaintedMoreSolidlyThanTheOthers() {
+        GizmoLayout full = GizmoLayout.forSelection(PART, InteractionMode.TRANSLATE, 10.0f);
+        GizmoHandle arrow = full.handles().get(0);
+        GizmoLayout layout = new GizmoLayout(InteractionMode.TRANSLATE, full.centerX(), full.centerY(),
+                full.centerZ(), full.laenge(), List.of(arrow));
+
+        float[] idle = GizmoGeometry.interleaved(layout, WELT_PRO_PIXEL, null);
+        float[] hovered = GizmoGeometry.interleaved(layout, WELT_PRO_PIXEL, arrow);
+        assertTrue(idle.length > 0 && hovered.length > 0, "nothing was built for this handle");
+        assertEquals(idle.length, hovered.length, "hovering a handle changed its shape");
+
+        float idleAlpha = idle[ALPHA];
+        float hoveredAlpha = hovered[ALPHA];
+        assertTrue(hoveredAlpha > idleAlpha + 0.2f,
+                "hovered alpha " + hoveredAlpha + " is barely above idle alpha " + idleAlpha);
+        assertTrue(hoveredAlpha <= 1.0f && idleAlpha > 0.0f, "an alpha outside what blending can use");
+    }
+
+    /**
+     * Idle handles are pastel: paler than the hovered one, so the lit handle is the loudest thing in the
+     * gizmo rather than one of a dozen equally shouting arrows.
+     *
+     * <p>Pastel means pushed towards white, so every channel of the idle colour sits at or above the
+     * hovered one while the strongest channel gains least - the colour washes out instead of darkening.</p>
+     */
+    @Test
+    void anIdleHandleIsWashedOutComparedToTheLitOne() {
+        GizmoLayout full = GizmoLayout.forSelection(PART, InteractionMode.TRANSLATE, 10.0f);
+        GizmoHandle xArrow = full.handles().get(0);
+        GizmoLayout layout = new GizmoLayout(InteractionMode.TRANSLATE, full.centerX(), full.centerY(),
+                full.centerZ(), full.laenge(), List.of(xArrow));
+
+        float[] idle = GizmoGeometry.interleaved(layout, WELT_PRO_PIXEL, null);
+        float[] hovered = GizmoGeometry.interleaved(layout, WELT_PRO_PIXEL, xArrow);
+        // The X arrow is the red one, so its red channel is the strongest of the three.
+        assertTrue(idle[RGB] >= hovered[RGB] && idle[RGB + 1] > hovered[RGB + 1]
+                        && idle[RGB + 2] > hovered[RGB + 2],
+                "idle rgb " + idle[RGB] + "," + idle[RGB + 1] + "," + idle[RGB + 2]
+                        + " is not a paler version of " + hovered[RGB] + "," + hovered[RGB + 1] + ","
+                        + hovered[RGB + 2]);
+        assertTrue(idle[RGB] - hovered[RGB] < idle[RGB + 1] - hovered[RGB + 1],
+                "the strongest channel gained most, so the idle colour is washed out the wrong way");
+    }
+
+    /**
+     * A hovered handle that is not drawn changes nothing.
+     *
+     * <p>The cursor's handle is remembered across frames while the gizmo is rebuilt around the selection,
+     * so it can describe a grip the current mode no longer offers. Highlighting nothing is the honest
+     * answer; highlighting a different grip would light an axis the cursor is nowhere near.</p>
+     */
+    @Test
+    void aHoveredGripThatIsNotDrawnLightsNothingUp() {
+        GizmoLayout full = GizmoLayout.forSelection(PART, InteractionMode.TRANSLATE, 10.0f);
+        GizmoHandle xArrow = full.handles().get(0);
+        GizmoHandle yArrow = full.handles().get(1);
+        GizmoLayout layout = new GizmoLayout(InteractionMode.TRANSLATE, full.centerX(), full.centerY(),
+                full.centerZ(), full.laenge(), List.of(xArrow));
+
+        float[] idle = GizmoGeometry.interleaved(layout, WELT_PRO_PIXEL, null);
+        float[] other = GizmoGeometry.interleaved(layout, WELT_PRO_PIXEL, yArrow);
+        for (int i = 0; i < idle.length; i++) {
+            assertEquals(idle[i], other[i], 1.0e-6f,
+                    "a handle that is not drawn lit up a handle that is");
+        }
+    }
+
+    /** Offset of the alpha channel inside one vertex. */
+    private static final int ALPHA = 9;
+
+    /** Offset of the red channel inside one vertex; green and blue follow. */
+    private static final int RGB = 6;
+
     @Test
     void everyVertexCarriesAUsableNormalAndAVisibleColour() {
         float[] daten = GizmoGeometry.interleaved(

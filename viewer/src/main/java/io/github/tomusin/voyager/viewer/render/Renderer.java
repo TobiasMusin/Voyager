@@ -229,6 +229,11 @@ public final class Renderer implements AutoCloseable {
      * grow the box the camera frames, so a gizmo would push the scene away as it was being dragged.</p>
      */
     private GizmoLayout gizmoLayout;
+    /**
+     * The handle the cursor is over, or {@code null}. Only the grip matters — see {@link
+     * #setGizmoHover(GizmoHandle)}.
+     */
+    private GizmoHandle gizmoHovered;
     private float[] gizmoVertices = new float[0];
     private boolean gizmoVerticesStale;
 
@@ -357,6 +362,37 @@ public final class Renderer implements AutoCloseable {
     /** The gizmo the last frame painted, or {@code null}. */
     public GizmoLayout gizmo() {
         return gizmoLayout;
+    }
+
+    /**
+     * Say which handle the cursor is over, so the next frame paints that one lit up.
+     *
+     * <p>{@code null} means no handle is hovered. The handle is remembered by its grip rather than its
+     * coordinates — the gizmo is rebuilt around the selection on every frame, so the coordinates a hover
+     * was answered with are stale as soon as the part moves, exactly as for a drag. A handle that the
+     * layout no longer draws simply lights nothing up.</p>
+     *
+     * <p>Changing it marks the vertices dirty: the shape of the gizmo is unchanged, but its colours are
+     * baked into the vertices, so a hover costs one rebuild of a few hundred vertices and nothing at all
+     * while the cursor stays put.</p>
+     */
+    public void setGizmoHover(GizmoHandle hovered) {
+        if (gizmoHovered == hovered
+                || (gizmoHovered != null && hovered != null && gleicherGriff(gizmoHovered, hovered))) {
+            return;
+        }
+        gizmoHovered = hovered;
+        gizmoVerticesStale = true;
+    }
+
+    /** The handle the last frame was asked to light up, or {@code null}. */
+    public GizmoHandle gizmoHover() {
+        return gizmoHovered;
+    }
+
+    /** Whether two handles describe the same grip, ignoring where they happen to sit. */
+    private static boolean gleicherGriff(GizmoHandle a, GizmoHandle b) {
+        return a.type() == b.type() && a.axis() == b.axis() && a.secondAxis() == b.secondAxis();
     }
 
     /**
@@ -538,7 +574,7 @@ public final class Renderer implements AutoCloseable {
             return;
         }
         if (gizmoVerticesStale) {
-            gizmoVertices = GizmoGeometry.interleaved(gizmoLayout, lastWorldUnitsPerPixel);
+            gizmoVertices = GizmoGeometry.interleaved(gizmoLayout, lastWorldUnitsPerPixel, gizmoHovered);
             gizmoVerticesStale = false;
         }
         if (gizmoVertices.length == 0) {
