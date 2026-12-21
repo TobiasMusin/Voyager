@@ -52,6 +52,15 @@ public final class GizmoGeometry {
      */
     public static final float SCHAFT_ANTAIL = 0.30f;
 
+    /**
+     * Ein Schaft wird auf dem Bildschirm nie dünner als diese Breite in Pixeln gezeichnet.
+     *
+     * <p>Nur damit er nicht verschwindet: dünner als ein Pixel wäre unsichtbar, und ein zu fetter Strich
+     * wäre wieder ein Stab statt eines Pfeils. Die greifbare Fläche ist bewusst größer — siehe
+     * {@link GizmoHitTest#MINDESTBREITE_PX}. Wer knapp neben einem dünnen Schaft klickt, meint ihn.</p>
+     */
+    private static final float DICKE_MINDEST_PX = 3.0f;
+
     /** Anteil der Grifflänge, den die Spitze höchstens einnehmen darf. */
     private static final float SPITZEN_ANTAIL = 0.30f;
 
@@ -97,21 +106,21 @@ public final class GizmoGeometry {
     public static float[] interleaved(GizmoLayout layout, float worldUnitsPerPixel, GizmoHandle hovered) {
         Objects.requireNonNull(layout, "layout");
         List<Float> out = new ArrayList<>(512);
-        float greifbar = greifbareHalbeDicke(worldUnitsPerPixel);
+        float mindestDicke = mindesteZeichenHalbeDicke(worldUnitsPerPixel);
         for (GizmoHandle handle : layout.handles()) {
             float[] farbe = farbe(handle, gleicherGriff(handle, hovered));
             switch (handle.type()) {
                 case MOVE_AXIS -> {
-                    // Die Spitze richtet sich nach derselben Untergrenze wie der Schaft, sonst wäre
-                    // sie dünner als der Stab, den sie krönt.
-                    float dicke = Math.max(handle.radius(), greifbar);
+                    // Der Schaft wird dünn gezeichnet, die Spitze richtet sich nach ihm: eine Spitze,
+                    // die dünner wäre als der Stab, den sie krönt, wäre kein Pfeil mehr.
+                    float schaft = Math.max(handle.radius() * SCHAFT_ANTAIL, mindestDicke);
+                    float dicke = Math.max(handle.radius(), schaft);
                     float hoehe = spitzenHoehe(handle, dicke);
-                    stange(out, handle, farbe, Math.max(handle.radius() * SCHAFT_ANTAIL, greifbar),
-                            handle.length() - hoehe);
+                    stange(out, handle, farbe, schaft, handle.length() - hoehe);
                     kegel(out, handle, farbe, dicke, hoehe);
                 }
-                case SCALE_AXIS -> stange(out, handle, farbe, Math.max(handle.radius(), greifbar),
-                        handle.length());
+                case SCALE_AXIS -> stange(out, handle, farbe,
+                        Math.max(handle.radius(), mindestDicke), handle.length());
                 case MOVE_PLANE -> platte(out, handle, farbe);
                 case SCALE_UNIFORM -> wuerfel(out, handle, farbe);
             }
@@ -145,12 +154,14 @@ public final class GizmoGeometry {
     /**
      * Die halbe Dicke, die ein Stab mindestens haben soll, damit man ihn sieht.
      *
-     * <p>{@link GizmoHitTest} verlangt von einem Achsenstab dieselbe Breite auf dem Bildschirm: was
-     * man greifen kann, soll man auch sehen, sonst zieht man an einer unsichtbaren Linie. {@code 0}
-     * (und damit keine Untergrenze) bei einer unbekannten oder unsinnigen Bildgröße.</p>
+     * <p>Diese Untergrenze ist eine Zeichen- und keine Greifgrenze: sie hält den Schaft bei etwa
+     * {@value #DICKE_MINDEST_PX} Pixeln, damit er auch aus der Entfernung ein Strich bleibt. Die greifbare
+     * Fläche ist größer ({@link GizmoHitTest#MINDESTBREITE_PX}) — ein Cursor, der knapp neben einem dünnen
+     * Pfeil landet, meint diesen Pfeil. {@code 0} (und damit keine Untergrenze) bei einer unbekannten oder
+     * unsinnigen Bildgröße.</p>
      */
-    private static float greifbareHalbeDicke(float worldUnitsPerPixel) {
-        return worldUnitsPerPixel > 0.0f ? GizmoHitTest.MINDESTBREITE_PX * 0.5f * worldUnitsPerPixel : 0.0f;
+    private static float mindesteZeichenHalbeDicke(float worldUnitsPerPixel) {
+        return worldUnitsPerPixel > 0.0f ? DICKE_MINDEST_PX * 0.5f * worldUnitsPerPixel : 0.0f;
     }
 
     /**

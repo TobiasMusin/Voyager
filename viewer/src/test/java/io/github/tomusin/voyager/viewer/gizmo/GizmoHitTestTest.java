@@ -66,6 +66,25 @@ class GizmoHitTestTest {
         assertEquals(Axis.X, handle.axis());
     }
 
+    /**
+     * A cursor a few pixels beside the thin shaft still grabs the arrow.
+     *
+     * <p>The shaft is drawn as a thin line now, thinner than the area that grabs it. That is only kind if
+     * the grab area stays generous: a user who aims at an arrow and lands three pixels off it means that
+     * arrow, and a miss here reads as a gizmo that does not answer.</p>
+     */
+    @Test
+    void aCursorBesideTheThinShaftStillGrabsTheArrow() {
+        GizmoLayout layout = GizmoLayout.forSelection(PART, InteractionMode.TRANSLATE, 4.0f);
+        for (float pixel : new float[] {1.0f, 2.0f, 3.0f}) {
+            GizmoHandle handle = hit(layout, mittigX(2.0f), mittigY(0.0f) + pixel);
+            assertNotNull(handle, pixel + " pixels off the X arrow found nothing to grab");
+            assertEquals(Axis.X, handle.axis(),
+                    pixel + " pixels off the X arrow grabbed " + handle.type() + " " + handle.axis()
+                            + " instead");
+        }
+    }
+
     @Test
     void theArrowAlongYIsGrabbedHalfwayAlongItsLength() {
         GizmoLayout layout = GizmoLayout.forSelection(PART, InteractionMode.TRANSLATE, 4.0f);

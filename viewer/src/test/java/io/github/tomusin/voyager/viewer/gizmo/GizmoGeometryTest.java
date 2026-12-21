@@ -84,44 +84,57 @@ class GizmoGeometryTest {
     }
 
     /**
-     * A move arrow is drawn at least as thick as the hit test lets you grab it.
+     * The shaft is a thin line; the area that grabs the arrow is wider than what is drawn.
      *
-     * <p>The layout's own thickness is a fraction of the handle length, which is chosen for the handle's
-     * <em>length</em> on screen - so an arrow that reads as 64 pixels long is only about 3 pixels wide,
-     * while {@link GizmoHitTest} lets a cursor grab 9 pixels around its axis. The user then drags a
-     * handle they cannot see. Widening the drawn shaft to the same floor is what makes the grab area and
-     * the picture agree.</p>
+     * <p>The shaft used to be widened to the hit test's grab width so that "you grab what you see". That
+     * made every arrow a post: the grab width is a handful of pixels, which is far more than an arrow's
+     * shaft should be. A cursor that lands a couple of pixels beside a thin shaft clearly means that
+     * shaft, so the grab area is allowed to overreach the picture - and the arrow is free to look like
+     * an arrow.</p>
      */
     @Test
-    void aThinArrowIsDrawnAtLeastAsWideAsItIsGrabbable() {
-        float laenge = 3.2f; // 64 pixels long on the screen at this scale
+    void theShaftIsDrawnThinnerThanTheAreaThatGrabsIt() {
         float weltProPixel = 0.05f;
-        GizmoLayout full = GizmoLayout.forSelection(PART, InteractionMode.TRANSLATE, laenge);
+        GizmoLayout full = GizmoLayout.forSelection(PART, InteractionMode.TRANSLATE,
+                GizmoLayout.laengeFuer(weltProPixel, 620, PART));
         GizmoHandle arrow = full.handles().get(0);
-        assertTrue(arrow.radius() * GizmoGeometry.SCHAFT_ANTAIL
-                        < GizmoHitTest.MINDESTBREITE_PX * 0.5f * weltProPixel,
-                "this arrow is meant to be thinner than the grab area, or it proves nothing");
 
-        // One arrow on its own, so the vertices measured below can only be its shaft's.
         GizmoLayout layout = new GizmoLayout(InteractionMode.TRANSLATE, full.centerX(), full.centerY(),
                 full.centerZ(), full.laenge(), List.of(arrow));
         float[] daten = GizmoGeometry.interleaved(layout, weltProPixel);
 
-        // The shaft is a cylinder along X, so the vertices at its start stand off the axis by exactly
-        // its radius - and the axis is where the hit test measures its 9 pixels of grab width.
-        float groessterAbstand = 0.0f;
-        for (int i = 0; i + 2 < daten.length; i += FLOATS_PER_VERTEX) {
-            if (daten[i] > layout.centerX() + 1e-3f) {
-                continue;
-            }
-            float y = daten[i + 1] - layout.centerY();
-            float z = daten[i + 2] - layout.centerZ();
-            groessterAbstand = Math.max(groessterAbstand, (float) Math.sqrt(y * y + z * z));
-        }
+        float halbeSchaftbreite = halbeSchaftbreite(daten, layout, arrow);
         float halbeGreifbreite = GizmoHitTest.MINDESTBREITE_PX * 0.5f * weltProPixel;
-        assertTrue(groessterAbstand + 1e-6f >= halbeGreifbreite,
-                "the drawn shaft is " + groessterAbstand + " wide but the cursor grabs "
-                        + halbeGreifbreite);
+        assertTrue(halbeSchaftbreite < halbeGreifbreite,
+                "the shaft is drawn " + (2.0f * halbeSchaftbreite / weltProPixel) + " pixels wide, which is"
+                        + " as fat as the " + GizmoHitTest.MINDESTBREITE_PX + " pixel grab area: the arrow"
+                        + " is a rod again");
+    }
+
+    /**
+     * At the size the gizmo is actually drawn, an arrow has to read as an arrow: a thin shaft and a head
+     * that is clearly wider.
+     *
+     * <p>{@link GizmoLayout} sizes a handle by its <em>length</em> on screen, so the thickness a user
+     * sees is whatever these two proportions make of it. Measuring the picture in pixels is the only way
+     * to catch a gizmo that quietly turns into a thick spike - which is exactly what the user reported.</p>
+     */
+    @Test
+    void anArrowIsAThinShaftWithAClearlyWiderHeadOnScreen() {
+        float weltProPixel = 0.05f;
+        GizmoLayout full = GizmoLayout.forSelection(PART, InteractionMode.TRANSLATE,
+                GizmoLayout.laengeFuer(weltProPixel, 620, PART));
+        GizmoHandle arrow = full.handles().get(0);
+
+        GizmoLayout layout = new GizmoLayout(InteractionMode.TRANSLATE, full.centerX(), full.centerY(),
+                full.centerZ(), full.laenge(), List.of(arrow));
+        float[] daten = GizmoGeometry.interleaved(layout, weltProPixel);
+
+        float shaftPx = 2.0f * halbeSchaftbreite(daten, layout, arrow) / weltProPixel;
+        float headPx = 2.0f * groessterAbstandVonDerAchse(daten, layout, arrow) / weltProPixel;
+        assertTrue(shaftPx <= 4.0f, "the shaft is " + shaftPx + " pixels wide at the size the gizmo is drawn");
+        assertTrue(headPx > 2.0f * shaftPx,
+                "the head is " + headPx + " pixels against a shaft of " + shaftPx + ": no arrow to read");
     }
 
     /**
@@ -166,16 +179,40 @@ class GizmoGeometryTest {
                 full.centerZ(), full.laenge(), List.of(arrow));
         float[] daten = GizmoGeometry.interleaved(layout, WELT_PRO_PIXEL);
 
-        float halbeGreifbreite = GizmoHitTest.MINDESTBREITE_PX * 0.5f * WELT_PRO_PIXEL;
-        float halbeSchaftbreite = Math.max(arrow.radius() * GizmoGeometry.SCHAFT_ANTAIL, halbeGreifbreite);
-        float groessterAbstand = 0.0f;
-        for (int i = 0; i + 2 < daten.length; i += FLOATS_PER_VERTEX) {
-            float y = daten[i + 1] - arrow.centerY();
-            float z = daten[i + 2] - arrow.centerZ();
-            groessterAbstand = Math.max(groessterAbstand, (float) Math.sqrt(y * y + z * z));
-        }
+        float halbeSchaftbreite = halbeSchaftbreite(daten, layout, arrow);
+        float groessterAbstand = groessterAbstandVonDerAchse(daten, layout, arrow);
         assertTrue(groessterAbstand > 2.0f * halbeSchaftbreite,
                 "the head is " + groessterAbstand + " wide but the shaft is " + halbeSchaftbreite);
+    }
+
+    /**
+     * Halbe Dicke des Schaftes, gemessen an den Vertexen direkt am Griffanfang: dort steht nur der
+     * Zylinder, die Spitze beginnt weiter draußen.
+     */
+    private static float halbeSchaftbreite(float[] daten, GizmoLayout layout, GizmoHandle arrow) {
+        float groessterAbstand = 0.0f;
+        for (int i = 0; i + 2 < daten.length; i += FLOATS_PER_VERTEX) {
+            if (daten[i] > layout.centerX() + 1.0e-3f) {
+                continue;
+            }
+            groessterAbstand = Math.max(groessterAbstand, abstandVonDerAchse(daten, i, arrow));
+        }
+        return groessterAbstand;
+    }
+
+    /** Der größte Abstand eines Vertexes von der Achse des Griffes - die halbe Breite der Spitze. */
+    private static float groessterAbstandVonDerAchse(float[] daten, GizmoLayout layout, GizmoHandle arrow) {
+        float groessterAbstand = 0.0f;
+        for (int i = 0; i + 2 < daten.length; i += FLOATS_PER_VERTEX) {
+            groessterAbstand = Math.max(groessterAbstand, abstandVonDerAchse(daten, i, arrow));
+        }
+        return groessterAbstand;
+    }
+
+    private static float abstandVonDerAchse(float[] daten, int i, GizmoHandle arrow) {
+        float y = daten[i + 1] - arrow.centerY();
+        float z = daten[i + 2] - arrow.centerZ();
+        return (float) Math.sqrt(y * y + z * z);
     }
 
     /**
