@@ -334,6 +334,52 @@ class EmbeddedRendererCaptureTest {
         }
     }
 
+    /**
+     * A capture is drawn with the sample count the scene asks for, not the count the surface it is
+     * drawn into happens to have been built with. The block fixture is used here rather than the
+     * coffee maker because its silhouette is a handful of straight lines, so the blend at an edge is
+     * unmistakable.
+     */
+    @Test
+    void aCaptureIsDrawnWithTheSampleCountTheSceneAsksFor() throws Exception {
+        assumeTrue(haveContext());
+        Path block = Path.of("..", "core", "src", "main", "resources", "example_block_jt10.3.jt")
+                .toAbsolutePath().normalize();
+        assumeTrue(Files.isRegularFile(block), "missing " + block);
+        try (JtSnapshot snapshot = JtFile.open(block);
+                OffscreenSurface widget = new OffscreenSurface(0);
+                EmbeddedRenderer renderer = new EmbeddedRenderer(RenderScene.fromSession(SceneSession.of(snapshot)),
+                        widget)) {
+            widget.resize(128, 128);
+            renderer.draw();
+            renderer.fitAll();
+            renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 0.0f);
+
+            renderer.scene().setSampleCount(0);
+            int withoutAntiAliasing = blendedPixels(renderer.capture(128, 128));
+            renderer.scene().setSampleCount(8);
+            int withAntiAliasing = blendedPixels(renderer.capture(128, 128));
+
+            assertTrue(withAntiAliasing > withoutAntiAliasing,
+                    "8x gave " + withAntiAliasing + " blended edge pixels, 0x gave " + withoutAntiAliasing);
+        }
+    }
+
+    /**
+     * How many pixels of a capture are neither fully background nor fully geometry. Against a fully
+     * transparent backdrop, only multisampling can produce such a pixel.
+     */
+    private static int blendedPixels(RenderCapture capture) {
+        int blended = 0;
+        for (int pixel : capture.argb()) {
+            int alpha = (pixel >> 24) & 0xFF;
+            if (alpha > 0x0F && alpha < 0xF0) {
+                blended++;
+            }
+        }
+        return blended;
+    }
+
     /** How many pixels of a capture are opaque enough to be part of the geometry. */
     private static int solidPixels(RenderCapture capture) {
         int solid = 0;

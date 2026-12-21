@@ -65,6 +65,14 @@ final class EmbeddedRenderer implements RendererHandle {
      * rebuild a few megabytes of driver objects per capture.
      */
     private OffscreenSurface captureSurface;
+    /**
+     * The sample count {@link #captureSurface} was built with.
+     *
+     * <p>A surface decides its sample count when it is created, so a host that changes
+     * {@link RenderScene#setSampleCount(int)} mid-session has to be given a new capture surface —
+     * otherwise a thumbnail would keep the edges the scene had when the first one was taken.</p>
+     */
+    private int captureSamples = -1;
     /** The read-back buffer behind {@link #captureSurface}, likewise reused. */
     private RenderFrame captureFrame;
     /**
@@ -587,8 +595,15 @@ final class EmbeddedRenderer implements RendererHandle {
                     + height);
         }
         if (captureSurface == null) {
-            captureSurface = new OffscreenSurface();
+            captureSamples = scene.sampleCount();
+            captureSurface = new OffscreenSurface(captureSamples);
             captureFrame = new RenderFrame();
+        } else if (captureSamples != scene.sampleCount()) {
+            // The count is fixed when the surface is built, so a scene that changed its mind needs a
+            // new surface. The read-back buffer is size-independent and stays.
+            captureSurface.close();
+            captureSamples = scene.sampleCount();
+            captureSurface = new OffscreenSurface(captureSamples);
         }
         // What the window last showed, so a capture of a scene the host has since changed agrees with
         // the picture the user is looking at. Before the first frame there is nothing drawn, and

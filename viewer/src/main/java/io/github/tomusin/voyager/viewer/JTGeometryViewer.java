@@ -48,6 +48,7 @@ import static org.lwjgl.glfw.GLFW.GLFW_OPENGL_PROFILE;
 import static org.lwjgl.glfw.GLFW.GLFW_PRESS;
 import static org.lwjgl.glfw.GLFW.GLFW_RELEASE;
 import static org.lwjgl.glfw.GLFW.GLFW_RESIZABLE;
+import static org.lwjgl.glfw.GLFW.GLFW_SAMPLES;
 import static org.lwjgl.glfw.GLFW.GLFW_TRUE;
 import static org.lwjgl.glfw.GLFW.GLFW_VISIBLE;
 import static org.lwjgl.glfw.GLFW.glfwCreateWindow;
@@ -218,6 +219,11 @@ public class JTGeometryViewer {
         glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
         glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
+        // The standalone window asks its own context for multisampled samples, which is the only way a
+        // GLFW window gets them: unlike an offscreen surface, there is no framebuffer of ours to build
+        // the samples into. GLFW picks the nearest it has when a count is unavailable, so a driver
+        // without multisampling still opens a window.
+        glfwWindowHint(GLFW_SAMPLES, RenderScene.DEFAULT_SAMPLE_COUNT);
 
         window = glfwCreateWindow(WIDTH, HEIGHT, "JT Geometry Viewer", NULL, NULL);
         if (window == NULL) {

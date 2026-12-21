@@ -448,6 +448,25 @@ Opacity travels with the colour: an alpha below 1 makes the element translucent 
 the opaque ones, the same way a see-through part in a file is. The picker keeps the alpha the element
 already had, so repainting a part does not quietly make it solid.
 
+### anti-aliasing
+
+how many samples an edge gets is scene state: `scene.setSampleCount(int)` and `scene.sampleCount()`.
+The counts are `0` (off), `2`, `4`, `8` and `16`; anything else is refused with an `IllegalArgumentException`,
+and the default is `4`. `AntiAliasing.isSupportedSampleCount(int)`, `AntiAliasing.requireSupportedSampleCount(int)`
+and `AntiAliasing.label(int)` are there for a host that wants to build its own picker. Changing the count
+announces one `Change` of kind `ANTI_ALIASING`.
+
+A driver decides what it can actually deliver, so the count asked for is a request: the viewer clamps it to
+`GL_MAX_SAMPLES` and `Viewer3DPanel.sampleCount()` answers with what was built, which may be lower. A count
+cannot be changed in place — the sample storage is allocated with the framebuffer — so a surface that notices
+a different count throws its buffers away and rebuilds them on the next resize. That is why the count lives
+on the scene rather than on the view: a surface has to know it before it is built, which is before any view
+state could be replayed to it.
+
+`EmbeddedRenderer.capture(...)` draws with the scene's count, so a png written by a host is anti-aliased the
+same way its window is. `new OffscreenSurface(int)` still takes the count directly for a caller who wants a
+fixed one.
+
 ### the view state
 
 `viewState()` returns a `PlmxmlViewState`: the camera, the projection, the lights, the up axis and the
@@ -469,7 +488,7 @@ by any conforming reader, so the writer emits them as numeric character referenc
 `OffscreenSurface` and `RenderFrame` in `io.github.tomusin.voyager.viewer.render` draw a frame into a
 framebuffer with no window anywhere and read the pixels back. Voyager never creates a gl context and
 never bundles a gl stack: the caller brings an already-current context, and the surface owns only its
-framebuffers. `new OffscreenSurface(4)` asks for msaa — 0, 2, 4 or 8, clamped to what the driver
+framebuffers. `new OffscreenSurface(4)` asks for msaa — 0, 2, 4, 8 or 16, clamped to what the driver
 offers — and `setBackgroundColor(r, g, b, a)` decides what is between the triangles, where the alpha
 only shows up offscreen: a background at alpha 0 is how a cut-out of the part is written to a png.
 

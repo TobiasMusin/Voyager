@@ -106,6 +106,16 @@ public final class Viewer3DPanel extends Canvas
     private GlContext context;
     private CanvasSurface surface;
     private RendererHandle renderer;
+    /**
+     * The sample count {@link #surface} was built with.
+     *
+     * <p>A surface fixes its sample count when it is created, because that is when the driver allocates
+     * the multisampled storage. So a scene whose {@link RenderScene#sampleCount()} changed cannot be
+     * reconfigured in place: the next frame notices the difference here and builds a new surface, which
+     * is also why the count is remembered rather than read back from the surface — the surface has
+     * already lowered it to what the driver offers.</p>
+     */
+    private int surfaceSamples;
     private boolean contextFailed;
     private String failureReason;
 
@@ -397,7 +407,8 @@ public final class Viewer3DPanel extends Canvas
             context.makeCurrent();
             renderer.close();
             surface.close();
-            surface = new CanvasSurface(context);
+            surfaceSamples = next.sampleCount();
+            surface = new CanvasSurface(context, surfaceSamples);
             renderer = factory.create(next, surface);
             applyViewState();
         }
@@ -762,6 +773,13 @@ public final class Viewer3DPanel extends Canvas
         }
         context.makeCurrent();
         context.installCapabilities();
+        if (surfaceSamples != scene.sampleCount()) {
+            // The scene asked for different edges than the surface was built with. The count is baked
+            // into the driver's renderbuffers, so the buffers are rebuilt; the renderer keeps its
+            // camera, draw options and measured scene because it still owns the same surface.
+            surface.setRequestedSamples(scene.sampleCount());
+            surfaceSamples = scene.sampleCount();
+        }
         int[] pixels = deviceSize();
         surface.resize(pixels[0], pixels[1]);
         renderer.draw();
@@ -777,10 +795,24 @@ public final class Viewer3DPanel extends Canvas
             return false;
         }
         context = created;
-        surface = new CanvasSurface(context);
+        surfaceSamples = scene.sampleCount();
+        surface = new CanvasSurface(context, surfaceSamples);
         renderer = factory.create(scene, surface);
         applyViewState();
         return true;
+    }
+
+    /**
+     * The samples per pixel this widget is drawing with.
+     *
+     * <p>What the driver agreed to, not what the scene asked for: a machine without multisampling
+     * answers 0 to a request for 8. A host that wants to promise smooth edges in its own UI reads this
+     * rather than {@link RenderScene#sampleCount()}.</p>
+     *
+     * @return 0 when the widget has no context yet
+     */
+    public int sampleCount() {
+        return surface != null ? surface.samples() : 0;
     }
 
     /**

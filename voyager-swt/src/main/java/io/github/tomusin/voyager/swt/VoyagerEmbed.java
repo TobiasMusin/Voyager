@@ -680,6 +680,42 @@ public final class VoyagerEmbed implements AutoCloseable {
     }
 
     /**
+     * Says how many samples per pixel the picture is drawn with.
+     *
+     * <p>0 switches multisampling off; 2, 4, 8 and 16 switch it on at that count. What a frame actually
+     * gets can be lower — the driver's {@code GL_MAX_SAMPLES} has the last word — so a host that needs
+     * to report the setting reads it back from {@link #sampleCount()}.</p>
+     *
+     * <p>The scene holds the value rather than the widget, so a scene-graph tree, a controls strip and
+     * any second view of the same scene agree on it, and a view created later starts with it.</p>
+     *
+     * @param sampleCount one of {@link AntiAliasing#SUPPORTED_SAMPLE_COUNTS}
+     * @throws IllegalArgumentException if it is not one of them
+     */
+    public void setSampleCount(int sampleCount) {
+        scene.setSampleCount(sampleCount);
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * @return the samples per pixel asked for, which is not necessarily what the driver is giving
+     */
+    public int sampleCount() {
+        return scene.sampleCount();
+    }
+
+    /**
+     * The samples per pixel the widget is really drawing with, or 0 when it has no context yet.
+     *
+     * <p>The honest answer to "are the edges smooth?" — a driver without multisampling reports 0 to a
+     * request for 8. Read this rather than {@link #sampleCount()} when a host is about to promise
+     * something to a user.</p>
+     */
+    public int actualSampleCount() {
+        return view.viewer().sampleCount();
+    }
+
+    /**
      * Says what a frame is cleared to, alpha included. The alpha only matters offscreen, where it
      * is how a cut-out of the part is written out.
      *

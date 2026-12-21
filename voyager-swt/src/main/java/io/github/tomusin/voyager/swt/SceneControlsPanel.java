@@ -22,6 +22,7 @@ import io.github.tomusin.voyager.core.NodeMaterial;
 import io.github.tomusin.voyager.core.Units;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
+import io.github.tomusin.voyager.core.render.AntiAliasing;
 
 /**
  * The controls that act on the selection, as a widget of their own.
@@ -71,6 +72,7 @@ public final class SceneControlsPanel extends Composite {
     private Combo moveStep;
     private Combo upAxis;
     private Combo fileUnit;
+    private Combo antiAliasing;
     /** The interaction modes as one radio button each, in {@link RenderScene.InteractionMode}'s order. */
     private Button[] modeButtons;
     private Slider spread;
@@ -245,6 +247,26 @@ public final class SceneControlsPanel extends Composite {
                 if (cameraFit != null) {
                     cameraFit.run();
                 }
+            }
+        });
+
+        // The stair-steps along a part's silhouette are the first thing a person reads as poor quality.
+        // The count is scene state, so a host with its own toolbar can set it too and this combo follows.
+        new Label(this, SWT.NONE).setText("Anti-aliasing");
+        antiAliasing = new Combo(this, SWT.READ_ONLY);
+        int[] counts = AntiAliasing.SUPPORTED_SAMPLE_COUNTS;
+        String[] countLabels = new String[counts.length];
+        for (int i = 0; i < counts.length; i++) {
+            countLabels[i] = AntiAliasing.label(counts[i]);
+        }
+        antiAliasing.setItems(countLabels);
+        antiAliasing.setToolTipText("Samples per pixel along an edge. A machine without multisampling "
+                + "draws fewer than asked for");
+        selectSampleCount();
+        antiAliasing.addListener(SWT.Selection, event -> {
+            int chosen = antiAliasing.getSelectionIndex();
+            if (chosen >= 0) {
+                scene.setSampleCount(counts[chosen]);
             }
         });
     }
@@ -529,6 +551,25 @@ public final class SceneControlsPanel extends Composite {
         fileUnit.select(-1);
     }
 
+    /**
+     * Puts the anti-aliasing combo in step with the scene.
+     *
+     * <p>The scene holds the count that was asked for, not the count the driver agreed to, so the combo
+     * always has a match. A host could still set a count the built-in list has dropped; that leaves
+     * nothing selected rather than pointing at the wrong row.</p>
+     */
+    private void selectSampleCount() {
+        int[] counts = AntiAliasing.SUPPORTED_SAMPLE_COUNTS;
+        int wanted = scene.sampleCount();
+        for (int i = 0; i < counts.length; i++) {
+            if (counts[i] == wanted) {
+                antiAliasing.select(i);
+                return;
+            }
+        }
+        antiAliasing.select(-1);
+    }
+
     private void nudge(String[] axis) {
         float step = moveStepValue();
         scene.nudgeSelected(step * Float.parseFloat(axis[1]),
@@ -582,6 +623,7 @@ public final class SceneControlsPanel extends Composite {
         // A flip from the 3D view's keyboard, or a host calling setUpAxis itself, has to show here too.
         selectUpAxis();
         selectFileUnit();
+        selectSampleCount();
         selectMode();
         syncSpread();
         syncColour();

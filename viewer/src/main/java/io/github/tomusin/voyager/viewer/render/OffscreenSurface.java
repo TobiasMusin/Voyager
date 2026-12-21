@@ -11,6 +11,7 @@ import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL14;
 import org.lwjgl.opengl.GL30;
 
+import io.github.tomusin.voyager.core.render.AntiAliasing;
 import io.github.tomusin.voyager.core.render.GraphicsSurface;
 
 /**
@@ -51,8 +52,11 @@ public final class OffscreenSurface implements GraphicsSurface {
     /**
      * The sample counts a surface may be asked for. Anything else is rejected rather than rounded,
      * because a host that asks for 3 wants to be told it cannot have it, not quietly given 4.
+     *
+     * <p>This is {@link AntiAliasing#SUPPORTED_SAMPLE_COUNTS} — the same list every surface works from,
+     * aliased here so a host that already reads it off this class keeps working.</p>
      */
-    public static final int[] SUPPORTED_SAMPLE_COUNTS = {0, 2, 4, 8};
+    public static final int[] SUPPORTED_SAMPLE_COUNTS = AntiAliasing.SUPPORTED_SAMPLE_COUNTS;
 
     private final int requestedSamples;
     private int samples;
@@ -67,7 +71,7 @@ public final class OffscreenSurface implements GraphicsSurface {
     private int height;
 
     /**
-     * @param requestedSamples samples per pixel: 0 for none, or 2, 4 or 8; the driver's
+     * @param requestedSamples samples per pixel: 0 for none, or 2, 4, 8 or 16; the driver's
      *                         {@code GL_MAX_SAMPLES} has the final say, and a request above it is
      *                         lowered to the largest supported count
      */
@@ -86,12 +90,7 @@ public final class OffscreenSurface implements GraphicsSurface {
 
     /** Whether a count is one this surface can be built with. */
     public static boolean isSupportedSampleCount(int count) {
-        for (int supported : SUPPORTED_SAMPLE_COUNTS) {
-            if (supported == count) {
-                return true;
-            }
-        }
-        return false;
+        return AntiAliasing.isSupportedSampleCount(count);
     }
 
     /**
@@ -106,22 +105,7 @@ public final class OffscreenSurface implements GraphicsSurface {
      *         reports no multisampling at all
      */
     public static int clampSamples(int requested) {
-        if (requested <= 0) {
-            return 0;
-        }
-        int max;
-        try {
-            max = GL30.glGetInteger(GL30.GL_MAX_SAMPLES);
-        } catch (RuntimeException | LinkageError noContext) {
-            return 0; // no context to ask, so no multisampling to promise
-        }
-        int chosen = 0;
-        for (int candidate : SUPPORTED_SAMPLE_COUNTS) {
-            if (candidate <= requested && candidate <= max) {
-                chosen = candidate;
-            }
-        }
-        return chosen;
+        return Multisampling.clamp(requested);
     }
 
     @Override
@@ -202,6 +186,7 @@ public final class OffscreenSurface implements GraphicsSurface {
         // binds a framebuffer of its own. Checking the resolve framebuffer bound it, so bind the
         // one that gets drawn into afterwards - otherwise the frames and the resolve swap places.
         GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, drawFramebuffer);
+        Multisampling.enable(samples > 1);
     }
 
     /** Sizes the framebuffers to {@code pixels} square, for a host that renders icons or thumbnails. */
@@ -231,6 +216,7 @@ public final class OffscreenSurface implements GraphicsSurface {
     public void bind() {
         if (drawFramebuffer != 0) {
             GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, drawFramebuffer);
+            Multisampling.enable(samples > 1);
         }
     }
 

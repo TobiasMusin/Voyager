@@ -25,6 +25,7 @@ import io.github.tomusin.voyager.core.NodeMaterial;
 import io.github.tomusin.voyager.core.NodeShading;
 import io.github.tomusin.voyager.core.geometry.MeshView;
 import io.github.tomusin.voyager.core.hub.SceneSession.SceneNode;
+import io.github.tomusin.voyager.core.render.AntiAliasing;
 
 /**
  * A scene ready to draw: a projection of a {@link SceneSession} plus the state a viewer owns.
@@ -68,7 +69,9 @@ public final class RenderScene {
             /** A {@link RenderScene#setMaterial material override} was set or cleared. */
             MATERIAL,
             /** {@link RenderScene#setInteractionMode what a drag on the canvas does} changed. */
-            INTERACTION_MODE
+            INTERACTION_MODE,
+            /** The whole scene draws with different edges: {@link RenderScene#sampleCount()} changed. */
+            ANTI_ALIASING
         }
     }
 
@@ -165,6 +168,16 @@ public final class RenderScene {
     public static final int MAX_EVALUATED_LIGHTS = 16;
 
     /**
+     * Samples per pixel a scene asks for until a host says otherwise.
+     *
+     * <p>Four rather than none: the stair-stepping along a part's silhouette is the first thing a
+     * person reads as poor quality, and 4x is a count every GL 3.3 implementation offers at a cost a
+     * desktop GPU hides. A driver with no multisampling still gets a picture — each surface lowers the
+     * request to what it can build, and 0 is always buildable.</p>
+     */
+    public static final int DEFAULT_SAMPLE_COUNT = 4;
+
+    /**
      * Which way the thing a file models stands in the world it was modelled in.
      *
      * <p>CAD authors disagree: a JT file written by a Z-up modeller stores the height of the part in
@@ -253,6 +266,16 @@ public final class RenderScene {
 
     /** How many of {@link #lights} a frame may evaluate. Between 0 and {@link #MAX_EVALUATED_LIGHTS}. */
     private int maxLights = DEFAULT_MAX_LIGHTS;
+
+    /**
+     * Samples per pixel every surface drawing this scene should ask its driver for.
+     *
+     * <p>A request, not a promise: {@code GL_MAX_SAMPLES} has the final say, and a surface that cannot
+     * multisample draws single-sampled. It is scene state rather than view state because a scene is
+     * what a tree, a canvas and a controls strip all read, and because the count has to be in hand
+     * before a surface is built — which is before any view-state replay could deliver it.</p>
+     */
+    private int sampleCount = DEFAULT_SAMPLE_COUNT;
 
     /**
      * Colours the host asked for, in the order they were set, empty when the file's own colours are all
@@ -2229,6 +2252,37 @@ public final class RenderScene {
         }
         this.maxLights = maxLights;
         notifyListeners(new Change(Change.Kind.LIGHTS, null));
+    }
+
+    /**
+     * Samples per pixel the surfaces drawing this scene should ask for.
+     *
+     * <p>0 means no multisampling. What a frame actually gets can be lower: a surface lowers the
+     * request to the driver's {@code GL_MAX_SAMPLES}, and a surface with no multisampling at all draws
+     * one sample per pixel. Read the result back from the surface when it matters.</p>
+     */
+    public synchronized int sampleCount() {
+        return sampleCount;
+    }
+
+    /**
+     * Says how many samples per pixel to ask for, and tells the listeners.
+     *
+     * <p>Changing this is not a redraw: a surface builds its colour and depth buffers at a sample count,
+     * so a viewer has to rebuild them, which is why the change is announced as its own
+     * {@link Change.Kind#ANTI_ALIASING} rather than folded in with the rest.</p>
+     *
+     * @param sampleCount one of {@link AntiAliasing#SUPPORTED_SAMPLE_COUNTS}
+     * @throws IllegalArgumentException if it is not one of them — 3 is refused rather than rounded to 4,
+     *                                  because a driver handed an unsupported count picks one silently
+     */
+    public synchronized void setSampleCount(int sampleCount) {
+        AntiAliasing.requireSupportedSampleCount(sampleCount);
+        if (sampleCount == this.sampleCount) {
+            return;
+        }
+        this.sampleCount = sampleCount;
+        notifyListeners(new Change(Change.Kind.ANTI_ALIASING, null));
     }
 
     /**

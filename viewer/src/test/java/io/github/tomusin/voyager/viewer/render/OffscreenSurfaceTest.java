@@ -582,9 +582,71 @@ class OffscreenSurfaceTest {
     void anUnsupportedSampleCountIsRefused() {
         assertThrows(IllegalArgumentException.class, () -> new OffscreenSurface(3));
         assertThrows(IllegalArgumentException.class, () -> new OffscreenSurface(1));
-        assertThrows(IllegalArgumentException.class, () -> new OffscreenSurface(16));
+        assertThrows(IllegalArgumentException.class, () -> new OffscreenSurface(6));
+        assertThrows(IllegalArgumentException.class, () -> new OffscreenSurface(32));
         assertTrue(OffscreenSurface.isSupportedSampleCount(0));
         assertTrue(OffscreenSurface.isSupportedSampleCount(8));
+        assertTrue(OffscreenSurface.isSupportedSampleCount(16), "16x is offered when the driver has it");
+    }
+
+    /**
+     * The point of the whole setting: more samples have to mean softer edges. On a black background a
+     * single-sampled silhouette is made of pixels that are either background or fully covered, while a
+     * multisampled one has a band of partly covered pixels along it. Counting that band is the only way
+     * to see the difference without a person looking at the picture.
+     */
+    @Test
+    void moreSamplesSoftenTheSilhouette() throws Exception {
+        assumeTrue(haveContext());
+        assumeTrue(OffscreenSurface.clampSamples(8) >= 4, "this driver offers no useful multisampling");
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                RenderFrame plain = new RenderFrame();
+                RenderFrame smooth = new RenderFrame()) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            DrawList drawList = DrawList.from(scene);
+            int size = 128;
+            try (OffscreenSurface surface = new OffscreenSurface(0)) {
+                surface.resize(size, size);
+                assertEquals(0, surface.samples());
+                try (Renderer renderer = new Renderer(Shaders.DEFAULT)) {
+                    renderer.setBackgroundColor(0f, 0f, 0f, 1f);
+                    renderer.render(drawList, new Camera(), DrawOptions.DEFAULT, surface);
+                }
+                surface.readInto(plain);
+            }
+            try (OffscreenSurface surface = new OffscreenSurface(8)) {
+                surface.resize(size, size);
+                try (Renderer renderer = new Renderer(Shaders.DEFAULT)) {
+                    renderer.setBackgroundColor(0f, 0f, 0f, 1f);
+                    renderer.render(drawList, new Camera(), DrawOptions.DEFAULT, surface);
+                }
+                surface.readInto(smooth);
+            }
+            int bare = countPartial(plain, size);
+            int blended = countPartial(smooth, size);
+            assertTrue(bare >= 0 && blended >= 0);
+            assertTrue(blended > bare, "no partly covered pixels appeared: " + bare + " without "
+                    + "multisampling, " + blended + " with 8x");
+        }
+    }
+
+    /**
+     * Pixels that are neither the black background nor bright enough to be a lit surface: the band a
+     * resolved edge leaves behind.
+     */
+    private static int countPartial(RenderFrame frame, int size) {
+        int partial = 0;
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                int rgba = frame.rgbaAt(x, y);
+                int brightest = Math.max((rgba >>> 24) & 0xFF,
+                        Math.max((rgba >>> 16) & 0xFF, (rgba >>> 8) & 0xFF));
+                if (brightest > 0 && brightest <= 40) {
+                    partial++;
+                }
+            }
+        }
+        return partial;
     }
 
     /**
