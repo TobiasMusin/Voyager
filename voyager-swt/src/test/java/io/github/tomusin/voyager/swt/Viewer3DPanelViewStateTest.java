@@ -233,4 +233,41 @@ class Viewer3DPanelViewStateTest {
             assertTrue(panel.groundGrid(), "the grid was forgotten when the context arrived");
         }
     }
+
+    /**
+     * The camera hold is how the user expects a drag to behave, so losing it on a scene swap would
+     * silently change a gesture they are in the middle of practising.
+     */
+    @Test
+    void theCameraHoldSurvivesASceneSwap() throws IOException {
+        try (JtSnapshot first = JtFile.open(FIXTURE); JtSnapshot second = JtFile.open(FIXTURE)) {
+            Viewer3DPanel panel = new Viewer3DPanel(shell,
+                    RenderScene.fromSession(SceneSession.of(first)), new ViewerRendererFactory());
+            realize(panel);
+            panel.setCameraHoldsWhileManipulating(false);
+
+            panel.setScene(RenderScene.fromSession(SceneSession.of(second)));
+
+            assertTrue(!panel.cameraHoldsWhileManipulating(), "loading another part took the camera back");
+        }
+    }
+
+    /**
+     * A host that picks the mode while building its view — the common case, a saved preference applied
+     * in the same pass that restores a layout — has to land on that mode once the context exists.
+     */
+    @Test
+    void aCameraHoldAskedForBeforeTheFirstFrameSurvivesTheContextBeingBuilt() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            Viewer3DPanel panel = new Viewer3DPanel(shell, openFixture(), new ViewerRendererFactory());
+            assertTrue(panel.cameraHoldsWhileManipulating(),
+                    "a view started out with the camera free to follow the part");
+            panel.setCameraHoldsWhileManipulating(false);
+
+            realize(panel);
+            assertNotNull(panel.renderer());
+            assertTrue(!panel.cameraHoldsWhileManipulating(),
+                    "the mode was forgotten when the context arrived");
+        }
+    }
 }

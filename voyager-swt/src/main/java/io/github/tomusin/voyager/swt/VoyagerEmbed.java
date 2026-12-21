@@ -768,6 +768,26 @@ public final class VoyagerEmbed implements AutoCloseable {
     }
 
     /**
+     * Says whether moving or resizing a part keeps the view exactly as it is.
+     *
+     * <p>Held — the default — the part moves under a stationary view, which is what placing a part
+     * against its neighbours needs. Let go, the view follows the middle of the scene, which keeps
+     * everything in frame while parts fly around it.</p>
+     *
+     * @param hold whether the view stays put during a manipulation
+     */
+    public void setCameraHoldsWhileManipulating(boolean hold) {
+        view.viewer().setCameraHoldsWhileManipulating(hold);
+    }
+
+    /**
+     * @return whether the view stays put while a part is manipulated
+     */
+    public boolean cameraHoldsWhileManipulating() {
+        return view.viewer().cameraHoldsWhileManipulating();
+    }
+
+    /**
      * Says what the bare numbers in the file mean, as a factor from millimetres. Kept apart from
      * the orientation on purpose: one is a length, the other a turn.
      *

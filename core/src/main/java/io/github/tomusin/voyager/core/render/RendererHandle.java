@@ -235,6 +235,38 @@ public interface RendererHandle extends AutoCloseable {
     /** Say who owns the camera. {@link FramingMode#AUTO} reframes on every draw. */
     void setFramingMode(FramingMode mode);
 
+    /**
+     * Whether moving or resizing a part keeps the view exactly as it is.
+     *
+     * <p>The two ways a viewer can answer a placement gesture. While the camera frames the scene
+     * automatically, the point it looks at is the scene's centre, so dragging a part drags the centre
+     * with it and the eye slides after the part: the piece leaves the middle of the window, and what
+     * the user aimed at is not where the piece lands. Holding the camera instead pins the view for the
+     * length of the manipulation, which is what placing a part against its neighbours needs - the part
+     * moves under a stationary cursor and the surrounding assembly stays put.</p>
+     *
+     * <p>Holding is not a third framing mode: it hands the pivot over, exactly as
+     * {@link #panBy(float, float)} or {@link #setCamera(CameraPose, Projection)} do, so the view stays
+     * held afterwards rather than for one frame. {@link #resetView()}, {@link #fitAll()} and the other
+     * fits take the camera back, and a resize stops reframing the picture, as it does after any pan.</p>
+     *
+     * <p>False by default, because a renderer that does nothing here cannot hold anything; see
+     * {@link #setCameraHoldsWhileManipulating(boolean)}.</p>
+     */
+    default boolean cameraHoldsWhileManipulating() {
+        return false;
+    }
+
+    /**
+     * Say whether moving or resizing a part keeps the view as it is. See
+     * {@link #cameraHoldsWhileManipulating()}.
+     *
+     * <p>Does nothing by default, so a widget can offer the choice without knowing which renderers act
+     * on it; a renderer that acts on it answers true or false for what it actually does.</p>
+     */
+    default void setCameraHoldsWhileManipulating(boolean hold) {
+    }
+
     /** Show or hide the shaded triangles. */
     void setFaces(boolean enabled);
 

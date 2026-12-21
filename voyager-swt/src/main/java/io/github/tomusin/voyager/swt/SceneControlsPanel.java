@@ -82,6 +82,16 @@ public final class SceneControlsPanel extends Composite {
     private Consumer<Boolean> groundGridSink;
     /** True while the tick is being set from the view, so the two do not chase each other. */
     private boolean applyingGrid;
+    /**
+     * The camera-hold tick, or {@code null} before it exists.
+     *
+     * <p>Like the grid this is view state rather than scene state, so the panel only mirrors it and
+     * hands changes to the 3D widget through {@link #setCameraHoldToggle(Consumer)}.</p>
+     */
+    private Button cameraHold;
+    private Consumer<Boolean> cameraHoldSink;
+    /** True while the tick is being set from the view, so the two do not chase each other. */
+    private boolean applyingHold;
     /** The interaction modes as one radio button each, in {@link RenderScene.InteractionMode}'s order. */
     private Button[] modeButtons;
 
@@ -293,6 +303,22 @@ public final class SceneControlsPanel extends Composite {
         groundGrid.addListener(SWT.Selection, event -> {
             if (groundGridSink != null && !applyingGrid) {
                 groundGridSink.accept(groundGrid.getSelection());
+            }
+        });
+
+        // The camera hold is the other property of the view rather than of the scene. It sits next to
+        // the grid because both answer "how am I looking at this?" rather than "what is in here?".
+        cameraHold = new Button(this, SWT.CHECK);
+        cameraHold.setText("Hold camera");
+        cameraHold.setImage(icons.image(Glyph.CAMERA_HOLD));
+        cameraHold.setToolTipText("Keep the view exactly as it is while a part is moved or resized, so "
+                + "it stays under the cursor; switched off, the view follows the middle of the scene");
+        // Checked because that is how the 3D widget behaves until a host says otherwise; a tick that
+        // opens disagreeing with the picture is a lie the user has no way to check.
+        cameraHold.setSelection(true);
+        cameraHold.addListener(SWT.Selection, event -> {
+            if (cameraHoldSink != null && !applyingHold) {
+                cameraHoldSink.accept(cameraHold.getSelection());
             }
         });
 
@@ -647,6 +673,39 @@ public final class SceneControlsPanel extends Composite {
     /** Whether the grid tick is showing itself checked. */
     public boolean groundGridSelected() {
         return groundGrid != null && groundGrid.getSelection();
+    }
+
+    /**
+     * Lets the panel change whether the 3D view it was paired with keeps its camera still while a part
+     * is manipulated.
+     *
+     * <p>Like the grid, this is a property of the view rather than of the scene, so the sink is the
+     * widget it belongs to. {@link VoyagerView} wires this up; a host that builds the parts itself can
+     * pass the same thing through
+     * {@link Viewer3DPanel#setCameraHoldsWhileManipulating(boolean)}.</p>
+     */
+    public void setCameraHoldToggle(Consumer<Boolean> sink) {
+        this.cameraHoldSink = sink;
+    }
+
+    /**
+     * Shows the camera-hold tick as checked or unchecked, without acting on anything.
+     *
+     * <p>For a host that owns the mode — its own toolbar, the viewer's context menu, or a saved
+     * setting — so the tick reads the truth instead of contradicting the picture.</p>
+     */
+    public void setCameraHoldSelected(boolean hold) {
+        if (cameraHold == null || cameraHold.getSelection() == hold) {
+            return;
+        }
+        applyingHold = true;
+        cameraHold.setSelection(hold);
+        applyingHold = false;
+    }
+
+    /** Whether the camera-hold tick is showing itself checked. */
+    public boolean cameraHoldSelected() {
+        return cameraHold != null && cameraHold.getSelection();
     }
 
     // ---------------------------------------------------------------- keeping in step

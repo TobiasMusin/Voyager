@@ -200,7 +200,8 @@ class Viewer3DPanelContextMenuTest {
             realize(panel);
 
             assertEquals(List.of("Fit all", "Fly to", "Hide all others", "",
-                    "Explode selected", "Explode selected and children", "", "Ground grid"),
+                    "Explode selected", "Explode selected and children", "", "Ground grid",
+                    "Hold camera while manipulating"),
                     texts(panel.contextMenu()));
         }
     }
@@ -229,6 +230,57 @@ class Viewer3DPanelContextMenuTest {
             panel.setGroundGrid(false);
             show(menu);
             assertTrue(!grid.getSelection(), "the tick kept a state the widget no longer has");
+        }
+    }
+
+    /**
+     * The camera hold is offered in the same place as the grid because it is the other property of the
+     * view. It starts out held, which is the mode that keeps a part still under the cursor.
+     */
+    @Test
+    void theCameraHoldItemShowsAndChangesWhatTheWidgetWillDo() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            Viewer3DPanel panel = new Viewer3DPanel(shell, SWT.NONE, openFixture(), new RecordingFactory());
+            realize(panel);
+
+            Menu menu = panel.contextMenu();
+            show(menu);
+            MenuItem hold = item(menu, "Hold camera while manipulating");
+            assertTrue(hold.getSelection(), "the camera started out free to follow the part");
+
+            hold.setSelection(false);
+            choose(hold);
+            assertTrue(!panel.cameraHoldsWhileManipulating(), "choosing the hold item did not let go");
+            show(menu);
+            assertTrue(!hold.getSelection(), "the tick lost the state the widget has");
+
+            panel.setCameraHoldsWhileManipulating(true);
+            show(menu);
+            assertTrue(hold.getSelection(), "the tick kept a state the widget no longer has");
+        }
+    }
+
+    /**
+     * A control panel showing the hold has to hear about a menu click, otherwise the tick in the toolbar
+     * keeps promising the mode the right-click menu just turned off. A host that only sets the hold
+     * itself must not hear it back.
+     */
+    @Test
+    void aMenuClickOnTheHoldReportsToTheControlsAndAHostSetterDoesNot() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            Viewer3DPanel panel = new Viewer3DPanel(shell, SWT.NONE, openFixture(), new RecordingFactory());
+            realize(panel);
+
+            List<Boolean> heard = new ArrayList<>();
+            panel.setCameraHoldListener(heard::add);
+
+            MenuItem hold = item(panel.contextMenu(), "Hold camera while manipulating");
+            hold.setSelection(false);
+            choose(hold);
+            assertEquals(List.of(Boolean.FALSE), heard);
+
+            panel.setCameraHoldsWhileManipulating(true);
+            assertEquals(1, heard.size(), "a host's own call was echoed back to it: " + heard);
         }
     }
 

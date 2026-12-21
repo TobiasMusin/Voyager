@@ -55,6 +55,16 @@ final class EmbeddedRenderer implements RendererHandle {
      */
     private GizmoHandle grabbedHandle;
     /**
+     * Whether a manipulation holds the view still, true until a host says otherwise.
+     *
+     * <p>Automatic framing looks at the middle of the scene, so the moment a part moves the eye is
+     * dragged after it and the part slides out from under the cursor. A placement editor needs the
+     * opposite: the part moves, the view does not. Holding is implemented by taking the pivot over -
+     * {@link FramingMode#MANUAL} - which is what a pan and a set camera already do, so the hold outlives
+     * the manipulation instead of lasting a single frame.</p>
+     */
+    private boolean cameraHolds = true;
+    /**
      * The smallest factor a drag may ask for. A scale gesture that is pulled through the middle of the
      * selection would otherwise ask for zero or less, which the scene refuses outright.
      */
@@ -186,6 +196,7 @@ final class EmbeddedRenderer implements RendererHandle {
         if (scene.selectionSize() == 0) {
             return;
         }
+        holdCamera();
         renderer.moveInPlane(camera, dxPixels, dyPixels, moveScratch);
         scene.moveSelected(moveScratch.x, moveScratch.y, moveScratch.z);
     }
@@ -195,8 +206,33 @@ final class EmbeddedRenderer implements RendererHandle {
         if (scene.selectionSize() == 0) {
             return;
         }
+        holdCamera();
         renderer.moveTowardsViewer(camera, pixels, moveScratch);
         scene.moveSelected(moveScratch.x, moveScratch.y, moveScratch.z);
+    }
+
+    /**
+     * Takes the pivot over for the length of a manipulation, when the view is meant to hold still.
+     *
+     * <p>Automatic framing answers "look at the middle of the scene", and moving a part moves that
+     * middle, so the next draw slides the eye after the part. Handing the pivot over stops that, and it
+     * is the same handover a pan or a set camera makes - which is why a resize afterwards only repaints
+     * the picture rather than refitting it.</p>
+     */
+    private void holdCamera() {
+        if (cameraHolds) {
+            camera.setFramingMode(FramingMode.MANUAL);
+        }
+    }
+
+    @Override
+    public boolean cameraHoldsWhileManipulating() {
+        return cameraHolds;
+    }
+
+    @Override
+    public void setCameraHoldsWhileManipulating(boolean hold) {
+        this.cameraHolds = hold;
     }
 
     @Override
@@ -413,6 +449,7 @@ final class EmbeddedRenderer implements RendererHandle {
         if (handle == null || !scene.beginDrag()) {
             return null;
         }
+        holdCamera();
         grabbedHandle = handle;
         resetUniformGrab();
         return handle;

@@ -55,6 +55,8 @@ final class ViewerIcons {
         FLIP,
         /** A trapezoid of converging lines: the ground grid as the camera sees it. */
         GRID,
+        /** A camera on a stand: the view stays put while a part is moved. */
+        CAMERA_HOLD,
         /** A pointer: pick things. */
         CURSOR,
         /** A four-way arrow: shift things. */
@@ -216,6 +218,7 @@ final class ViewerIcons {
                 case FIT_SELECTION -> brackets(pen, true);
                 case FLIP -> flip(pen);
                 case GRID -> grid(pen);
+                case CAMERA_HOLD -> cameraHold(pen);
                 case CURSOR -> cursor(pen);
                 case MOVE -> move(pen);
                 case SCALE -> scale(pen);
@@ -356,6 +359,20 @@ final class ViewerIcons {
         pen.rect(0.08f, 0.34f, 0.62f, 0.74f);
         pen.outline(0.62f, 0.44f, 0.92f, 0.3f, 0.92f, 0.78f, 0.62f, 0.64f);
         pen.ring(0.35f, 0.54f, 0.13f);
+    }
+
+    /**
+     * A camera on a tripod. The stand is the whole point: the viewer is bolted down and
+     * the part slides underneath it. The body is the {@link Glyph#CAMERA} glyph shrunk
+     * into the top two thirds so the legs have room.
+     */
+    private static void cameraHold(Pen pen) {
+        pen.rect(0.10f, 0.22f, 0.60f, 0.56f);
+        pen.outline(0.60f, 0.30f, 0.88f, 0.18f, 0.88f, 0.58f, 0.60f, 0.46f);
+        pen.ring(0.35f, 0.39f, 0.11f);
+        pen.line(0.35f, 0.56f, 0.35f, 0.66f);
+        pen.line(0.35f, 0.66f, 0.16f, 0.92f);
+        pen.line(0.35f, 0.66f, 0.54f, 0.92f);
     }
 
     private static void brackets(Pen pen, boolean centre) {

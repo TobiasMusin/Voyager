@@ -165,6 +165,15 @@ public final class Viewer3DPanel extends Canvas
      */
     private boolean groundGrid;
     /**
+     * Whether manipulating a part keeps the view exactly as it is, true until the host says otherwise.
+     *
+     * <p>Mirrored here for the same reason the grid is: the wish can arrive before the widget has a GL
+     * context, and a scene swap builds a handle that knows nothing about the view. It starts true
+     * because a part being placed has to stay under the cursor - see
+     * {@link RendererHandle#cameraHoldsWhileManipulating()}.</p>
+     */
+    private boolean cameraHolds = true;
+    /**
      * The clear colour the host asked for, or {@code null} for the renderer's own default. Held here
      * rather than only on the handle so a request made before the first frame, or before a scene
      * swap, is not lost.
@@ -218,6 +227,14 @@ public final class Viewer3DPanel extends Canvas
      */
     private Consumer<Boolean> groundGridWatcher;
     /**
+     * Whom to tell when the context menu changed the camera hold, or {@code null} while no host cares.
+     *
+     * <p>Same reason as {@link #groundGridWatcher}: the hold belongs to the view rather than to a scene,
+     * so nothing announces it when the menu flips it, and a tick left showing the value from before the
+     * click is worse than no menu item. Only the menu path reports.</p>
+     */
+    private Consumer<Boolean> cameraHoldWatcher;
+    /**
      * Whether a frame is already queued, so a burst of scene changes costs one frame rather than one
      * per change. A file load announces a visibility change per node, and each of those would
      * otherwise queue its own paint.
@@ -238,6 +255,7 @@ public final class Viewer3DPanel extends Canvas
     private MenuItem explodeItem;
     private MenuItem explodeWithChildrenItem;
     private MenuItem groundGridItem;
+    private MenuItem cameraHoldItem;
 
     /**
      * Creates the view over {@code scene}, taking the renderer from the first
@@ -612,6 +630,48 @@ public final class Viewer3DPanel extends Canvas
     }
 
     /**
+     * Say whether moving or resizing a part keeps the view exactly as it is.
+     *
+     * <p>The two ways to answer a placement gesture. Held, the part moves under a stationary view, which
+     * is what placing a part against its neighbours needs; not held, the view follows the middle of the
+     * scene, which keeps everything in frame while parts fly around it. See
+     * {@link RendererHandle#cameraHoldsWhileManipulating()} for what happens to the camera either way.
+     * Remembered by the widget, so asking before the widget has been shown, or before a scene swap,
+     * still takes effect.</p>
+     */
+    public void setCameraHoldsWhileManipulating(boolean hold) {
+        this.cameraHolds = hold;
+        if (renderer != null) {
+            renderer.setCameraHoldsWhileManipulating(hold);
+        }
+    }
+
+    /**
+     * Whether moving or resizing a part keeps the view exactly as it is, true unless a host said
+     * otherwise.
+     *
+     * <p>Answered from the widget's own wish rather than from the handle, because a control that shows
+     * the state has to read it before the first frame exists.</p>
+     */
+    public boolean cameraHoldsWhileManipulating() {
+        return cameraHolds;
+    }
+
+    /**
+     * Whom to call when the context menu changes the camera hold.
+     *
+     * <p>The menu flips the hold without going through a host, and a tick that keeps showing the value
+     * from before the click lies about how the next drag will behave. A host that only ever calls
+     * {@link #setCameraHoldsWhileManipulating(boolean)} needs nothing here: it already knows what it
+     * asked for, and echoing that call back would set up a wiring that re-enters itself.</p>
+     *
+     * @param listener receives the new state on the UI thread, {@code null} to stop listening
+     */
+    public void setCameraHoldListener(Consumer<Boolean> listener) {
+        cameraHoldWatcher = listener;
+    }
+
+    /**
      * Puts the camera where the host asked, and stops reframing it.
      *
      * <p>The pose is held until a renderer exists, and the renderer holds the distance until the first
@@ -901,6 +961,7 @@ public final class Viewer3DPanel extends Canvas
         renderer.setVertices(vertices);
         renderer.setCoordinateColors(coordinateColors);
         renderer.setGroundGrid(groundGrid);
+        renderer.setCameraHoldsWhileManipulating(cameraHolds);
         if (background != null) {
             renderer.setBackgroundColor(background[0], background[1], background[2], background[3]);
         } else if (backgroundGradient != null) {
@@ -1165,7 +1226,24 @@ public final class Viewer3DPanel extends Canvas
         // items because the state is visible on screen and a menu that shows it is self-explaining.
         groundGridItem = new MenuItem(menu, SWT.CHECK);
         groundGridItem.setText("Ground grid");
-        groundGridItem.addListener(SWT.Selection, event -> setGroundGrid(groundGridItem.getSelection()));
+        groundGridItem.addListener(SWT.Selection, event -> {
+            setGroundGrid(groundGridItem.getSelection());
+            if (groundGridWatcher != null) {
+                groundGridWatcher.accept(groundGrid);
+            }
+        });
+
+        // The camera hold sits next to the grid because both say how the view behaves rather than what
+        // is selected. It has no key: a single letter is worth spending on the grid, which users reach
+        // for while placing parts, whereas the hold is a mode a user settles on once.
+        cameraHoldItem = new MenuItem(menu, SWT.CHECK);
+        cameraHoldItem.setText("Hold camera while manipulating");
+        cameraHoldItem.addListener(SWT.Selection, event -> {
+            setCameraHoldsWhileManipulating(cameraHoldItem.getSelection());
+            if (cameraHoldWatcher != null) {
+                cameraHoldWatcher.accept(cameraHolds);
+            }
+        });
 
         // Settled at Show rather than at build: the selection moves between right clicks, and an item
         // that is greyed out for a reason the user cannot see is worse than one that does nothing.
@@ -1176,6 +1254,7 @@ public final class Viewer3DPanel extends Canvas
             explodeItem.setEnabled(hasSelection);
             explodeWithChildrenItem.setEnabled(hasSelection);
             groundGridItem.setSelection(groundGrid);
+            cameraHoldItem.setSelection(cameraHolds);
         });
         contextMenu = menu;
         return menu;

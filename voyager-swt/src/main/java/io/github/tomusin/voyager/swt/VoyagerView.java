@@ -89,6 +89,11 @@ public final class VoyagerView extends Composite {
         // The 3D widget also answers the G key, and a tick that keeps showing the value from before the
         // key contradicts the picture underneath it.
         viewer.setGroundGridListener(controls::setGroundGridSelected);
+        controls.setCameraHoldToggle(viewer::setCameraHoldsWhileManipulating);
+        // Both the context menu and a host can change the hold, and the tick has to follow them; the
+        // tick is also told the starting value, which is the widget's own rather than this panel's.
+        viewer.setCameraHoldListener(controls::setCameraHoldSelected);
+        controls.setCameraHoldSelected(viewer.cameraHoldsWhileManipulating());
         split.setWeights(SASH_WEIGHTS.clone());
     }
 

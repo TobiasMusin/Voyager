@@ -12,9 +12,13 @@ import org.eclipse.swt.SWT;
 import org.eclipse.swt.custom.SashForm;
 import org.eclipse.swt.graphics.Point;
 import org.eclipse.swt.graphics.Rectangle;
+import org.eclipse.swt.widgets.Button;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Control;
 import org.eclipse.swt.widgets.Display;
+import org.eclipse.swt.widgets.Event;
+import org.eclipse.swt.widgets.Menu;
+import org.eclipse.swt.widgets.MenuItem;
 import org.eclipse.swt.widgets.Shell;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -116,6 +120,49 @@ class VoyagerViewLayoutTest {
         Rectangle client = view.viewer().getParent().getClientArea();
         assertTrue(narrowHeight <= client.height,
                 "the wrapped controls are taller than the canvas: " + narrowHeight + " of " + client.height);
+    }
+
+    /**
+     * The camera hold is wired the same way the grid is, and a forgotten line here is invisible: the tick
+     * simply stops doing anything. Pinned because the toolbar tick has to open in the mode the viewer is
+     * actually in, and a click on it has to reach the viewer.
+     */
+    @Test
+    void theCameraHoldTickAndTheViewerAreWiredToEachOther() {
+        VoyagerView view = new VoyagerView(shell, RenderScene.fromSessions(List.of()));
+        shell.open();
+
+        assertTrue(view.controls().cameraHoldSelected() == view.viewer().cameraHoldsWhileManipulating(),
+                "the tick opened disagreeing with the viewer");
+
+        Button tick = holdTick(view.controls());
+        tick.setSelection(false);
+        tick.notifyListeners(SWT.Selection, new Event());
+        assertTrue(!view.viewer().cameraHoldsWhileManipulating(), "the tick never reached the viewer");
+
+        view.viewer().setCameraHoldsWhileManipulating(true);
+        MenuItem hold = menuItem(view.viewer().contextMenu(), "Hold camera while manipulating");
+        hold.setSelection(false);
+        hold.notifyListeners(SWT.Selection, new Event());
+        assertTrue(!view.controls().cameraHoldSelected(), "the menu never reached the tick");
+    }
+
+    private static MenuItem menuItem(Menu menu, String text) {
+        for (MenuItem item : menu.getItems()) {
+            if (text.equals(item.getText())) {
+                return item;
+            }
+        }
+        throw new IllegalStateException("the menu has no item \"" + text + "\"");
+    }
+
+    private static Button holdTick(SceneControlsPanel panel) {
+        for (Control child : panel.getChildren()) {
+            if (child instanceof Button button && "Hold camera".equals(button.getText())) {
+                return button;
+            }
+        }
+        throw new IllegalStateException("the controls have no camera-hold tick");
     }
 
     /**
