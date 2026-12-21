@@ -26,6 +26,23 @@ public final class GizmoGeometry {
     /** Durchsichtigkeit der Griffe. */
     private static final float DECKKRAFT = 0.78f;
 
+    /**
+     * Halbe Dicke des Schaftes als Anteil an der halben Dicke des Griffes.
+     *
+     * <p>Der Schaft soll deutlich dünner sein als die Spitze, die auf ihm sitzt — sonst ist der Griff
+     * ein Stab ohne Pfeil, und man sieht nicht, wo die greifbare Spitze endet.</p>
+     */
+    public static final float SCHAFT_ANTAIL = 0.30f;
+
+    /** Anteil der Grifflänge, den die Spitze höchstens einnehmen darf. */
+    private static final float SPITZEN_ANTAIL = 0.30f;
+
+    /** Die Spitze ist mindestens so hoch wie das Vielfache dieser Dicke. */
+    private static final float SPITZEN_ZU_DICKE = 3.6f;
+
+    /** Halbe Breite der Spitze als Vielfaches der halben Dicke des Griffes. */
+    private static final float SPITZEN_BREITE = 2.2f;
+
     /** Zehner-Schritt: Position, Normale, Farbe. */
     private static final int SCHRITT = 10;
 
@@ -48,13 +65,16 @@ public final class GizmoGeometry {
             float[] farbe = farbe(handle);
             switch (handle.type()) {
                 case MOVE_AXIS -> {
-                    // Die Spitze richtet sich nach derselben untergrenze wie der Schaft, sonst wäre
+                    // Die Spitze richtet sich nach derselben Untergrenze wie der Schaft, sonst wäre
                     // sie dünner als der Stab, den sie krönt.
                     float dicke = Math.max(handle.radius(), greifbar);
-                    stange(out, handle, farbe, Math.max(handle.radius() * 0.42f, greifbar));
-                    kegel(out, handle, farbe, dicke);
+                    float hoehe = spitzenHoehe(handle, dicke);
+                    stange(out, handle, farbe, Math.max(handle.radius() * SCHAFT_ANTAIL, greifbar),
+                            handle.length() - hoehe);
+                    kegel(out, handle, farbe, dicke, hoehe);
                 }
-                case SCALE_AXIS -> stange(out, handle, farbe, Math.max(handle.radius(), greifbar));
+                case SCALE_AXIS -> stange(out, handle, farbe, Math.max(handle.radius(), greifbar),
+                        handle.length());
                 case MOVE_PLANE -> platte(out, handle, farbe);
                 case SCALE_UNIFORM -> wuerfel(out, handle, farbe);
             }
@@ -93,16 +113,31 @@ public final class GizmoGeometry {
         };
     }
 
-    /** Der Schaft: ein Zylinder von der Griffmitte zur Spitze. */
-    private static void stange(List<Float> out, GizmoHandle handle, float[] farbe, float radius) {
+    /**
+     * Die Höhe der Kegelspitze: ein fester Anteil der Grifflänge, aber hoch genug, damit die Spitze
+     * auch an einem kurzen Griff wie eine Pfeilspitze aussieht.
+     */
+    private static float spitzenHoehe(GizmoHandle handle, float dicke) {
+        return Math.min(handle.length() * SPITZEN_ANTAIL, Math.max(dicke * SPITZEN_ZU_DICKE, 1.0e-6f));
+    }
+
+    /**
+     * Der Schaft: ein Zylinder vom Griffanfang in Griffrichtung.
+     *
+     * @param laenge wie weit der Schaft reicht; ein Pfeil gibt hier die Länge bis zum Fuß seiner
+     *               Spitze an, damit kein Zylinderende durch die Pfeilspitze wächst
+     */
+    private static void stange(List<Float> out, GizmoHandle handle, float[] farbe, float radius, float laenge) {
         float[] richtung = richtung(handle);
         float[] quer = new float[3];
         float[] quer2 = new float[3];
         quer(richtung, quer, quer2);
-        float laenge = handle.length();
         if (laenge <= 0.0f || radius <= 0.0f) {
             return;
         }
+        float[] ende = {handle.centerX() + richtung[0] * laenge,
+                handle.centerY() + richtung[1] * laenge,
+                handle.centerZ() + richtung[2] * laenge};
         for (int s = 0; s < SEGMENTE; s++) {
             float a0 = winkel(s);
             float a1 = winkel(s + 1);
@@ -114,23 +149,21 @@ public final class GizmoGeometry {
                     quer[2] * cos(a1) + quer2[2] * sin(a1)};
             float[] p0 = punkt(handle.centerX(), handle.centerY(), handle.centerZ(), n0, radius);
             float[] p1 = punkt(handle.centerX(), handle.centerY(), handle.centerZ(), n1, radius);
-            float[] q0 = punkt(handle.tipX(), handle.tipY(), handle.tipZ(), n0, radius);
-            float[] q1 = punkt(handle.tipX(), handle.tipY(), handle.tipZ(), n1, radius);
+            float[] q0 = punkt(ende[0], ende[1], ende[2], n0, radius);
+            float[] q1 = punkt(ende[0], ende[1], ende[2], n1, radius);
             dreieck(out, p0, n0, farbe, q0, n0, farbe, q1, n1, farbe);
             dreieck(out, p0, n0, farbe, q1, n1, farbe, p1, n1, farbe);
         }
     }
 
     /** Die Spitze: ein Kegel, dessen Spitze auf dem Griffende sitzt. */
-    private static void kegel(List<Float> out, GizmoHandle handle, float[] farbe, float dicke) {
+    private static void kegel(List<Float> out, GizmoHandle handle, float[] farbe, float dicke, float hoehe) {
         float[] richtung = richtung(handle);
         float[] quer = new float[3];
         float[] quer2 = new float[3];
         quer(richtung, quer, quer2);
-        float laenge = handle.length();
-        float hoehe = Math.min(laenge * 0.28f, Math.max(dicke * 2.4f, 1.0e-6f));
-        float radius = dicke * 2.1f;
-        if (laenge <= 0.0f || radius <= 0.0f) {
+        float radius = dicke * SPITZEN_BREITE;
+        if (handle.length() <= 0.0f || radius <= 0.0f) {
             return;
         }
         float[] basis = {handle.tipX() - richtung[0] * hoehe,

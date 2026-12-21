@@ -24,9 +24,10 @@ public final class GizmoHitTest {
      * Ein Achsenstab ist auf dem Bildschirm nie dünner als diese Breite in Pixeln.
      *
      * <p>{@link GizmoGeometry} zeichnet denselben Wert als Untergrenze des Schaftes, damit man genau
-     * das greift, was man sieht.</p>
+     * das greift, was man sieht. Der Wert ist klein gehalten: ein Pfeil, dessen Stab so dick wäre wie
+     * seine Spitze, ist als Pfeil nicht zu lesen.</p>
      */
-    static final float MINDESTBREITE_PX = 9.0f;
+    static final float MINDESTBREITE_PX = 7.0f;
 
     /** Der gleichmäßige Griff wird mit diesem Zuschlag getroffen. */
     private static final float WUERFEL_ZUSCHLAG = 1.35f;

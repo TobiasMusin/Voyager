@@ -98,7 +98,8 @@ class GizmoGeometryTest {
         float weltProPixel = 0.05f;
         GizmoLayout full = GizmoLayout.forSelection(PART, InteractionMode.TRANSLATE, laenge);
         GizmoHandle arrow = full.handles().get(0);
-        assertTrue(arrow.radius() * 0.42f < GizmoHitTest.MINDESTBREITE_PX * 0.5f * weltProPixel,
+        assertTrue(arrow.radius() * GizmoGeometry.SCHAFT_ANTAIL
+                        < GizmoHitTest.MINDESTBREITE_PX * 0.5f * weltProPixel,
                 "this arrow is meant to be thinner than the grab area, or it proves nothing");
 
         // One arrow on its own, so the vertices measured below can only be its shaft's.
@@ -121,6 +122,60 @@ class GizmoGeometryTest {
         assertTrue(groessterAbstand + 1e-6f >= halbeGreifbreite,
                 "the drawn shaft is " + groessterAbstand + " wide but the cursor grabs "
                         + halbeGreifbreite);
+    }
+
+    /**
+     * The cone has to cap the arrow: nothing of the shaft may stick out past the head.
+     *
+     * <p>The shaft used to run all the way to the tip while the cone sat on top of it, so a flat
+     * cylinder end poked through the head's base ring and the arrow read as a spike with a collar.
+     * Only the cone's apex may reach the tip, and the apex lies on the axis.</p>
+     */
+    @Test
+    void theArrowheadClosesTheArrowInsteadOfCrowningAShaft() {
+        GizmoLayout full = GizmoLayout.forSelection(PART, InteractionMode.TRANSLATE, 10.0f);
+        GizmoHandle arrow = full.handles().get(0);
+        GizmoLayout layout = new GizmoLayout(InteractionMode.TRANSLATE, full.centerX(), full.centerY(),
+                full.centerZ(), full.laenge(), List.of(arrow));
+        float[] daten = GizmoGeometry.interleaved(layout, WELT_PRO_PIXEL);
+
+        float tip = arrow.tipX();
+        float groessterAbstandAmEnde = 0.0f;
+        for (int i = 0; i + 2 < daten.length; i += FLOATS_PER_VERTEX) {
+            if (daten[i] < tip - 1.0e-4f) {
+                continue;
+            }
+            float y = daten[i + 1] - arrow.centerY();
+            float z = daten[i + 2] - arrow.centerZ();
+            groessterAbstandAmEnde = Math.max(groessterAbstandAmEnde, (float) Math.sqrt(y * y + z * z));
+        }
+        assertTrue(groessterAbstandAmEnde < 1.0e-4f,
+                "something " + groessterAbstandAmEnde + " wide reaches the tip; the shaft has to stop at "
+                        + "the cone's base");
+    }
+
+    /**
+     * The head must be clearly wider than the shaft it sits on, otherwise the arrow is a rod and the
+     * user cannot see where the grabbable head ends.
+     */
+    @Test
+    void theHeadIsClearlyWiderThanTheShaftItCarries() {
+        GizmoLayout full = GizmoLayout.forSelection(PART, InteractionMode.TRANSLATE, 10.0f);
+        GizmoHandle arrow = full.handles().get(0);
+        GizmoLayout layout = new GizmoLayout(InteractionMode.TRANSLATE, full.centerX(), full.centerY(),
+                full.centerZ(), full.laenge(), List.of(arrow));
+        float[] daten = GizmoGeometry.interleaved(layout, WELT_PRO_PIXEL);
+
+        float halbeGreifbreite = GizmoHitTest.MINDESTBREITE_PX * 0.5f * WELT_PRO_PIXEL;
+        float halbeSchaftbreite = Math.max(arrow.radius() * GizmoGeometry.SCHAFT_ANTAIL, halbeGreifbreite);
+        float groessterAbstand = 0.0f;
+        for (int i = 0; i + 2 < daten.length; i += FLOATS_PER_VERTEX) {
+            float y = daten[i + 1] - arrow.centerY();
+            float z = daten[i + 2] - arrow.centerZ();
+            groessterAbstand = Math.max(groessterAbstand, (float) Math.sqrt(y * y + z * z));
+        }
+        assertTrue(groessterAbstand > 2.0f * halbeSchaftbreite,
+                "the head is " + groessterAbstand + " wide but the shaft is " + halbeSchaftbreite);
     }
 
     @Test
