@@ -1,0 +1,141 @@
+package io.github.tomusin.voyager.viewer.gizmo;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import io.github.tomusin.voyager.core.BoundingBox;
+import io.github.tomusin.voyager.core.hub.RenderScene.InteractionMode;
+import io.github.tomusin.voyager.core.render.gizmo.GizmoHandle;
+import io.github.tomusin.voyager.core.render.gizmo.GizmoLayout;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The triangles built for the handles.
+ *
+ * <p>A vertex buffer is one of the places where a mistake is silent: the wrong stride draws a torn
+ * shape rather than failing, a NaN coordinate can blank the whole draw, and an empty buffer for a mode
+ * that should show handles looks like a gizmo that never appears. All three are checked here without a
+ * GL context.</p>
+ */
+class GizmoGeometryTest {
+
+    private static final BoundingBox PART = new BoundingBox(-2.0f, -1.0f, 0.0f, 3.0f, 5.0f, 4.0f);
+
+    private static final int FLOATS_PER_VERTEX = 10;
+
+    /**
+     * A pixel scale with a handle of this layout comfortably wider than the hit test's floor, so the
+     * tests below measure the layout's own sizes rather than the floor.
+     */
+    private static final float WELT_PRO_PIXEL = 0.01f;
+
+    @Test
+    void everyModeThatShowsHandlesProducesTriangles() {
+        for (InteractionMode mode : InteractionMode.values()) {
+            GizmoLayout layout = GizmoLayout.forSelection(PART, mode, 10.0f);
+            int floats = GizmoGeometry.interleaved(layout, WELT_PRO_PIXEL).length;
+            if (mode == InteractionMode.SELECT) {
+                assertEquals(0, floats, "select mode draws no handles");
+            } else {
+                assertTrue(floats > 0, mode + " asks for handles but nothing was built for them");
+            }
+        }
+    }
+
+    @Test
+    void theBufferHoldsWholeVerticesOfTheStrideTheRendererExpects() {
+        for (InteractionMode mode : InteractionMode.values()) {
+            float[] daten = GizmoGeometry.interleaved(GizmoLayout.forSelection(PART, mode, 10.0f), WELT_PRO_PIXEL);
+            assertEquals(0, daten.length % FLOATS_PER_VERTEX,
+                    "a partial vertex at the end of the buffer draws garbage");
+            assertEquals(daten.length / FLOATS_PER_VERTEX,
+                    GizmoGeometry.vertexCount(GizmoLayout.forSelection(PART, mode, 10.0f), WELT_PRO_PIXEL));
+        }
+    }
+
+    @Test
+    void noCoordinateIsEverNotANumber() {
+        float[] daten = GizmoGeometry.interleaved(
+                GizmoLayout.forSelection(PART, InteractionMode.TRANSLATE, 10.0f), WELT_PRO_PIXEL);
+        for (float wert : daten) {
+            assertTrue(!Float.isNaN(wert) && !Float.isInfinite(wert),
+                    "one NaN vertex can take the whole draw with it");
+        }
+    }
+
+    /**
+     * The X arrow has to reach as far as the length the layout asked for. If the geometry quietly used
+     * a different measure, the handle would sit somewhere the hit test is not looking, and the mouse
+     * would grab a handle that is not under the cursor.
+     */
+    @Test
+    void theArrowAlongXReachesTheLengthTheLayoutPromised() {
+        GizmoLayout layout = GizmoLayout.forSelection(PART, InteractionMode.TRANSLATE, 10.0f);
+        float[] daten = GizmoGeometry.interleaved(layout, WELT_PRO_PIXEL);
+
+        float groessteX = -Float.MAX_VALUE;
+        for (int i = 0; i + 2 < daten.length; i += FLOATS_PER_VERTEX) {
+            groessteX = Math.max(groessteX, daten[i]);
+        }
+        // Nothing else in the layout reaches further along X than the tip of its arrow: the planes are
+        // offset by a third of the length and half a quarter wide, the other arrows stay near the middle.
+        assertEquals(layout.centerX() + layout.laenge(), groessteX, 1e-3f);
+    }
+
+    /**
+     * A move arrow is drawn at least as thick as the hit test lets you grab it.
+     *
+     * <p>The layout's own thickness is a fraction of the handle length, which is chosen for the handle's
+     * <em>length</em> on screen - so an arrow that reads as 64 pixels long is only about 3 pixels wide,
+     * while {@link GizmoHitTest} lets a cursor grab 9 pixels around its axis. The user then drags a
+     * handle they cannot see. Widening the drawn shaft to the same floor is what makes the grab area and
+     * the picture agree.</p>
+     */
+    @Test
+    void aThinArrowIsDrawnAtLeastAsWideAsItIsGrabbable() {
+        float laenge = 3.2f; // 64 pixels long on the screen at this scale
+        float weltProPixel = 0.05f;
+        GizmoLayout full = GizmoLayout.forSelection(PART, InteractionMode.TRANSLATE, laenge);
+        GizmoHandle arrow = full.handles().get(0);
+        assertTrue(arrow.radius() * 0.42f < GizmoHitTest.MINDESTBREITE_PX * 0.5f * weltProPixel,
+                "this arrow is meant to be thinner than the grab area, or it proves nothing");
+
+        // One arrow on its own, so the vertices measured below can only be its shaft's.
+        GizmoLayout layout = new GizmoLayout(InteractionMode.TRANSLATE, full.centerX(), full.centerY(),
+                full.centerZ(), full.laenge(), List.of(arrow));
+        float[] daten = GizmoGeometry.interleaved(layout, weltProPixel);
+
+        // The shaft is a cylinder along X, so the vertices at its start stand off the axis by exactly
+        // its radius - and the axis is where the hit test measures its 9 pixels of grab width.
+        float groessterAbstand = 0.0f;
+        for (int i = 0; i + 2 < daten.length; i += FLOATS_PER_VERTEX) {
+            if (daten[i] > layout.centerX() + 1e-3f) {
+                continue;
+            }
+            float y = daten[i + 1] - layout.centerY();
+            float z = daten[i + 2] - layout.centerZ();
+            groessterAbstand = Math.max(groessterAbstand, (float) Math.sqrt(y * y + z * z));
+        }
+        float halbeGreifbreite = GizmoHitTest.MINDESTBREITE_PX * 0.5f * weltProPixel;
+        assertTrue(groessterAbstand + 1e-6f >= halbeGreifbreite,
+                "the drawn shaft is " + groessterAbstand + " wide but the cursor grabs "
+                        + halbeGreifbreite);
+    }
+
+    @Test
+    void everyVertexCarriesAUsableNormalAndAVisibleColour() {
+        float[] daten = GizmoGeometry.interleaved(
+                GizmoLayout.forSelection(PART, InteractionMode.SCALE, 10.0f), WELT_PRO_PIXEL);
+        for (int i = 0; i < daten.length; i += FLOATS_PER_VERTEX) {
+            float nx = daten[i + 3];
+            float ny = daten[i + 4];
+            float nz = daten[i + 5];
+            float laenge = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+            // The cone's side normals are the average of two ring normals, so a hair under one; a
+            // normal far from a unit vector would make the shading wrong or the face vanish.
+            assertTrue(laenge > 0.9f && laenge <= 1.001f, "a normal that is not a unit vector: " + laenge);
+            assertTrue(daten[i + 9] > 0.0f && daten[i + 9] <= 1.0f, "a handle nobody can see");
+        }
+    }
+}

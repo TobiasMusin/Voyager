@@ -396,6 +396,22 @@ user's selection. The spread belongs to the group it was opened on: `explosionTa
 a slider keeps working on those parts even after the user clicks something else. Opening a different
 group closes the one that was open first, so the distances are never measured across an open assembly.
 
+### interaction modes and the gizmo
+
+`scene.setInteractionMode(...)` decides what a click on the picture does. `SELECT` only highlights,
+which is what both viewers do by default. `TRANSLATE` and `SCALE` also draw a gizmo over the selection
+— arrows and plane squares for the first, staves and a centre cube for the second — and the viewer
+paints it without being asked, because where the handles are follows from the mode and the selection.
+
+A host wires its mouse to three calls. `beginGizmoDragAt(x, y)` on button-down answers the handle under
+the cursor, or null when there is none, which is the signal to fall through to orbit or pan. Every move
+of that drag goes to `dragGizmoBy(handle, dxPixels, dyPixels)`, and `endGizmoDrag()` closes it on
+release. The amounts are absolute, measured from the pose the selection had when the drag opened, so a
+handle pulled out and back restores the original placement exactly. Handles are measured against the
+frame last drawn, so a click can never grab a handle that was not on screen, and they are drawn over the
+parts because the grab areas are the same shapes — a handle buried behind geometry would otherwise
+answer a drag it could not be seen.
+
 ### lights
 
 lights are scene state, not view state: `scene.setLights(...)` and `scene.setMaxLights(...)`, reached

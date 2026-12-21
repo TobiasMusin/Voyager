@@ -30,6 +30,7 @@ import io.github.tomusin.voyager.core.render.RenderCapture;
 import io.github.tomusin.voyager.core.render.RendererFactory;
 import io.github.tomusin.voyager.core.render.RendererHandle;
 import io.github.tomusin.voyager.core.render.Viewport;
+import io.github.tomusin.voyager.core.render.gizmo.GizmoHandle;
 
 /**
  * Who is allowed to ask the widget for a frame.
@@ -218,6 +219,24 @@ class Viewer3DPanelRedrawTest {
         @Override
         public RenderSceneNode pickAt(int x, int y) {
             return null;
+        }
+
+        @Override
+        public GizmoHandle gizmoHandleAt(int x, int y) {
+            return null;
+        }
+
+        @Override
+        public GizmoHandle beginGizmoDragAt(int x, int y) {
+            return null;
+        }
+
+        @Override
+        public void endGizmoDrag() {
+        }
+
+        @Override
+        public void dragGizmoBy(GizmoHandle handle, float dxPixels, float dyPixels) {
         }
 
         @Override

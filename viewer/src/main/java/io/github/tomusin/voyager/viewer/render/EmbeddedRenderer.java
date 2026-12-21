@@ -11,6 +11,8 @@ import io.github.tomusin.voyager.core.render.Projection;
 import io.github.tomusin.voyager.core.render.RenderCapture;
 import io.github.tomusin.voyager.core.render.RendererHandle;
 import io.github.tomusin.voyager.core.render.Viewport;
+import io.github.tomusin.voyager.core.render.gizmo.GizmoHandle;
+import io.github.tomusin.voyager.core.render.gizmo.GizmoLayout;
 
 /**
  * The {@link RendererHandle} the viewer offers to an embedding application.
@@ -32,6 +34,30 @@ final class EmbeddedRenderer implements RendererHandle {
     private DrawList lastDraw;
     /** Reused by the move gestures so a drag allocates nothing. */
     private final org.joml.Vector3f moveScratch = new org.joml.Vector3f();
+    /**
+     * The scene axis the centre cube of a scale gizmo is stretching along, settled by the first move
+     * of its drag and kept until that drag closes. Null while no such drag is being measured.
+     */
+    private RenderScene.Axis uniformAxis;
+    /** How far the cursor has travelled since the cube was grabbed, in device pixels. */
+    private float uniformPixelsX;
+    private float uniformPixelsY;
+    private float uniformPixelsZ;
+    /**
+     * The grip the open drag was grabbed by, or null while no gizmo drag is being measured.
+     *
+     * <p>A drag outlives the frame it started in: a widget redraws between mouse moves, and every frame
+     * rebuilds the gizmo around the middle the selection has now, so the coordinates a handle was
+     * grabbed at describe handles that are no longer on screen. What survives such a rebuild is which
+     * grip was grabbed - its form and the axes it moves along - and that is what a drag is matched on.
+     * See {@link #griffImAktuellenGizmo(GizmoHandle)}.</p>
+     */
+    private GizmoHandle grabbedHandle;
+    /**
+     * The smallest factor a drag may ask for. A scale gesture that is pulled through the middle of the
+     * selection would otherwise ask for zero or less, which the scene refuses outright.
+     */
+    private static final float MIN_FAKTOR = 0.01f;
     /**
      * The framebuffer a capture is drawn into, built the first time one is asked for and kept
      * afterwards: a host that captures a thumbnail every time the selection changes would otherwise
@@ -63,7 +89,29 @@ final class EmbeddedRenderer implements RendererHandle {
         // means the order of the two never matters.
         surface.bind();
         lastDraw = DrawList.from(scene);
+        updateGizmo();
         renderer.render(lastDraw, camera, options, surface);
+    }
+
+    /**
+     * Asks the renderer for the handles the current selection and mode imply.
+     *
+     * <p>Derived here rather than handed in by the widget, so a host that only knows about
+     * {@link RendererHandle} gets a gizmo it can drag without implementing any of it, and a host that
+     * switches {@link RenderScene.InteractionMode} from its own toolbar sees the handles change on the
+     * next frame without telling the renderer anything.</p>
+     *
+     * <p>The length comes from the surface's own size rather than from the frame just drawn: a widget
+     * asks for its first frame before anything has been measured, and handles that only appear from the
+     * second frame onwards would read as a gizmo that sometimes forgets to show up. {@link
+     * Renderer#setGizmo} ignores an unchanged layout, so a frame with nothing selected and a frame with
+     * the same selection rebuild nothing.</p>
+     */
+    private void updateGizmo() {
+        int height = renderer.viewport().height() > 0 ? renderer.viewport().height() : surface.height();
+        BoundingBox selection = scene.selectionBounds();
+        float laenge = GizmoLayout.laengeFuer(camera.worldUnitsPerPixel(height), height, selection);
+        renderer.setGizmo(GizmoLayout.forSelection(selection, scene.interactionMode(), laenge));
     }
 
     @Override
@@ -261,6 +309,233 @@ final class EmbeddedRenderer implements RendererHandle {
         return lastDraw == null ? null : renderer.pickAt(lastDraw, camera, x, y);
     }
 
+    /**
+     * The handle under a pixel, with a fresh uniform-scale grab prepared if that pixel holds one.
+     *
+     * <p>The extra bookkeeping is only for the centre cube of a scale gizmo, which has no axis of its
+     * own: the direction it stretches in is decided by the way the cursor is pulled away from it, and
+     * that direction has to stay put for the whole drag. Deciding it here, at the moment the cursor
+     * lands on the handle, is what makes the handle draggable out and back without the part ending up
+     * at a size it never had.</p>
+     */
+    @Override
+    public GizmoHandle gizmoHandleAt(int x, int y) {
+        return renderer.gizmoHandleAt(x, y);
+    }
+
+    /**
+     * Opens a drag of whatever handle sits under a pixel.
+     *
+     * <p>The scene's drag session and this renderer's memory of the grip have to open together: the
+     * amounts a drag writes are absolute, measured from the pose and the sizes the selection had at the
+     * moment of the grab, so a session opened at another moment would measure the same pull against
+     * other sizes. The grip is remembered here because the handle itself cannot be - see {@link
+     * #dragGizmoBy(GizmoHandle, float, float)}.</p>
+     *
+     * @return false when no handle is drawn there, or when nothing is selected to drag
+     */
+    @Override
+    public GizmoHandle beginGizmoDragAt(int x, int y) {
+        GizmoHandle handle = renderer.gizmoHandleAt(x, y);
+        if (handle == null || !scene.beginDrag()) {
+            return null;
+        }
+        grabbedHandle = handle;
+        resetUniformGrab();
+        return handle;
+    }
+
+    @Override
+    public void endGizmoDrag() {
+        grabbedHandle = null;
+        resetUniformGrab();
+        scene.endDrag();
+    }
+
+    /**
+     * Carries the selection through one step of the drag opened by {@link #beginGizmoDragAt(int, int)}.
+     *
+     * <p>{@code handle} says which grip is being dragged; the coordinates it carries are ignored,
+     * because a drag outlives the frame it began in. Every frame re-derives the gizmo from where the
+     * selection now sits, so the handle grabbed at the button press is equal to no handle on screen
+     * once the first redraw has moved the part, and matching it by value would freeze the drag after
+     * its first step. The grip is looked up again in the gizmo currently drawn instead, which also means
+     * a handle that has genuinely gone away - the mode changed, the selection did - stops the drag
+     * instead of moving the part along a handle the user can no longer see.</p>
+     */
+    @Override
+    public void dragGizmoBy(GizmoHandle handle, float dxPixels, float dyPixels) {
+        if (handle == null) {
+            return;
+        }
+        GizmoHandle grip = grabbedHandle != null && sameGrip(grabbedHandle, handle)
+                ? grabbedHandle
+                : griffImAktuellenGizmo(handle);
+        if (grip == null) {
+            return; // no such handle is drawn, so there is nothing to drag
+        }
+        int height = renderer.viewport().height();
+        if (height <= 0) {
+            return; // nothing drawn, so a pixel is worth nothing
+        }
+        camera.planeOffsetBy(dxPixels, dyPixels, height, moveScratch);
+        switch (grip.type()) {
+            case MOVE_AXIS -> moveAlong(grip.axis(), moveScratch);
+            case MOVE_PLANE -> {
+                moveAlong(grip.planeFirstAxis(), moveScratch);
+                moveAlong(grip.planeSecondAxis(), moveScratch);
+            }
+            case SCALE_AXIS -> stretchAlong(grip.axis(), moveScratch);
+            case SCALE_UNIFORM -> stretchUniform(moveScratch);
+        }
+    }
+
+    /** The handle of the gizmo now drawn that is the same grip as {@code handle}, or null. */
+    private GizmoHandle griffImAktuellenGizmo(GizmoHandle handle) {
+        GizmoLayout layout = renderer.gizmo();
+        if (layout == null) {
+            return null;
+        }
+        for (GizmoHandle each : layout.handles()) {
+            if (sameGrip(each, handle)) {
+                grabbedHandle = each;
+                return each;
+            }
+        }
+        return null;
+    }
+
+    /** Whether two handles describe the same grip, ignoring where they happen to sit. */
+    private static boolean sameGrip(GizmoHandle a, GizmoHandle b) {
+        return a.type() == b.type() && a.axis() == b.axis() && a.secondAxis() == b.secondAxis();
+    }
+
+    /** Forgets the travel and direction of a uniform-scale grab. */
+    private void resetUniformGrab() {
+        uniformAxis = null;
+        uniformPixelsX = 0.0f;
+        uniformPixelsY = 0.0f;
+        uniformPixelsZ = 0.0f;
+    }
+
+    /** Adds the part of {@code offset} that lies along {@code axis} to the open drag's shift. */
+    private void moveAlong(RenderScene.Axis axis, org.joml.Vector3f offset) {
+        if (axis == null) {
+            return;
+        }
+        float units = offset.dot(axis.x(), axis.y(), axis.z());
+        if (units == 0.0f) {
+            return;
+        }
+        scene.translateSelectedTo(axis, scene.translateAmount(axis) + units);
+    }
+
+    /**
+     * Turns the part of {@code offset} along {@code axis} into a factor and adds it to the open drag.
+     *
+     * <p>The divisor is the size the selection had when the drag opened, which {@link
+     * RenderScene#dragSize(RenderScene.Axis)} keeps, so the same pull always means the same growth:
+     * measured against the current size instead, the handle would accelerate as the part grew.</p>
+     */
+    private void stretchAlong(RenderScene.Axis axis, org.joml.Vector3f offset) {
+        if (axis == null) {
+            return;
+        }
+        float hebel = scaleLever(axis);
+        if (hebel <= 0.0f) {
+            return;
+        }
+        float units = offset.dot(axis.x(), axis.y(), axis.z());
+        if (units == 0.0f) {
+            return;
+        }
+        scene.scaleSelectedTo(axis, begrenzeFaktor(scene.scaleFactor(axis) + units / hebel));
+    }
+
+    /**
+     * Stretches every axis of the open drag by the same factor, pulled along whichever scene axis the
+     * cursor first moved along.
+     *
+     * <p>The cube sits at the middle of the selection, so unlike an axis handle it carries no direction
+     * of its own. The first move of the drag settles that direction for the rest of it; the amount is
+     * then measured from the whole travel since the grab rather than from the last step, which is what
+     * puts the part back at its old size when the cursor is pulled back.</p>
+     */
+    private void stretchUniform(org.joml.Vector3f step) {
+        uniformPixelsX += step.x;
+        uniformPixelsY += step.y;
+        uniformPixelsZ += step.z;
+        if (uniformAxis == null) {
+            uniformAxis = dominantAxis(uniformPixelsX, uniformPixelsY, uniformPixelsZ);
+            if (uniformAxis == null) {
+                return;
+            }
+        }
+        RenderScene.Axis axis = uniformAxis;
+        float hebel = scaleLever(axis);
+        if (hebel <= 0.0f) {
+            return;
+        }
+        float units = uniformPixelsX * axis.x() + uniformPixelsY * axis.y() + uniformPixelsZ * axis.z();
+        if (units == 0.0f) {
+            return;
+        }
+        float factor = scene.scaleFactor(axis) + units / hebel;
+        for (RenderScene.Axis each : RenderScene.Axis.values()) {
+            scene.scaleSelectedTo(each, begrenzeFaktor(factor));
+        }
+    }
+
+    /**
+     * Keeps a dragged scale factor positive.
+     *
+     * <p>A handle dragged through the middle of the selection asks for a negative factor - the part
+     * would have to turn inside out - and {@link RenderScene#scaleSelectedTo(RenderScene.Axis, float)}
+     * rightly refuses that. Refusing here instead would throw out of a mouse-move handler, so the
+     * gesture stops at a sliver instead: the part squashes to {@value #MIN_FAKTOR} of its size and stays
+     * there until the cursor comes back.</p>
+     */
+    private static float begrenzeFaktor(float factor) {
+        return Math.max(factor, MIN_FAKTOR);
+    }
+
+    /**
+     * The size a scale handle is pulled against along {@code axis}.
+     *
+     * <p>A part that is flat along that axis has no size to divide by, which would make the handle
+     * infinitely sensitive; the widest axis of the selection is used instead, so a sheet can still be
+     * stretched along its own thickness.</p>
+     */
+    private float scaleLever(RenderScene.Axis axis) {
+        float hebel = scene.dragSize(axis);
+        if (hebel > 0.0f) {
+            return hebel;
+        }
+        float breiteste = 0.0f;
+        for (RenderScene.Axis each : RenderScene.Axis.values()) {
+            breiteste = Math.max(breiteste, scene.dragSize(each));
+        }
+        if (breiteste > 0.0f) {
+            return breiteste;
+        }
+        GizmoLayout layout = renderer.gizmo();
+        return layout == null ? 0.0f : layout.laenge();
+    }
+
+    /** The scene axis closest to the direction {@code (x,y,z)} points in, or null for no direction. */
+    private static RenderScene.Axis dominantAxis(float x, float y, float z) {
+        RenderScene.Axis best = null;
+        float groesster = 0.0f;
+        for (RenderScene.Axis axis : RenderScene.Axis.values()) {
+            float anteil = Math.abs(x * axis.x() + y * axis.y() + z * axis.z());
+            if (anteil > groesster) {
+                groesster = anteil;
+                best = axis;
+            }
+        }
+        return best;
+    }
+
     @Override
     public RenderCapture capture(int width, int height) {
         if (closed) {
@@ -278,12 +553,18 @@ final class EmbeddedRenderer implements RendererHandle {
         // the picture the user is looking at. Before the first frame there is nothing drawn, and
         // building the list here is what a host that captures without ever showing a window needs.
         DrawList draw = lastDraw == null ? DrawList.from(scene) : lastDraw;
+        // A capture is a picture of the part, not of the tools lying on top of it: a thumbnail for a
+        // report or a PNG for a export must not carry the handles of whatever mode the user happens to
+        // be in. The layout is put back afterwards, so the window keeps its gizmo.
+        GizmoLayout handles = renderer.gizmo();
+        renderer.setGizmo(null);
         captureSurface.resize(width, height);
         // resize() keeps an existing framebuffer of the same size, and with it its binding, which the
         // frame drawn afterwards will have moved on from.
         captureSurface.bind();
         renderer.render(draw, camera, options, captureSurface);
         captureSurface.readInto(captureFrame);
+        renderer.setGizmo(handles);
         int[] argb = captureFrame.argb();
         // The capture overwrote the viewport the renderer measures picks, pans and fits against, and
         // drew over whatever the widget's framebuffer held. Another window frame puts both back; the

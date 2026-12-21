@@ -241,6 +241,31 @@ class RenderSceneInteractionTest {
     }
 
     @Test
+    void aDragRemembersTheSizeItStartedFromSoAPullStaysWorthTheSame() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        RenderSceneNode node = geometryOf(scene).get(0);
+        BoundingBox before = scene.boundsOf(List.of(node));
+
+        assertEquals(0.0f, scene.dragSize(Axis.X),
+                "outside a drag there is no starting size to divide by");
+
+        scene.select(node);
+        scene.beginDrag();
+        assertEquals(before.sizeX(), scene.dragSize(Axis.X), 1e-3f * before.sizeX());
+        assertEquals(before.sizeY(), scene.dragSize(Axis.Y), 1e-3f * before.sizeY());
+
+        // The divisor a scale handle uses has to stay put while the part grows, or the handle
+        // accelerates and the same pull means more and more each frame.
+        scene.scaleSelectedTo(Axis.X, 3.0f);
+        assertEquals(before.sizeX(), scene.dragSize(Axis.X), 1e-3f * before.sizeX(),
+                "the lever is the size at the start of the drag, not the size now");
+
+        scene.endDrag();
+        assertEquals(0.0f, scene.dragSize(Axis.X), "a closed drag holds no baseline");
+    }
+
+    @Test
     void aDragNeedsASelectionAndRefusesNonsenseAmounts() throws IOException {
         Fixture fixture = fixture();
         RenderScene scene = fixture.scene;

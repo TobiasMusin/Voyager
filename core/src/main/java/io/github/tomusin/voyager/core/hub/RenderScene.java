@@ -937,6 +937,18 @@ public final class RenderScene {
     private float dragScaleZ = 1.0f;
 
     /**
+     * The size the selection had along each scene axis when the drag opened.
+     *
+     * <p>A scale handle is dragged in pixels, and pixels have to become a factor. The only honest
+     * divisor is the size the part had <em>before</em> the drag started: measured from the current
+     * size, the same drag would mean a different factor at every step of itself, and a handle dragged
+     * out and back would leave the part at a size it never had.</p>
+     */
+    private float dragSizeX;
+    private float dragSizeY;
+    private float dragSizeZ;
+
+    /**
      * Opens a drag: remembers where the selected nodes sit now, and the middle of the selection.
      *
      * <p>A drag on a handle reports an absolute amount - "this part has moved 12 units", "it is at 140%
@@ -968,6 +980,9 @@ public final class RenderScene {
         dragPivotZ = bounds.isValid() ? bounds.centerZ() : 0.0f;
         dragShiftX = dragShiftY = dragShiftZ = 0.0f;
         dragScaleX = dragScaleY = dragScaleZ = 1.0f;
+        dragSizeX = bounds.isValid() ? bounds.sizeX() : 0.0f;
+        dragSizeY = bounds.isValid() ? bounds.sizeY() : 0.0f;
+        dragSizeZ = bounds.isValid() ? bounds.sizeZ() : 0.0f;
         return true;
     }
 
@@ -977,6 +992,7 @@ public final class RenderScene {
         dragBaselines = new Matrix4x4f[0];
         dragShiftX = dragShiftY = dragShiftZ = 0.0f;
         dragScaleX = dragScaleY = dragScaleZ = 1.0f;
+        dragSizeX = dragSizeY = dragSizeZ = 0.0f;
     }
 
     /**
@@ -1052,6 +1068,30 @@ public final class RenderScene {
             case X -> dragScaleX;
             case Y -> dragScaleY;
             case Z -> dragScaleZ;
+        };
+    }
+
+    /**
+     * How large the selection was along {@code axis} when {@link #beginDrag()} opened the drag, in
+     * scene units.
+     *
+     * <p>This is the divisor a scale gesture needs: a handle dragged 40 pixels along X means
+     * "X grew by however many units those pixels were", which is a factor of that distance over the
+     * size X had at the start. Reading the size from the selection now would make the answer depend
+     * on how far the handle has already been dragged, so the same mouse movement would stretch the
+     * part faster and faster.</p>
+     *
+     * @return the size at the start of the drag, or 0 when no drag is open
+     */
+    public synchronized float dragSize(Axis axis) {
+        Objects.requireNonNull(axis, "axis");
+        if (dragTargets.isEmpty()) {
+            return 0.0f;
+        }
+        return switch (axis) {
+            case X -> dragSizeX;
+            case Y -> dragSizeY;
+            case Z -> dragSizeZ;
         };
     }
 

@@ -18,6 +18,10 @@ import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.render.GraphicsSurface;
 import io.github.tomusin.voyager.core.render.Projection;
 import io.github.tomusin.voyager.core.render.Viewport;
+import io.github.tomusin.voyager.core.render.gizmo.GizmoHandle;
+import io.github.tomusin.voyager.core.render.gizmo.GizmoLayout;
+import io.github.tomusin.voyager.viewer.gizmo.GizmoGeometry;
+import io.github.tomusin.voyager.viewer.gizmo.GizmoHitTest;
 
 import static org.lwjgl.opengl.GL11.GL_COLOR_BUFFER_BIT;
 import static org.lwjgl.opengl.GL11.GL_BLEND;
@@ -45,6 +49,7 @@ import static org.lwjgl.opengl.GL11.glLineWidth;
 import static org.lwjgl.opengl.GL11.glPolygonMode;
 import static org.lwjgl.opengl.GL11.glViewport;
 import static org.lwjgl.opengl.GL15.GL_ARRAY_BUFFER;
+import static org.lwjgl.opengl.GL15.GL_DYNAMIC_DRAW;
 import static org.lwjgl.opengl.GL15.GL_STATIC_DRAW;
 import static org.lwjgl.opengl.GL15.glBindBuffer;
 import static org.lwjgl.opengl.GL15.glBufferData;
@@ -117,6 +122,12 @@ public final class Renderer implements AutoCloseable {
      */
     private static final float DEFAULT_CLEAR_R = 0.29f, DEFAULT_CLEAR_G = 0.30f, DEFAULT_CLEAR_B = 0.33f;
 
+    /**
+     * Floats per gizmo vertex: position, normal, colour. {@link GizmoGeometry} writes them in that
+     * order, and the vertex attrib pointers below read them back the same way.
+     */
+    private static final int GIZMO_FLOATS_PER_VERTEX = 10;
+
     private final Shaders shaders;
 
     private final GpuBufferCache buffers = new GpuBufferCache();
@@ -164,6 +175,16 @@ public final class Renderer implements AutoCloseable {
     private int lastWidth;
     private int lastHeight;
 
+    /**
+     * How wide a pixel of that same frame was in scene units, taken from the camera that drew it.
+     *
+     * <p>Only the camera knows this: a projection matrix says how tall the frustum is and a view
+     * matrix only how it is turned, so the eye's distance — the thing that decides how big a pixel
+     * is — is in neither of them. Everything measured in pixels against the last frame reads this
+     * field instead of trying to rebuild it.</p>
+     */
+    private float lastWorldUnitsPerPixel;
+
     private int program;
     private int uModelViewProjection;
     private int uModel;
@@ -197,6 +218,24 @@ public final class Renderer implements AutoCloseable {
     private int uBackgroundTop;
     private int backgroundVertexArray;
     private int backgroundBuffer;
+
+    /**
+     * The handles of the gizmo to paint over the part, and the vertices built from them.
+     *
+     * <p>The layout is what the embedding widget asks for; the vertices are rebuilt only when it
+     * changed, so an idle frame uploads nothing. They are kept out of the {@link DrawList} on purpose:
+     * a handle is not geometry, and putting it in the list would make it pickable as a part and would
+     * grow the box the camera frames, so a gizmo would push the scene away as it was being dragged.</p>
+     */
+    private GizmoLayout gizmoLayout;
+    private float[] gizmoVertices = new float[0];
+    private boolean gizmoVerticesStale;
+
+    private int gizmoProgram;
+    private int uGizmoModelViewProjection;
+    private int uGizmoLightDir;
+    private int gizmoVertexArray;
+    private int gizmoBuffer;
 
     /**
      * The light arrays, sized by the same constant the shader's arrays are sized by, so the two can
@@ -284,6 +323,53 @@ public final class Renderer implements AutoCloseable {
     }
 
     /**
+     * Say which gizmo the next frame paints over the part, or {@code null} for none.
+     *
+     * <p>Nothing is uploaded until the vertices are actually needed, and a layout equal to the one
+     * already held rebuilds nothing — a drag redraws sixty times a second while the handles themselves
+     * stay put.</p>
+     */
+    public void setGizmo(GizmoLayout layout) {
+        if (gizmoLayout == layout || (gizmoLayout != null && gizmoLayout.equals(layout))) {
+            return;
+        }
+        gizmoLayout = layout;
+        gizmoVerticesStale = true;
+    }
+
+    /** The gizmo the last frame painted, or {@code null}. */
+    public GizmoLayout gizmo() {
+        return gizmoLayout;
+    }
+
+    /**
+     * The handle under a pixel of the frame just drawn, or {@code null}.
+     *
+     * <p>Measured against the same view and projection that produced those pixels, and against the
+     * gizmo the last frame was asked for, so a click cannot answer about a picture that is not on
+     * screen. Unlike {@link #pickAt(DrawList, Camera, int, int)} this does not re-frame the camera:
+     * the handles were drawn where the camera already had it.</p>
+     */
+    public GizmoHandle gizmoHandleAt(int x, int y) {
+        if (gizmoLayout == null || gizmoLayout.handles().isEmpty() || lastWidth <= 0 || lastHeight <= 0) {
+            return null;
+        }
+        return GizmoHitTest.hit(gizmoLayout, view, projection, lastWidth, lastHeight, x, y,
+                worldUnitsPerPixel());
+    }
+
+    /**
+     * The world units per pixel of the frame just drawn, or 0 before the first frame.
+     *
+     * <p>Recorded from the camera during {@link #render} rather than worked out afterwards from the
+     * matrices, so the answer always belongs to the pixels on screen — which is the only camera a
+     * caller such as a drag can be measured against.</p>
+     */
+    public float worldUnitsPerPixel() {
+        return lastWorldUnitsPerPixel;
+    }
+
+    /**
      * Draw one frame and hand it to the surface.
      *
      * @param draw    what to draw, from {@code DrawList.from(scene)}; a node's geometry is
@@ -308,6 +394,7 @@ public final class Renderer implements AutoCloseable {
 
         lastWidth = width;
         lastHeight = height;
+        lastWorldUnitsPerPixel = camera.worldUnitsPerPixel(height);
         glViewport(0, 0, width, height);
         glClearColor(backgroundR, backgroundG, backgroundB, backgroundA);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -359,8 +446,55 @@ public final class Renderer implements AutoCloseable {
             glDisable(GL_BLEND);
         }
 
+        drawGizmo(camera);
+
         glUseProgram(0);
         surface.present();
+    }
+
+    /**
+     * Paint the handles over everything the frame holds.
+     *
+     * <p>Depth writes stay off and blending stays on, so a handle that pokes inside a part still reads
+     * as a handle rather than as a shard of the part. Depth testing goes off entirely: {@link
+     * io.github.tomusin.voyager.viewer.gizmo.GizmoHitTest} answers a grab from the screen rectangle of
+     * a handle and knows nothing about what stands in front of it, so a handle hidden by the part would
+     * still drag and the user would pull an invisible line. Drawing every handle is what makes the
+     * picture and the grab agree, and it is what the tools of this kind do.</p>
+     */
+    private void drawGizmo(Camera camera) {
+        if (gizmoLayout == null || gizmoLayout.handles().isEmpty()) {
+            return;
+        }
+        if (gizmoVerticesStale) {
+            gizmoVertices = GizmoGeometry.interleaved(gizmoLayout, lastWorldUnitsPerPixel);
+            gizmoVerticesStale = false;
+        }
+        if (gizmoVertices.length == 0) {
+            return;
+        }
+        if (gizmoProgram == 0) {
+            createGizmoProgram();
+        }
+        glUseProgram(gizmoProgram);
+        glUniformMatrix4fv(uGizmoModelViewProjection, false, upload(modelViewProjection));
+        // The handles face the viewer, so the shading key is the direction the eye looks from, not a
+        // light of the file: a handle must look the same in a dark scene as in a bright one.
+        glUniform3f(uGizmoLightDir, viewDirection.x, viewDirection.y, viewDirection.z);
+
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(false);
+        glBindVertexArray(gizmoVertexArray);
+        glBindBuffer(GL_ARRAY_BUFFER, gizmoBuffer);
+        glBufferData(GL_ARRAY_BUFFER, gizmoVertices, GL_DYNAMIC_DRAW);
+        glDrawArrays(GL_TRIANGLES, 0, gizmoVertices.length / GIZMO_FLOATS_PER_VERTEX);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glBindVertexArray(0);
+        glDepthMask(true);
+        glEnable(GL_DEPTH_TEST);
+        glDisable(GL_BLEND);
     }
 
     /**
@@ -416,6 +550,48 @@ public final class Renderer implements AutoCloseable {
         }, GL_STATIC_DRAW);
         glVertexAttribPointer(0, 2, GL_FLOAT, false, 0, 0);
         glEnableVertexAttribArray(0);
+        glBindVertexArray(0);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+
+    /**
+     * Compile the handle program and build its (initially empty) vertex array.
+     *
+     * <p>The buffer is filled per frame rather than once: the handles move with the selection, and a
+     * few hundred vertices is far cheaper to re-upload than to keep a second copy of the geometry
+     * machinery for them.</p>
+     */
+    private void createGizmoProgram() {
+        int vs = compileShader(GL_VERTEX_SHADER, shaders.gizmo().vertex());
+        int fs = compileShader(GL_FRAGMENT_SHADER, shaders.gizmo().fragment());
+        int linked = glCreateProgram();
+        glAttachShader(linked, vs);
+        glAttachShader(linked, fs);
+        glLinkProgram(linked);
+        if (glGetProgrami(linked, GL_LINK_STATUS) == GL_FALSE) {
+            String log = glGetProgramInfoLog(linked);
+            glDeleteShader(vs);
+            glDeleteShader(fs);
+            throw new IllegalStateException("Gizmo shader link failed: " + log);
+        }
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        gizmoProgram = linked;
+        uGizmoModelViewProjection = glGetUniformLocation(linked, "uMVP");
+        uGizmoLightDir = glGetUniformLocation(linked, "uLightDir");
+
+        gizmoVertexArray = glGenVertexArrays();
+        gizmoBuffer = glGenBuffers();
+        glBindVertexArray(gizmoVertexArray);
+        glBindBuffer(GL_ARRAY_BUFFER, gizmoBuffer);
+        glBufferData(GL_ARRAY_BUFFER, new float[0], GL_DYNAMIC_DRAW);
+        int stride = GIZMO_FLOATS_PER_VERTEX * Float.BYTES;
+        glVertexAttribPointer(0, 3, GL_FLOAT, false, stride, 0);
+        glVertexAttribPointer(1, 3, GL_FLOAT, false, stride, 3L * Float.BYTES);
+        glVertexAttribPointer(2, 4, GL_FLOAT, false, stride, 6L * Float.BYTES);
+        glEnableVertexAttribArray(0);
+        glEnableVertexAttribArray(1);
+        glEnableVertexAttribArray(2);
         glBindVertexArray(0);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
@@ -784,6 +960,18 @@ public final class Renderer implements AutoCloseable {
         if (backgroundBuffer != 0) {
             glDeleteBuffers(backgroundBuffer);
             backgroundBuffer = 0;
+        }
+        if (gizmoProgram != 0) {
+            glDeleteProgram(gizmoProgram);
+            gizmoProgram = 0;
+        }
+        if (gizmoVertexArray != 0) {
+            glDeleteVertexArrays(gizmoVertexArray);
+            gizmoVertexArray = 0;
+        }
+        if (gizmoBuffer != 0) {
+            glDeleteBuffers(gizmoBuffer);
+            gizmoBuffer = 0;
         }
         MemoryUtil.memFree(matrixBuffer);
         MemoryUtil.memFree(lightTypeBuffer);

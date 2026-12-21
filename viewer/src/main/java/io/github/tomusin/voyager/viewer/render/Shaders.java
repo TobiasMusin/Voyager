@@ -12,7 +12,7 @@ package io.github.tomusin.voyager.viewer.render;
  * renderer does not know comes back as location {@code -1}, its upload is silently ignored, and the
  * picture is wrong in a way no exception reports — so {@link ShadersTest} checks the names match.</p>
  */
-public record Shaders(String vertex, String fragment, Background background) {
+public record Shaders(String vertex, String fragment, Background background, Gizmo gizmo) {
 
     /**
      * The program that paints the space behind the part.
@@ -23,6 +23,17 @@ public record Shaders(String vertex, String fragment, Background background) {
      * free of a uniform no triangle ever reads.</p>
      */
     public record Background(String vertex, String fragment) {
+    }
+
+    /**
+     * The program that paints the move and scale handles.
+     *
+     * <p>Separate from the geometry program for the same reason the backdrop is: a handle has no
+     * material, no lights and no selection tint, and it is painted semi-transparent over everything.
+     * Routing it through the main program would add a branch every triangle pays for and uniforms no
+     * triangle reads.</p>
+     */
+    public record Gizmo(String vertex, String fragment) {
     }
 
     /**
@@ -52,8 +63,46 @@ public record Shaders(String vertex, String fragment, Background background) {
             """);
 
     public Shaders(String vertex, String fragment) {
-        this(vertex, fragment, DEFAULT_BACKGROUND);
+        this(vertex, fragment, DEFAULT_BACKGROUND, DEFAULT_GIZMO);
     }
+
+    public Shaders(String vertex, String fragment, Background background) {
+        this(vertex, fragment, background, DEFAULT_GIZMO);
+    }
+
+    /**
+     * The handles painted over the part in move and scale mode.
+     *
+     * <p>Each vertex carries its own colour, so one draw call covers all six handles. The single
+     * light direction only brightens the faces turned towards the viewer; a handle has no material
+     * and must read the same whatever the file's lighting looks like.</p>
+     */
+    public static final Gizmo DEFAULT_GIZMO = new Gizmo("""
+            #version 330 core
+            layout(location = 0) in vec3 aPos;
+            layout(location = 1) in vec3 aNormal;
+            layout(location = 2) in vec4 aColor;
+            uniform mat4 uMVP;
+            out vec4 vColor;
+            out vec3 vNormal;
+            void main() {
+                gl_Position = uMVP * vec4(aPos, 1.0);
+                vColor = aColor;
+                vNormal = aNormal;
+            }
+            """, """
+            #version 330 core
+            in vec4 vColor;
+            in vec3 vNormal;
+            uniform vec3 uLightDir;
+            out vec4 fragColor;
+            void main() {
+                // abs() so a face pointing away from the lamp is not left black: the handle is
+                // decoration, and a handle that vanishes on one side is a handle you cannot see.
+                float shade = 0.72 + 0.28 * abs(dot(normalize(vNormal), normalize(uLightDir)));
+                fragColor = vec4(vColor.rgb * shade, vColor.a);
+            }
+            """);
 
     public static final Shaders DEFAULT = new Shaders("""
             #version 330 core

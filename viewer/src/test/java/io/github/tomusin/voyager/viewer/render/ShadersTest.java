@@ -36,6 +36,12 @@ class ShadersTest {
     private static final List<String> BACKGROUND_UNIFORMS = List.of("uBackgroundBottom", "uBackgroundTop");
 
     /**
+     * The uniforms of the gizmo program. It is compiled verbatim like the backdrop's, so a uniform
+     * here that the renderer never uploads would leave a handle unlit or collapse it to the origin.
+     */
+    private static final List<String> GIZMO_UNIFORMS = List.of("uMVP", "uLightDir");
+
+    /**
      * Array uniforms count too: {@code uniform vec3 uLightDir[MAX_LIGHTS];} has no plain
      * {@code name;} to match, and a regex blind to it would let a light uniform go unnoticed.
      */
@@ -87,6 +93,39 @@ class ShadersTest {
             }
             assertTrue(!Pattern.compile("%\\w+%").matcher(source).find(),
                     "the backdrop shader holds a placeholder nothing replaces");
+        }
+    }
+
+    /**
+     * The gizmo program is compiled verbatim like the backdrop's. A uniform declared there and never
+     * uploaded would leave every handle unlit (or collapsed to the origin by a zero matrix), which
+     * reads as a rendering bug rather than a missing upload.
+     */
+    @Test
+    void everyUniformTheGizmoUsesIsUploadedByTheRenderer() {
+        String source = Shaders.DEFAULT_GIZMO.vertex() + Shaders.DEFAULT_GIZMO.fragment();
+        for (String uniform : GIZMO_UNIFORMS) {
+            assertTrue(source.contains("uniform") && source.contains(uniform),
+                    "the renderer uploads " + uniform + " but the gizmo shader does not declare it");
+        }
+    }
+
+    @Test
+    void theGizmoShaderDeclaresNoUniformTheRendererDoesNotKnow() {
+        String source = Shaders.DEFAULT_GIZMO.vertex() + Shaders.DEFAULT_GIZMO.fragment();
+        Matcher declarations = UNIFORM_DECLARATION.matcher(source);
+        while (declarations.find()) {
+            String name = declarations.group(1);
+            assertTrue(GIZMO_UNIFORMS.contains(name),
+                    "the gizmo shader declares " + name + " but nothing ever uploads it, so it stays at zero");
+        }
+    }
+
+    @Test
+    void theGizmoShaderIsCompiledWithoutPlaceholders() {
+        for (String source : List.of(Shaders.DEFAULT_GIZMO.vertex(), Shaders.DEFAULT_GIZMO.fragment())) {
+            assertTrue(!Pattern.compile("%\\w+%").matcher(source).find(),
+                    "the gizmo shader holds a placeholder nothing replaces");
         }
     }
 

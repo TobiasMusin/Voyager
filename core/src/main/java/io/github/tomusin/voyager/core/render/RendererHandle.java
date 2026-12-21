@@ -2,6 +2,7 @@ package io.github.tomusin.voyager.core.render;
 
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
+import io.github.tomusin.voyager.core.render.gizmo.GizmoHandle;
 
 /**
  * One renderer, driven by the application that owns it.
@@ -268,6 +269,70 @@ public interface RendererHandle extends AutoCloseable {
      * null, because nothing has been drawn to agree with.</p>
      */
     RenderSceneNode pickAt(int x, int y);
+
+    /**
+     * The gizmo handle under a pixel of the frame last drawn, or {@code null}.
+     *
+     * <p>A gizmo is what a move or scale mode offers to drag with: coloured arrows and squares for
+     * moving along an axis or a plane, thick staves and a centre cube for stretching. Which handles
+     * exist, and where they sit, follows from {@link RenderScene#interactionMode()} and the current
+     * selection, and the viewer draws them over the part without being asked.</p>
+     *
+     * <p>The answer is measured against the frame last drawn, so a click cannot hit a handle that was
+     * never on screen. Before the first {@link #draw()}, or in {@link RenderScene.InteractionMode#SELECT},
+     * this is always null. Coordinates are device pixels from the surface's top-left corner, exactly as
+     * for {@link #pickAt(int, int)}.</p>
+     */
+    GizmoHandle gizmoHandleAt(int x, int y);
+
+    /**
+     * Opens a drag of the gizmo handle under a pixel, and hands back the handle that was grabbed.
+     *
+     * <p>A drag has to be opened at the moment the button goes down: the amounts it writes are
+     * absolute, measured from the pose and the sizes the selection had at that moment, so a drag that
+     * opened later - on the first mouse move, say - would measure the same pull against a selection the
+     * drag had already stretched, and a handle dragged out and back would leave the part at a size it
+     * never had. This opens that session and remembers which grip was grabbed, which is what a later
+     * {@link #dragGizmoBy(GizmoHandle, float, float)} is matched on.</p>
+     *
+     * <p>Returns null, having changed nothing, when no handle is drawn at that pixel - which includes
+     * {@link RenderScene.InteractionMode#SELECT} and the time before the first {@link #draw()} - and
+     * when nothing is selected to drag. A widget calls this from its mouse-down and only falls through
+     * to its orbit or pan gesture when it gets null back; a non-null answer is the handle to keep and
+     * hand to {@link #dragGizmoBy(GizmoHandle, float, float)} for every move of that drag.</p>
+     */
+    GizmoHandle beginGizmoDragAt(int x, int y);
+
+    /**
+     * Closes the drag opened by {@link #beginGizmoDragAt(int, int)} without changing any placement.
+     *
+     * <p>Call it when the button is released. The selection keeps the pose the drag left it in; what
+     * ends is the memory the drag was measured from, so the next drag starts from where this one
+     * finished. Calling it with no drag open is allowed and does nothing.</p>
+     */
+    void endGizmoDrag();
+
+    /**
+     * Carries the selection through one step of the drag opened by {@link #beginGizmoDragAt(int, int)},
+     * by {@code dxPixels} to the right and {@code dyPixels} down, measured in device pixels.
+     *
+     * <p>The pixel step is turned into a scene-space step in the plane facing the viewer and read back
+     * onto the handle's own axis, so a handle dragged towards the screen's upper right moves the part
+     * along its axis by however far that is — however the view happens to be turned. A plane handle
+     * moves along both axes of its plane; the centre handle of a scale gizmo stretches all three.</p>
+     *
+     * <p>{@code handle} is the handle {@link #gizmoHandleAt(int, int)} answered at the button press.
+     * Only what it says about the grip matters - its form and the axes it moves along - because the
+     * gizmo is rebuilt around the selection on every frame, so the coordinates it was grabbed with are
+     * out of date as soon as the part has moved. A handle for which no matching grip is drawn any more
+     * is ignored.</p>
+     *
+     * <p>The amount is absolute rather than a stream of steps: it accumulates in the scene's drag
+     * session, which {@link #beginGizmoDragAt(int, int)} opened and which writes every node from the
+     * pose it remembered there. Dragging a handle back to where it started therefore restores the
+     * original pose exactly. Call {@link #endGizmoDrag()} when the button is released.</p>
+     */
+    void dragGizmoBy(GizmoHandle handle, float dxPixels, float dyPixels);
 
     /**
      * Draws the scene into a frame of {@code width} by {@code height} pixels and hands back the pixels.

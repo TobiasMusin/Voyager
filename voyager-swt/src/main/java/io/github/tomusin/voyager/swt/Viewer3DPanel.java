@@ -26,6 +26,7 @@ import io.github.tomusin.voyager.core.render.RenderCapture;
 import io.github.tomusin.voyager.core.render.RendererFactory;
 import io.github.tomusin.voyager.core.render.RendererHandle;
 import io.github.tomusin.voyager.core.render.Viewport;
+import io.github.tomusin.voyager.core.render.gizmo.GizmoHandle;
 
 /**
  * The Voyager 3D view as an SWT widget.
@@ -112,6 +113,14 @@ public final class Viewer3DPanel extends Canvas
      * camera handed over to the parts halfway through.
      */
     private int dragModifiers;
+    /**
+     * The gizmo handle grabbed by the most recent press, or {@code null} when that press was meant
+     * for the camera or for picking. While this is set, the mouse drags the selection instead of
+     * orbiting and the release is never treated as a click. Only the grip it describes matters: the
+     * renderer re-finds the handle in the gizmo it is drawing now, so the coordinates kept here are
+     * never read back.
+     */
+    private GizmoHandle dragHandle;
 
     // The panel mirrors the draw options so a key press can flip them; the handle keeps no readable
     // copy of them.
@@ -765,10 +774,19 @@ public final class Viewer3DPanel extends Canvas
         lastY = event.y;
         dragButton = event.button;
         dragModifiers = event.stateMask;
+        dragHandle = grabHandle(event);
     }
 
     @Override
     public void mouseUp(MouseEvent event) {
+        if (dragHandle != null) {
+            renderer.endGizmoDrag();
+            dragHandle = null;
+            dragButton = 0;
+            dragModifiers = 0;
+            requestRedraw();
+            return; // a handle drag is never also a click
+        }
         dragButton = 0;
         dragModifiers = 0;
         if (renderer == null || event.button != BUTTON_ORBIT) {
@@ -800,7 +818,9 @@ public final class Viewer3DPanel extends Canvas
         }
         float dx = (float) (event.x - lastX) * surfaceScaleX();
         float dy = (float) (event.y - lastY) * surfaceScaleY();
-        if (dragButton == BUTTON_PAN) {
+        if (dragHandle != null) {
+            renderer.dragGizmoBy(dragHandle, dx, dy);
+        } else if (dragButton == BUTTON_PAN) {
             renderer.panBy(dx, dy);
         } else if ((dragModifiers & MOVE_MODIFIER) != 0) {
             // Alt turns the drag into "move the part" rather than "turn the view". Depth is the one
@@ -817,6 +837,26 @@ public final class Viewer3DPanel extends Canvas
         lastX = event.x;
         lastY = event.y;
         requestRedraw();
+    }
+
+    /**
+     * Opens a drag of the gizmo handle under an SWT mouse position, or answers {@code null}.
+     *
+     * <p>A handle is only grabbable with the left button and only while no Alt is held: Alt is the
+     * documented "move the part freely" modifier, and a handle that swallowed it would take away a
+     * gesture that works in every mode. In select mode the scene draws no handles at all, so this
+     * answers {@code null} and the view behaves exactly as it always did.</p>
+     */
+    private GizmoHandle grabHandle(MouseEvent event) {
+        if (renderer == null || event.button != BUTTON_ORBIT
+                || (event.stateMask & MOVE_MODIFIER) != 0) {
+            return null;
+        }
+        int[] pixel = toDevicePixels(event.x, event.y);
+        if (pixel[0] < 0) {
+            return null;
+        }
+        return renderer.beginGizmoDragAt(pixel[0], pixel[1]);
     }
 
     @Override

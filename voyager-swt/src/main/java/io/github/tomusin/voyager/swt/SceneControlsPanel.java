@@ -71,6 +71,8 @@ public final class SceneControlsPanel extends Composite {
     private Combo moveStep;
     private Combo upAxis;
     private Combo fileUnit;
+    /** The interaction modes as one radio button each, in {@link RenderScene.InteractionMode}'s order. */
+    private Button[] modeButtons;
     private Slider spread;
     private Label spreadValue;
     private Button spreadAll;
@@ -109,6 +111,7 @@ public final class SceneControlsPanel extends Composite {
         setLayout(rows);
 
         createActions();
+        createModeRow();
         createMoveRow();
         createSpreadRow();
         createColourRow();
@@ -244,6 +247,36 @@ public final class SceneControlsPanel extends Composite {
                 }
             }
         });
+    }
+
+    /**
+     * The three interaction modes as a radio group.
+     *
+     * <p>Select is the plain behaviour: a click highlights parts and the mouse only ever moves the
+     * camera. Move and Scale draw a gizmo over the selection whose handles the mouse can grab, which
+     * is why they are offered as a choice rather than always on — a gizmo in the way of a pick is
+     * worse than no gizmo when all the user wanted was to select something.</p>
+     */
+    private void createModeRow() {
+        new Label(this, SWT.NONE).setText("Mode");
+        RenderScene.InteractionMode[] modes = RenderScene.InteractionMode.values();
+        modeButtons = new Button[modes.length];
+        for (int i = 0; i < modes.length; i++) {
+            RenderScene.InteractionMode mode = modes[i];
+            Button radio = new Button(this, SWT.RADIO);
+            radio.setText(mode.label());
+            radio.setToolTipText(switch (mode) {
+                case SELECT -> "Click selects parts; the mouse only moves the camera.";
+                case TRANSLATE -> "Drag an arrow to move the selection along that axis.";
+                case SCALE -> "Drag a staff to stretch the selection along that axis.";
+            });
+            radio.addListener(SWT.Selection, event -> {
+                if (radio.getSelection()) {
+                    scene.setInteractionMode(mode);
+                }
+            });
+            modeButtons[i] = radio;
+        }
     }
 
     private void createMoveRow() {
@@ -549,8 +582,24 @@ public final class SceneControlsPanel extends Composite {
         // A flip from the 3D view's keyboard, or a host calling setUpAxis itself, has to show here too.
         selectUpAxis();
         selectFileUnit();
+        selectMode();
         syncSpread();
         syncColour();
+    }
+
+    /**
+     * Marks the radio for the mode the scene is in.
+     *
+     * <p>The scene is the one that knows, so a host calling {@link RenderScene#setInteractionMode} —
+     * or a shortcut key added later — moves the selection here rather than leaving the two out of step.
+     * {@link Button#setSelection} does not notify listeners, so this cannot bounce back into the scene.</p>
+     */
+    private void selectMode() {
+        RenderScene.InteractionMode current = scene.interactionMode();
+        RenderScene.InteractionMode[] modes = RenderScene.InteractionMode.values();
+        for (int i = 0; i < modeButtons.length; i++) {
+            modeButtons[i].setSelection(modes[i] == current);
+        }
     }
 
     private void onDispose(Event event) {
