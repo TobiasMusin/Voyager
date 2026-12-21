@@ -140,6 +140,12 @@ public record PlmxmlDocument(PlmxmlElement root, List<Diagnostic> diagnostics) {
      * übergangen, nicht mitgerechnet: Zwei Angaben, die sich widersprechen,
      * dürfen nicht zu einer dritten, gemittelten Lage führen. Welche Angabe
      * gilt, entscheidet die Datei, und die globale ist die verbindliche.
+     *
+     * <p>Eine Datei kann die Lage auch in einem {@code Transform}-Kind der
+     * Instanz schreiben, ohne jede Matrix-Attributangabe; so hält es der
+     * files that way. Such an element is meant relative to the parent, because
+     * zum Eltern gemeint, weil die Datei nirgends eine Weltlage nennt. Zahlen
+     * in der Schreibweise der Datei, also spaltenweise mit der Verschiebung am Ende.
      */
     public List<PlmxmlPlacement> placements() {
         List<PlmxmlElement> all = instances();
@@ -215,6 +221,9 @@ public record PlmxmlDocument(PlmxmlElement root, List<Diagnostic> diagnostics) {
         Matrix4x4f global = readMatrix(instance, "partGlobalMatrix", instanceId);
         if (global == null) {
             Matrix4x4f child = readMatrix(instance, "childTransform", instanceId);
+            if (child == null) {
+                child = childTransformOf(instance, instanceId);
+            }
             global = child == null ? parentGlobal : parentGlobal.multiply(child);
         }
         String problem = null;
@@ -263,6 +272,33 @@ public record PlmxmlDocument(PlmxmlElement root, List<Diagnostic> diagnostics) {
                     instanceId, attribute, e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * Die Lagerung aus einem {@code Transform}-Kind der Instanz, oder null, wenn die Instanz
+     * kein solches Element hat. Ein Element mit unbrauchbaren Zahlen wird gemeldet und wie
+     * kein Element behandelt: Die Instanz sitzt dann an ihrem Eltern, was die Datei ohne die
+     * Angabe auch täte, statt an einem erfundenen Ort.
+     */
+    private Matrix4x4f childTransformOf(PlmxmlElement instance, String instanceId) {
+        Matrix4x4f found = null;
+        for (PlmxmlElement child : instance.childrenNamed("Transform")) {
+            if (child.text().isBlank()) {
+                continue;
+            }
+            if (found != null) {
+                Logger.warn("Instanz \"{}\": mehr als ein Transform-Element; das erste zählt.",
+                        instanceId);
+                return found;
+            }
+            try {
+                found = PlmxmlTransforms.matrix(child.text());
+            } catch (PlmxmlParseException e) {
+                Logger.warn("Instanz \"{}\": die Zahlen im Transform-Element sind unbrauchbar: {}",
+                        instanceId, e.getMessage());
+            }
+        }
+        return found;
     }
 
     // --------------------------------------------------------- Anzeigezustand

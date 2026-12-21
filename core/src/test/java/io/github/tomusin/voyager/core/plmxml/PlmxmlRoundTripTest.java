@@ -40,7 +40,7 @@ class PlmxmlRoundTripTest {
                 <vis:Markup id="mk_1" note="fremd"/>
                 <InstanceGraph rootRefs="wurzel">
                   <ProductInstance id="wurzel" name="Getriebe" partRef="ansicht_1"/>
-                  <ProductInstance id="kind_1" name="Welle" partRef="ansicht_2" partGlobalMatrix="1,0,0,10,0,1,0,20,0,0,1,30,0,0,0,1,"/>
+                  <ProductInstance id="kind_1" name="Welle" partRef="ansicht_2" partGlobalMatrix="1,0,0,0,0,1,0,0,0,0,1,0,10,20,30,1,"/>
                 </InstanceGraph>
                 <Relationship id="bez_1" relType="owns" fromElement="teil_1" toElement="kind_1"/>
               </ProductDef>

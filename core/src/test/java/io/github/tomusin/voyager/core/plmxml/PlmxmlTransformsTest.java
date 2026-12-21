@@ -10,29 +10,49 @@ import org.junit.jupiter.api.Test;
 import io.github.tomusin.voyager.core.Matrix4x4f;
 
 /**
- * The number lists at the file boundary. The two orders really are transposes,
- * so a mistake here puts every part in the wrong place without anything looking
- * obviously broken.
+ * The number lists at the file boundary. The order the file writes is the order the
+ * matrices are kept in, so a mistake here puts every part in the wrong place without
+ * anything looking obviously broken.
  */
 class PlmxmlTransformsTest {
 
-    /** A translation in the file's row order: the offsets are the last four numbers. */
+    /** A translation in the file's order: the offsets are the last four numbers. */
     @Test
-    void rowOrderBecomesColumnMajorStorage() {
-        String rowOrder = "1 0 0 7  0 1 0 8  0 0 1 9  0 0 0 1";
-        Matrix4x4f m = PlmxmlTransforms.matrix(rowOrder);
+    void theFilesOrderIsTheStorageOrder() {
+        String numbers = "1 0 0 0  0 1 0 0  0 0 1 0  7 8 9 1";
+        Matrix4x4f m = PlmxmlTransforms.matrix(numbers);
         assertEquals(Matrix4x4f.translation(7, 8, 9), m);
     }
 
-    /** A rotation is where a transpose actually shows up: the sign flips in the other half. */
+    /**
+     * The numbers a real structure file uses for a shift. Read the other way round, the
+     * offsets land in the bottom row and the shift becomes a projection, which is how a handle
+     * ends up floating next to the part it belongs to.
+     */
     @Test
-    void transposingIsNotOptional() {
-        // Row order for a +90 degree turn about z: x goes to y.
-        Matrix4x4f turned = PlmxmlTransforms.matrix("0 -1 0 0  1 0 0 0  0 0 1 0  0 0 0 1");
+    void aShiftFromARealFileStaysAShift() {
+        Matrix4x4f m = PlmxmlTransforms.matrix(
+                "1.0 0.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 0.0 1.0 0.0"
+                        + " 3.3657294536655353 0.2908979999998242 0.24419792938232418 1.0");
+        assertEquals(3.3657294f, m.m03(), 1e-6f);
+        assertEquals(0.290898f, m.m13(), 1e-6f);
+        assertEquals(0.2441979f, m.m23(), 1e-6f);
+        // The bottom row of a placement is 0 0 0 1, never the offsets.
+        assertEquals(0.0f, m.m30());
+        assertEquals(0.0f, m.m31());
+        assertEquals(0.0f, m.m32());
+        assertEquals(1.0f, m.m33());
+    }
+
+    /** A rotation is where the order shows up: the sign flips in the other half. */
+    @Test
+    void aRotationTurnsTheWayTheFileMeansIt() {
+        // Column order for a +90 degree turn about z: x goes to y.
+        Matrix4x4f turned = PlmxmlTransforms.matrix("0 1 0 0  -1 0 0 0  0 0 1 0  0 0 0 1");
         assertEquals(Matrix4x4f.rotationZ(90.0f), turned);
 
-        // Reading the same numbers as if they were column-major would have turned the
-        // part the other way round, which is the difference this codec exists to prevent.
+        // Reading the same numbers transposed would have turned the part the other way
+        // round, which is the difference this codec exists to prevent.
         assertNotEquals(Matrix4x4f.rotationZ(-90.0f), turned);
     }
 
@@ -63,8 +83,8 @@ class PlmxmlTransformsTest {
     @Test
     void separatorsAreTolerant() {
         Matrix4x4f expected = Matrix4x4f.translation(1, 2, 3);
-        String commas = "1,0,0,1,0,1,0,2,0,0,1,3,0,0,0,1,";
-        String mixed = " 1, 0, 0, 1\n\t0,1,0,2 0 0 1 3 0 0 0 1 , ";
+        String commas = "1,0,0,0,0,1,0,0,0,0,1,0,1,2,3,1,";
+        String mixed = " 1, 0, 0, 0\n\t0,1,0,0 0 0 1 0 1 2 3 1 , ";
         assertEquals(expected, PlmxmlTransforms.matrix(commas));
         assertEquals(expected, PlmxmlTransforms.matrix(mixed));
     }

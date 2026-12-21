@@ -167,6 +167,88 @@ class PlmxmlPlacementTest {
     }
 
     /**
+     * A file can state the placement in a {@code Transform} child of the instance instead of an
+     * attribute. Some writers do exactly this and name no world matrix anywhere, so the
+     * element is the placement relative to the parent.
+     */
+    @Test
+    void anInstanceTransformElementIsUsed() throws IOException {
+        PlmxmlDocument document = document("""
+                <PLMXML>
+                  <InstanceGraph rootRefs="a">
+                    <Instance id="a" partRef="pa"/>
+                    <Instance id="b" partRef="pb">
+                      <UserData><UserValue title="sourceKey" value="k"/></UserData>
+                      <Transform>1.0 0.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 0.0 1.0 0.0 3.36 0.29 0.24 1.0</Transform>
+                    </Instance>
+                    <ProductRevisionView id="pa" instanceRefs="b"/>
+                    <ProductRevisionView id="pb"/>
+                  </InstanceGraph>
+                </PLMXML>
+                """);
+
+        PlmxmlPlacement child = document.placements().get(1);
+        assertMatrixEquals(Matrix4x4f.translation(3.36f, 0.29f, 0.24f), child.local(), 1e-6f);
+        assertMatrixEquals(Matrix4x4f.translation(3.36f, 0.29f, 0.24f), child.global(), 1e-6f);
+    }
+
+    /**
+     * The element belongs to the parent the way a {@code childTransform} does: under a turned
+     * parent it turns with it, so a moved parent still carries its children.
+     */
+    @Test
+    void anInstanceTransformElementIsRelativeToTheParent() throws IOException {
+        Matrix4x4f parent = Matrix4x4f.translation(0, 0, 2).multiply(
+                Matrix4x4f.rotationY((float) Math.toRadians(90)));
+        PlmxmlDocument document = document("""
+                <PLMXML>
+                  <InstanceGraph rootRefs="a">
+                    <Instance id="a" partRef="pa" partGlobalMatrix="%1$s"/>
+                    <Instance id="b" partRef="pb">
+                      <Transform>1 0 0 0 0 1 0 0 0 0 1 0 1 2 3 1</Transform>
+                    </Instance>
+                    <ProductRevisionView id="pa" instanceRefs="b"/>
+                    <ProductRevisionView id="pb"/>
+                  </InstanceGraph>
+                </PLMXML>
+                """.formatted(matrix(parent)));
+
+        PlmxmlPlacement child = document.placements().get(1);
+        Matrix4x4f local = Matrix4x4f.translation(1, 2, 3);
+        assertMatrixEquals(local, child.local(), 1e-5f);
+        assertMatrixEquals(parent.multiply(local), child.global(), 1e-5f);
+    }
+
+    /**
+     * A world matrix stays the binding statement even when the file also carries a
+     * {@code Transform} element, and unusable numbers in the element must not move the part
+     * anywhere: it sits at its parent, which is what a file without the element would do.
+     */
+    @Test
+    void aGlobalMatrixOutranksATransformElementAndBrokenNumbersMoveNothing() throws IOException {
+        PlmxmlDocument document = document("""
+                <PLMXML>
+                  <InstanceGraph rootRefs="a">
+                    <Instance id="a" partRef="pa"/>
+                    <Instance id="b" partRef="pb" partGlobalMatrix="%1$s">
+                      <Transform>1 0 0 0 0 1 0 0 0 0 1 0 999 999 999 1</Transform>
+                    </Instance>
+                    <Instance id="c" partRef="pc">
+                      <Transform>keine Zahlen</Transform>
+                    </Instance>
+                    <ProductRevisionView id="pa" instanceRefs="b c"/>
+                    <ProductRevisionView id="pb"/>
+                    <ProductRevisionView id="pc"/>
+                  </InstanceGraph>
+                </PLMXML>
+                """.formatted(matrix(Matrix4x4f.translation(1, 2, 3))));
+
+        List<PlmxmlPlacement> placements = document.placements();
+        assertMatrixEquals(Matrix4x4f.translation(1, 2, 3), placements.get(1).local(), 1e-6f);
+        assertEquals(Matrix4x4f.IDENTITY, placements.get(2).local());
+    }
+
+    /**
      * When the file gives both, the global one wins and the local one is
      * ignored. Two statements that disagree must not average into a third
      * position nobody wrote.
@@ -322,7 +404,7 @@ class PlmxmlPlacementTest {
                     <ProductInstance id="rootNode" partRef="rev"/>
                     <Instance id="i1" partRef="part1"/>
                     <Part id="part1"/>
-                    <Instance id="i2" partRef="part2" partGlobalMatrix="1 0 0 3 0 1 0 4 0 0 1 5 0 0 0 1,"/>
+                    <Instance id="i2" partRef="part2" partGlobalMatrix="1 0 0 0 0 1 0 0 0 0 1 0 3 4 5 1,"/>
                     <Part id="part2"/>
                   </ProductDef>
                 </PLMXML>
@@ -346,7 +428,7 @@ class PlmxmlPlacementTest {
         PlmxmlDocument document = document("""
                 <PLMXML>
                   <CompoundRep>
-                    <Transform>1 0 0 5 0 1 0 6 0 0 1 7 0 0 0 1</Transform>
+                    <Transform>1 0 0 0 0 1 0 0 0 0 1 0 5 6 7 1</Transform>
                     <Transform>kaputt</Transform>
                   </CompoundRep>
                 </PLMXML>

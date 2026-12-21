@@ -73,7 +73,7 @@ final class PlmxmlSceneWriterTest {
                        </UserData>
                       </Instance>
                       <Instance id="inst2" name="Block B" partRef="ref_part2"
-                                partGlobalMatrix="1,0,0,250,0,1,0,0,0,0,1,40,0,0,0,1,"/>
+                                partGlobalMatrix="1,0,0,0,0,1,0,0,0,0,1,0,250,0,40,1,"/>
                       <Part id="ref_part1" instanceRefs="" name="PartName1">
                 """ + jtRepresentation("ref_part1", EXAMPLE_JT) + """
                       </Part>

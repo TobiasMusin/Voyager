@@ -5,10 +5,16 @@ import io.github.tomusin.voyager.core.Matrix4x4f;
 /**
  * The matrix and vector text PLMXML files use, read and written back.
  *
- * <p>PLMXML writes a 4x4 transform as sixteen numbers in <b>row</b> order, so the translation sits in
- * the last four. Voyager stores transforms column-major with the translation at slots 12 to 14
- * (see {@link Matrix4x4f}), so the two orders are transposes of each other and the swap happens
- * here, at the file boundary, and nowhere else in the codebase.</p>
+ * <p>PLMXML writes a 4x4 transform as sixteen numbers in <b>column</b> order: the translation is the
+ * fourth column, so it occupies slots 12 to 14 and the number after it is 1. Voyager stores
+ * transforms the same way (see {@link Matrix4x4f}), so reading a file is a copy, not a transpose.</p>
+ *
+ * <p>The order is not a guess. Every file read in practice spells a plain shift that way: the
+ * file places a part with
+ * {@code 1 0 0 0  0 1 0 0  0 0 1 0  3.3657 0.2909 0.2442 1}, and the matrices a viewer left behind in
+ * a session read {@code 1,0,0,0,0,1,0,0,0,0,1,0,0,0,1.2285,1,}. Read the other way round, the three
+ * translation values land in the bottom row, which turns a shift into a projection: the part is
+ * still drawn, only somewhere it was not meant to be.</p>
  *
  * <p>Two spellings of the number list are accepted, because both appear in the schema: whitespace
  * separated ({@code <Transform>} element text) and comma separated with a <b>trailing comma</b>
@@ -21,7 +27,10 @@ public final class PlmxmlTransforms {
     }
 
     /**
-     * Reads sixteen numbers in row order into Voyager's column-major matrix.
+     * Reads sixteen numbers into a matrix.
+     *
+     * <p>The numbers are already in the order they are stored, so the fourth, eighth, twelfth and
+     * sixteenth are the bottom row and the translation is numbers thirteen to fifteen.</p>
      *
      * <p>Separators may be whitespace, commas, or both, and a trailing comma is allowed. Fewer or
      * more than sixteen numbers, or a number that is not a number, is reported as
@@ -34,22 +43,15 @@ public final class PlmxmlTransforms {
             throw new PlmxmlParseException("Eine Transformation braucht 16 Zahlen, gefunden wurden "
                     + parts.length + ": \"" + trimForMessage(text) + "\"");
         }
-        float[] rowMajor = new float[16];
-        for (int i = 0; i < 16; i++) {
-            rowMajor[i] = number(parts[i], text);
-        }
-        // parts[4*row + col] is the element at that row and column; storage slot is 4*col + row.
         float[] storage = new float[16];
-        for (int row = 0; row < 4; row++) {
-            for (int col = 0; col < 4; col++) {
-                storage[4 * col + row] = rowMajor[4 * row + col];
-            }
+        for (int i = 0; i < 16; i++) {
+            storage[i] = number(parts[i], text);
         }
         return Matrix4x4f.fromStorage(storage);
     }
 
     /**
-     * Writes the matrix back as sixteen row-order numbers separated by commas, with the trailing
+     * Writes the matrix back as sixteen column-order numbers separated by commas, with the trailing
      * comma the schema wants. This is the spelling of an attribute value such as
      * {@code partGlobalMatrix}.
      */
@@ -58,8 +60,8 @@ public final class PlmxmlTransforms {
     }
 
     /**
-     * The same matrix in the spelling a {@code <Transform>} element uses: sixteen row-order numbers
-     * separated by single spaces, no trailing comma.
+     * The same matrix in the spelling a {@code <Transform>} element uses: sixteen column-order
+     * numbers separated by single spaces, no trailing comma.
      *
      * <p>The two spellings are not interchangeable in practice. A file that reads its own
      * {@code <Transform>} text with a whitespace split stops at the first comma, so Voyager writes
@@ -73,13 +75,11 @@ public final class PlmxmlTransforms {
     private static String join(Matrix4x4f matrix, String separator) {
         float[] storage = matrix.storage();
         StringBuilder text = new StringBuilder(160);
-        for (int row = 0; row < 4; row++) {
-            for (int col = 0; col < 4; col++) {
-                if (text.length() > 0) {
-                    text.append(separator);
-                }
-                text.append(real(storage[4 * col + row]));
+        for (int i = 0; i < storage.length; i++) {
+            if (i > 0) {
+                text.append(separator);
             }
+            text.append(real(storage[i]));
         }
         return separator.equals(",") ? text.append(',').toString() : text.toString();
     }

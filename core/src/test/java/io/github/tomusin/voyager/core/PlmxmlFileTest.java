@@ -91,7 +91,7 @@ final class PlmxmlFileTest {
                        </UserData>
                       </Instance>
                       <Instance id="inst2" name="Block B" partRef="ref_part2"
-                                partGlobalMatrix="1,0,0,250,0,1,0,0,0,0,1,40,0,0,0,1,"/>
+                                partGlobalMatrix="1,0,0,0,0,1,0,0,0,0,1,0,250,0,40,1,"/>
                       <Part id="ref_part1" instanceRefs="" name="PartName1">
                 """ + jtRepresentation("ref_part1", EXAMPLE_JT) + """
                       </Part>
@@ -157,7 +157,7 @@ final class PlmxmlFileTest {
                      <ProductRevisionView id="rev_1" instanceRefs="inst1 inst2" name="Sicht"/>
                      <Instance id="inst1" name="Erste" partRef="ref_part1"/>
                      <Instance id="inst2" name="Zweite" partRef="ref_part1"
-                               partGlobalMatrix="1,0,0,10,0,1,0,0,0,0,1,0,0,0,0,1,"/>
+                               partGlobalMatrix="1,0,0,0,0,1,0,0,0,0,1,0,10,0,0,1,"/>
                      <Part id="ref_part1" instanceRefs="" name="Block">
                 """ + jtRepresentation("ref_part1", EXAMPLE_JT) + """
                      </Part>
