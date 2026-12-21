@@ -275,6 +275,29 @@ public interface RendererHandle extends AutoCloseable {
             float topRed, float topGreen, float topBlue, float alpha);
 
     /**
+     * Show or hide the measuring grid on the ground under the part.
+     *
+     * <p>The grid a CAD viewer puts under a model so its size can be read off the picture: a plane of
+     * squares under the part's footprint, with the three world axes drawn through the origin in their
+     * usual colours. It is a drawing aid rather than geometry, so it is never picked, never part of a
+     * {@link DrawList}, and cannot be edited.</p>
+     *
+     * <p>The grid belongs to the view rather than to the model, which is why it is set here and not in
+     * {@link DrawOptions}: {@code DrawOptions} says what the geometry looks like, and the same part
+     * can be shown on the grid or off it without the model or its screenshots changing meaning. The
+     * grid is drawn before the part and keeps its depth, so a part sitting on the floor hides the
+     * squares behind it.</p>
+     *
+     * <p>Off by default. Nothing about a scene changes when this is switched: the grid is placed from
+     * the bounds of the {@link DrawList} last drawn, and its spacing follows the zoom, so it can be
+     * switched at any time, including between frames.</p>
+     */
+    void setGroundGrid(boolean enabled);
+
+    /** Whether the measuring grid on the ground is being drawn. */
+    boolean groundGrid();
+
+    /**
      * The node drawn at a pixel of the surface, or {@code null} when the pixel is off the geometry.
      *
      * <p>The way back from the picture to the scene graph. A host calls this from its own mouse

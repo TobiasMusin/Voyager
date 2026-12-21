@@ -336,6 +336,24 @@ final class EmbeddedRenderer implements RendererHandle {
         options = options.withCoordinateColor(enabled);
     }
 
+    /**
+     * Show or hide the measuring grid on the ground under the part.
+     *
+     * <p>The grid lives in {@link Renderer}, which builds it from the bounds of the {@link DrawList} it
+     * is about to draw; this only has to pass the wish along. It is not part of {@link #options}: the
+     * grid is a property of the view, and a host switching it on must not change what the same
+     * {@code DrawOptions} mean anywhere else.</p>
+     */
+    @Override
+    public void setGroundGrid(boolean enabled) {
+        renderer.setGroundGrid(enabled);
+    }
+
+    @Override
+    public boolean groundGrid() {
+        return renderer.groundGrid();
+    }
+
     @Override
     public void setBackgroundColor(float red, float green, float blue, float alpha) {
         renderer.setBackgroundColor(red, green, blue, alpha);

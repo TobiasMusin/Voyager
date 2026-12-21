@@ -748,6 +748,26 @@ public final class VoyagerEmbed implements AutoCloseable {
     }
 
     /**
+     * Switches the measuring grid on the floor under the part on or off. It is switched, not styled,
+     * because it is a lot of geometry: a host that shows it should be able to hide it again without
+     * rebuilding anything.
+     *
+     * @param enabled whether the grid is drawn
+     */
+    public void setGroundGrid(boolean enabled) {
+        view.viewer().setGroundGrid(enabled);
+    }
+
+    /**
+     * Says whether the grid on the floor under the part is drawn.
+     *
+     * @return whether the grid is on
+     */
+    public boolean groundGrid() {
+        return view.viewer().groundGrid();
+    }
+
+    /**
      * Says what the bare numbers in the file mean, as a factor from millimetres. Kept apart from
      * the orientation on purpose: one is a length, the other a turn.
      *

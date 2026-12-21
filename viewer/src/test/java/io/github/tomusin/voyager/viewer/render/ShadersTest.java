@@ -42,6 +42,12 @@ class ShadersTest {
     private static final List<String> GIZMO_UNIFORMS = List.of("uMVP", "uLightDir");
 
     /**
+     * The uniforms of the ground grid program. Compiled verbatim like the other two, so a uniform here
+     * that the renderer never uploads would leave the grid collapsed to the origin or unlit.
+     */
+    private static final List<String> GRID_UNIFORMS = List.of("uMVP", "uFadeOrigin", "uFadeRadius");
+
+    /**
      * Array uniforms count too: {@code uniform vec3 uLightDir[MAX_LIGHTS];} has no plain
      * {@code name;} to match, and a regex blind to it would let a light uniform go unnoticed.
      */
@@ -127,6 +133,55 @@ class ShadersTest {
             assertTrue(!Pattern.compile("%\\w+%").matcher(source).find(),
                     "the gizmo shader holds a placeholder nothing replaces");
         }
+    }
+
+    /**
+     * The grid program is compiled verbatim like the other two decorations. A uniform declared there
+     * and never uploaded would leave the grid collapsed to the origin by a zero matrix, which reads as
+     * a broken grid rather than as a missing upload.
+     */
+    @Test
+    void everyUniformTheGridUsesIsUploadedByTheRenderer() {
+        String source = Shaders.DEFAULT_GRID.vertex() + Shaders.DEFAULT_GRID.fragment();
+        for (String uniform : GRID_UNIFORMS) {
+            assertTrue(source.contains("uniform") && source.contains(uniform),
+                    "the renderer uploads " + uniform + " but the grid shader does not declare it");
+        }
+    }
+
+    @Test
+    void theGridShaderDeclaresNoUniformTheRendererDoesNotKnow() {
+        String source = Shaders.DEFAULT_GRID.vertex() + Shaders.DEFAULT_GRID.fragment();
+        Matcher declarations = UNIFORM_DECLARATION.matcher(source);
+        while (declarations.find()) {
+            String name = declarations.group(1);
+            assertTrue(GRID_UNIFORMS.contains(name),
+                    "the grid shader declares " + name + " but nothing ever uploads it, so it stays at zero");
+        }
+    }
+
+    @Test
+    void theGridShaderIsCompiledWithoutPlaceholders() {
+        for (String source : List.of(Shaders.DEFAULT_GRID.vertex(), Shaders.DEFAULT_GRID.fragment())) {
+            assertTrue(!Pattern.compile("%\\w+%").matcher(source).find(),
+                    "the grid shader holds a placeholder nothing replaces");
+        }
+    }
+
+    /**
+     * The grid's vertex shader reads its colour from attribute 1, which is the attribute the renderer
+     * hands it. If the two ever disagree about the layout, the lines are drawn in whatever the driver
+     * finds at that offset - usually black, usually invisible - and nothing says so.
+     */
+    @Test
+    void theGridShaderReadsTheAttributesTheRendererLaysOut() {
+        String vertex = Shaders.DEFAULT_GRID.vertex();
+        assertTrue(vertex.contains("layout(location = 0) in vec3"),
+                "the grid's position attribute is no longer the vec3 at offset 0");
+        assertTrue(vertex.contains("layout(location = 1) in vec4"),
+                "the grid's colour attribute is no longer the vec4 after it");
+        assertEquals(GroundGrid.FLOATS_PER_VERTEX, 7,
+                "the packed vertex and the shader's attributes have to move together");
     }
 
     /**

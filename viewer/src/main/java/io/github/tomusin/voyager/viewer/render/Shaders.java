@@ -12,7 +12,7 @@ package io.github.tomusin.voyager.viewer.render;
  * renderer does not know comes back as location {@code -1}, its upload is silently ignored, and the
  * picture is wrong in a way no exception reports — so {@link ShadersTest} checks the names match.</p>
  */
-public record Shaders(String vertex, String fragment, Background background, Gizmo gizmo) {
+public record Shaders(String vertex, String fragment, Background background, Gizmo gizmo, Grid grid) {
 
     /**
      * The program that paints the space behind the part.
@@ -34,6 +34,16 @@ public record Shaders(String vertex, String fragment, Background background, Giz
      * triangle reads.</p>
      */
     public record Gizmo(String vertex, String fragment) {
+    }
+
+    /**
+     * The program that paints the ground grid under the part.
+     *
+     * <p>Unlit and unshaded: a grid is a measuring aid, and a grid that darkens as it turns away from
+     * a lamp of the file stops being readable. Its one uniform is the fade distance, which is what
+     * lets the lines thin out towards the horizon instead of ending on a hard edge.</p>
+     */
+    public record Grid(String vertex, String fragment) {
     }
 
     /**
@@ -63,11 +73,15 @@ public record Shaders(String vertex, String fragment, Background background, Giz
             """);
 
     public Shaders(String vertex, String fragment) {
-        this(vertex, fragment, DEFAULT_BACKGROUND, DEFAULT_GIZMO);
+        this(vertex, fragment, DEFAULT_BACKGROUND, DEFAULT_GIZMO, DEFAULT_GRID);
     }
 
     public Shaders(String vertex, String fragment, Background background) {
-        this(vertex, fragment, background, DEFAULT_GIZMO);
+        this(vertex, fragment, background, DEFAULT_GIZMO, DEFAULT_GRID);
+    }
+
+    public Shaders(String vertex, String fragment, Background background, Gizmo gizmo) {
+        this(vertex, fragment, background, gizmo, DEFAULT_GRID);
     }
 
     /**
@@ -101,6 +115,47 @@ public record Shaders(String vertex, String fragment, Background background, Giz
                 // decoration, and a handle that vanishes on one side is a handle you cannot see.
                 float shade = 0.72 + 0.28 * abs(dot(normalize(vNormal), normalize(uLightDir)));
                 fragColor = vec4(vColor.rgb * shade, vColor.a);
+            }
+            """);
+
+    /**
+     * The ground grid.
+     *
+     * <p>Every vertex carries its own colour, so the two axis lines through the origin and the plain
+     * grid around them go down in one draw call. The alpha the vertex carries is scaled by how far the
+     * point sits from the middle of the scene: a grid that keeps its full strength out to the horizon
+     * turns into moire and hides the part it is meant to be under, while a hard circular edge reads as
+     * a disc. The fade is therefore a uniform distance rather than a per-line decision.</p>
+     */
+    public static final Grid DEFAULT_GRID = new Grid("""
+            #version 330 core
+            layout(location = 0) in vec3 aPos;
+            layout(location = 1) in vec4 aColor;
+            uniform mat4 uMVP;
+            out vec4 vColor;
+            out vec3 vWorldPos;
+            void main() {
+                gl_Position = uMVP * vec4(aPos, 1.0);
+                vColor = aColor;
+                vWorldPos = aPos;
+            }
+            """, """
+            #version 330 core
+            in vec4 vColor;
+            in vec3 vWorldPos;
+            uniform vec3 uFadeOrigin;
+            uniform float uFadeRadius;
+            out vec4 fragColor;
+            void main() {
+                // The fade is measured per fragment, not per vertex: a grid line runs the full width of
+                // the grid, so both of its endpoints are at the faded outer edge and interpolating the
+                // alpha between them would leave the line invisible right through the middle.
+                float travelled = length(vWorldPos - uFadeOrigin) / max(uFadeRadius, 1e-6);
+                float alpha = vColor.a * (1.0 - smoothstep(0.45, 1.0, travelled));
+                // A line that has faded out is dropped rather than painted transparent: the grid writes
+                // depth, so an invisible fragment left behind would still hide the part behind it.
+                if (alpha < 0.02) discard;
+                fragColor = vec4(vColor.rgb, alpha);
             }
             """);
 

@@ -196,4 +196,41 @@ class Viewer3DPanelViewStateTest {
                     "the new scene came up framing itself over the host's camera");
         }
     }
+
+    /**
+     * The grid is the view's, not the scene's, so a host that switched it on keeps it when it loads
+     * another part — the same promise the camera makes, and the one a workbench with a saved "show the
+     * grid" setting depends on.
+     */
+    @Test
+    void theGroundGridSurvivesASceneSwap() throws IOException {
+        try (JtSnapshot first = JtFile.open(FIXTURE); JtSnapshot second = JtFile.open(FIXTURE)) {
+            Viewer3DPanel panel = new Viewer3DPanel(shell,
+                    RenderScene.fromSession(SceneSession.of(first)), new ViewerRendererFactory());
+            realize(panel);
+            panel.setGroundGrid(true);
+
+            panel.setScene(RenderScene.fromSession(SceneSession.of(second)));
+
+            assertTrue(panel.groundGrid(), "loading another part switched the grid off");
+        }
+    }
+
+    /**
+     * A grid asked for before the widget has ever been shown has to reach the renderer that is built
+     * later, exactly like a background colour: a workbench configures its view in the same pass that
+     * restores a saved layout.
+     */
+    @Test
+    void aGridAskedForBeforeTheFirstFrameSurvivesTheContextBeingBuilt() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            Viewer3DPanel panel = new Viewer3DPanel(shell, openFixture(), new ViewerRendererFactory());
+            assertTrue(!panel.groundGrid(), "a view started out drawing a grid nobody asked for");
+            panel.setGroundGrid(true);
+
+            realize(panel);
+            assertNotNull(panel.renderer());
+            assertTrue(panel.groundGrid(), "the grid was forgotten when the context arrived");
+        }
+    }
 }

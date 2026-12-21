@@ -672,6 +672,102 @@ class OffscreenSurfaceTest {
      * Rebuilding at a new size must free the old objects and work anyway, because a host resizing its
      * window does this on every drag.
      */
+    /**
+     * The ground grid is switched, not styled, so the switch has to reach the pixels. The draw list is
+     * deliberately empty: with no part in the picture, every pixel that is not the background can only
+     * have come from the grid, which makes "off paints nothing / on paints something" an exact claim
+     * rather than a difference in counts.
+     */
+    @Test
+    void theGroundGridPaintsOnlyWhenItIsSwitchedOn() throws Exception {
+        assumeTrue(haveContext());
+        // A flat box: its bottom snaps to a line just under the middle, well inside the frame.
+        DrawList empty = new DrawList(List.of(), 0.0f, 0.0f, 0.0f, 10.0f, 10.0f, 2.0f, 10.0f);
+        int black = (0x00 << 24) | (0x00 << 16) | (0x00 << 8) | 0xFF;
+
+        try (OffscreenSurface surface = new OffscreenSurface();
+                RenderFrame frame = new RenderFrame()) {
+            surface.resize(160, 120);
+            try (Renderer renderer = new Renderer(Shaders.DEFAULT)) {
+                renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 1.0f);
+                renderer.render(empty, new Camera(), DrawOptions.DEFAULT, surface);
+            }
+            surface.readInto(frame);
+            assertEquals(0, offColour(frame, black), "the grid painted with nothing switched on");
+
+            try (Renderer renderer = new Renderer(Shaders.DEFAULT)) {
+                renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 1.0f);
+                renderer.setGroundGrid(true);
+                assertTrue(renderer.groundGrid());
+                renderer.render(empty, new Camera(), DrawOptions.DEFAULT, surface);
+            }
+            surface.readInto(frame);
+            int drawn = offColour(frame, black);
+            assertTrue(drawn > 100, "the switched-on grid painted " + drawn + " pixels");
+
+            // The grid is a floor, not a backdrop: it has to be fainter than the pure white it would
+            // be at full alpha, which is what tells a viewer this is a reference and not a surface.
+            int brightest = 0;
+            for (int y = 0; y < 120; y++) {
+                for (int x = 0; x < 160; x++) {
+                    brightest = Math.max(brightest, (frame.rgbaAt(x, y) >>> 24) & 0xFF);
+                }
+            }
+            assertTrue(brightest < 255, "the grid is drawn at full opacity: " + brightest);
+        }
+    }
+
+    /**
+     * The grid is drawn before the parts with depth writes left on, so a part standing on the floor
+     * hides the floor behind it rather than the other way round.
+     */
+    @Test
+    void aPartStandingOnTheGridHidesTheGridBehindIt() throws Exception {
+        assumeTrue(haveContext());
+        assumeTrue(Files.isRegularFile(FIXTURE), "missing " + FIXTURE);
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface surface = new OffscreenSurface();
+                RenderFrame frame = new RenderFrame()) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            surface.resize(160, 120);
+            DrawList draw = DrawList.from(scene);
+
+            int withoutGrid;
+            int withGrid;
+            try (Renderer renderer = new Renderer(Shaders.DEFAULT)) {
+                renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 1.0f);
+                renderer.render(draw, new Camera(), DrawOptions.DEFAULT, surface);
+            }
+            surface.readInto(frame);
+            withoutGrid = offColour(frame, 0x000000FF);
+            try (Renderer renderer = new Renderer(Shaders.DEFAULT)) {
+                renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 1.0f);
+                renderer.setGroundGrid(true);
+                renderer.render(draw, new Camera(), DrawOptions.DEFAULT, surface);
+            }
+            surface.readInto(frame);
+            withGrid = offColour(frame, 0x000000FF);
+
+            // The grid adds floor around the part but must not eat into its silhouette: a grid drawn
+            // over the part would add pixels across the whole frame.
+            assertTrue(withGrid > withoutGrid, "the grid added nothing around the part");
+            assertTrue(withGrid < withoutGrid * 3,
+                    "the grid covers the part: " + withoutGrid + " -> " + withGrid);
+        }
+    }
+
+    private static int offColour(RenderFrame frame, int expected) {
+        int count = 0;
+        for (int y = 0; y < frame.height(); y++) {
+            for (int x = 0; x < frame.width(); x++) {
+                if (frame.rgbaAt(x, y) != expected) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
     @Test
     void resizingRebuildsTheFramebuffer() throws Exception {
         assumeTrue(haveContext());

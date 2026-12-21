@@ -402,6 +402,15 @@ class Viewer3DPanelGizmoTest {
         }
 
         @Override
+        public void setGroundGrid(boolean enabled) {
+        }
+
+        @Override
+        public boolean groundGrid() {
+            return false;
+        }
+
+        @Override
         public RenderSceneNode pickAt(int x, int y) {
             picks++;
             return null;

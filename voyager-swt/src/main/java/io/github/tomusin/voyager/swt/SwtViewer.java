@@ -161,6 +161,18 @@ public final class SwtViewer {
                 syncUpAxisMenu();
             }
         });
+        MenuItem gridItem = new MenuItem(viewMenu, SWT.CHECK);
+        gridItem.setText("&Ground grid");
+        gridItem.addListener(SWT.Selection, event -> {
+            if (view != null) {
+                view.viewer().setGroundGrid(gridItem.getSelection());
+                view.controls().setGroundGridSelected(gridItem.getSelection());
+            }
+        });
+        // The key in the 3D widget switches the grid too, so the tick is read from the widget each time
+        // the menu opens rather than remembered here.
+        viewMenu.addListener(SWT.Show, event -> gridItem.setSelection(
+                view != null && view.viewer().groundGrid()));
         Menu help = new Menu(shell, SWT.DROP_DOWN);
         MenuItem helpCascade = new MenuItem(bar, SWT.CASCADE);
         helpCascade.setText("&Help");
@@ -234,6 +246,7 @@ public final class SwtViewer {
                 ctrl click     add or remove a node, to pick several at once
                 F / E / V      filled faces, triangle edges, vertices
                 C              colour by coordinates
+                G              the grid on the floor under the part, on or off
                 R              reset the camera
                 A              fit the scene to the window
                 T              fit the selection to the window

@@ -188,8 +188,10 @@ class Viewer3DPanelContextMenuTest {
     // --------------------------------------------------------------- the items
 
     /**
-     * The menu is the same five commands the rest of the widget offers, in the order a person reaches
-     * for them: look at the whole thing, look at this part, clear the rest away, take it apart.
+     * The menu is the same commands the rest of the widget offers, in the order a person reaches for
+     * them: look at the whole thing, look at this part, clear the rest away, take it apart. The grid
+     * comes last, behind a separator, because it is a property of the view rather than something done
+     * to a selection.
      */
     @Test
     void theMenuOffersTheFiveCommandsInOrder() throws IOException {
@@ -198,7 +200,35 @@ class Viewer3DPanelContextMenuTest {
             realize(panel);
 
             assertEquals(List.of("Fit all", "Fly to", "Hide all others", "",
-                    "Explode selected", "Explode selected and children"), texts(panel.contextMenu()));
+                    "Explode selected", "Explode selected and children", "", "Ground grid"),
+                    texts(panel.contextMenu()));
+        }
+    }
+
+    /**
+     * The grid item is a tick that says what is on screen and switches it, so the right-click menu can
+     * answer "is the grid on?" without the host having wired anything up.
+     */
+    @Test
+    void theGridItemShowsAndChangesWhatTheWidgetIsDrawing() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            Viewer3DPanel panel = new Viewer3DPanel(shell, SWT.NONE, openFixture(), new RecordingFactory());
+            realize(panel);
+
+            Menu menu = panel.contextMenu();
+            show(menu);
+            MenuItem grid = item(menu, "Ground grid");
+            assertTrue(!grid.getSelection(), "the grid started out switched on");
+
+            grid.setSelection(true);
+            choose(grid);
+            assertTrue(panel.groundGrid(), "choosing the grid item did not switch it on");
+            show(menu);
+            assertTrue(grid.getSelection(), "the tick lost the state the widget has");
+
+            panel.setGroundGrid(false);
+            show(menu);
+            assertTrue(!grid.getSelection(), "the tick kept a state the widget no longer has");
         }
     }
 
@@ -455,6 +485,7 @@ class Viewer3DPanelContextMenuTest {
         private int rotations;
         private int picks;
         private int handleGrabs;
+        private boolean groundGrid;
         private FramingMode framing = FramingMode.AUTO;
 
         private RecordingHandle(RenderScene scene) {
@@ -591,6 +622,16 @@ class Viewer3DPanelContextMenuTest {
         @Override
         public void setBackgroundGradient(float bottomRed, float bottomGreen, float bottomBlue,
                 float topRed, float topGreen, float topBlue, float alpha) {
+        }
+
+        @Override
+        public void setGroundGrid(boolean enabled) {
+            groundGrid = enabled;
+        }
+
+        @Override
+        public boolean groundGrid() {
+            return groundGrid;
         }
 
         @Override

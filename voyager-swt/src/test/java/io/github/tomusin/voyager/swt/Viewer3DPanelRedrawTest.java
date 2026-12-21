@@ -221,6 +221,15 @@ class Viewer3DPanelRedrawTest {
         }
 
         @Override
+        public void setGroundGrid(boolean enabled) {
+        }
+
+        @Override
+        public boolean groundGrid() {
+            return false;
+        }
+
+        @Override
         public RenderSceneNode pickAt(int x, int y) {
             return null;
         }

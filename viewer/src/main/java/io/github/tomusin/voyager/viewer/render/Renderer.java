@@ -32,6 +32,7 @@ import static org.lwjgl.opengl.GL11.GL_FLOAT;
 import static org.lwjgl.opengl.GL11.GL_FALSE;
 import static org.lwjgl.opengl.GL11.GL_FRONT_AND_BACK;
 import static org.lwjgl.opengl.GL11.GL_LINE;
+import static org.lwjgl.opengl.GL11.GL_LINES;
 import static org.lwjgl.opengl.GL11.GL_ONE_MINUS_SRC_ALPHA;
 import static org.lwjgl.opengl.GL11.GL_SRC_ALPHA;
 import static org.lwjgl.opengl.GL11.GL_TRIANGLE_STRIP;
@@ -238,6 +239,22 @@ public final class Renderer implements AutoCloseable {
     private int gizmoBuffer;
 
     /**
+     * Whether the frame paints a ground grid under the part. Off until someone asks: a host that
+     * embeds the viewer for a snapshot does not want a floor in the cut-out.
+     */
+    private boolean groundGrid;
+    /** The grid the last frame was built for, so a redraw that changed nothing rebuilds nothing. */
+    private float gridCenterX, gridPlane, gridCenterZ, gridSizeY, gridStep, gridReach;
+    private float[] gridVertices = new float[0];
+    private boolean gridVerticesStale;
+    private int gridProgram;
+    private int uGridModelViewProjection;
+    private int uGridFadeOrigin;
+    private int uGridFadeRadius;
+    private int gridVertexArray;
+    private int gridBuffer;
+
+    /**
      * The light arrays, sized by the same constant the shader's arrays are sized by, so the two can
      * never disagree. Allocated once: a frame uploads at most sixteen lights, and allocating per frame
      * would be the kind of garbage the render loop is meant to avoid.
@@ -343,6 +360,26 @@ public final class Renderer implements AutoCloseable {
     }
 
     /**
+     * Say whether the next frames paint a ground grid under the part.
+     *
+     * <p>Off by default. A host that captures a cut-out of a part does not want a floor in it, and a
+     * grid is a reading aid a user switches on when they want one. Turning it on costs one draw call
+     * of a few hundred line vertices, rebuilt only when the scene's bounds or the zoom change.</p>
+     */
+    public void setGroundGrid(boolean enabled) {
+        if (groundGrid == enabled) {
+            return;
+        }
+        groundGrid = enabled;
+        gridVerticesStale = true;
+    }
+
+    /** Whether the last frame was asked for a ground grid. */
+    public boolean groundGrid() {
+        return groundGrid;
+    }
+
+    /**
      * The handle under a pixel of the frame just drawn, or {@code null}.
      *
      * <p>Measured against the same view and projection that produced those pixels, and against the
@@ -437,6 +474,8 @@ public final class Renderer implements AutoCloseable {
         camera.viewMatrix(view);
         camera.projectionMatrix(projection, (float) width / Math.max(1, height));
         projection.mul(view, modelViewProjection);
+
+        drawGrid(camera, draw);
 
         glUseProgram(program);
         glUniformMatrix4fv(uModelViewProjection, false, upload(modelViewProjection));
@@ -552,6 +591,105 @@ public final class Renderer implements AutoCloseable {
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         glBindVertexArray(0);
         glEnable(GL_DEPTH_TEST);
+    }
+
+    /**
+     * Paint the ground grid, when one was asked for.
+     *
+     * <p>It goes down after the backdrop and before any geometry, with the depth test and depth writes
+     * both on: the grid is a floor, so a part standing on it has to hide it, and a grid painted over
+     * the part would read as a cage around it. Blending is on because the lines fade out towards the
+     * edge of the grid, and the fragment shader discards what has faded away entirely so the fade
+     * cannot write depth in front of a part.</p>
+     *
+     * <p>The vertices are rebuilt only when the scene's bounds or the cell size change. The cell size
+     * follows the zoom, so orbiting rebuilds nothing while zooming rebuilds at the handful of power-of
+     * two steps the grid uses — which is what keeps a sixty-frame drag free of grid arithmetic.</p>
+     */
+    private void drawGrid(Camera camera, DrawList draw) {
+        if (!groundGrid) {
+            return;
+        }
+        float step = GroundGrid.step(draw.extent(), lastWorldUnitsPerPixel);
+        float reach = GroundGrid.halfReach(draw.sizeX(), draw.sizeZ(), step);
+        float plane = GroundGrid.planeHeight(draw.centerY(), draw.sizeY(), step);
+        if (gridVerticesStale || step != gridStep || reach != gridReach || plane != gridPlane
+                || draw.centerX() != gridCenterX || draw.centerZ() != gridCenterZ
+                || draw.sizeY() != gridSizeY) {
+            gridVertices = GroundGrid.vertices(draw.centerX(), plane, draw.centerZ(), draw.sizeY(),
+                    step, reach);
+            gridStep = step;
+            gridReach = reach;
+            gridPlane = plane;
+            gridCenterX = draw.centerX();
+            gridCenterZ = draw.centerZ();
+            gridSizeY = draw.sizeY();
+            gridVerticesStale = false;
+        }
+        if (gridVertices.length == 0) {
+            return;
+        }
+        if (gridProgram == 0) {
+            createGridProgram();
+        }
+        glUseProgram(gridProgram);
+        glUniformMatrix4fv(uGridModelViewProjection, false, upload(modelViewProjection));
+        // The fade is centred on the part rather than on the eye, so the grid looks the same however
+        // the part is orbited; a fade that followed the camera would slide across the floor.
+        glUniform3f(uGridFadeOrigin, draw.centerX(), plane, draw.centerZ());
+        glUniform1f(uGridFadeRadius, GroundGrid.fadeRadius(reach));
+
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glBindVertexArray(gridVertexArray);
+        glBindBuffer(GL_ARRAY_BUFFER, gridBuffer);
+        glBufferData(GL_ARRAY_BUFFER, gridVertices, GL_DYNAMIC_DRAW);
+        glDrawArrays(GL_LINES, 0, gridVertices.length / GroundGrid.FLOATS_PER_VERTEX);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glBindVertexArray(0);
+        glDisable(GL_BLEND);
+        glUseProgram(program);
+    }
+
+    /**
+     * Compile the grid program and build its (initially empty) vertex array.
+     *
+     * <p>Like the handles, the buffer is refilled when the grid is rebuilt rather than kept in a second
+     * set of buffers: the grid is a few hundred vertices, and a second lifetime to track would cost
+     * more than the upload.</p>
+     */
+    private void createGridProgram() {
+        int vs = compileShader(GL_VERTEX_SHADER, shaders.grid().vertex());
+        int fs = compileShader(GL_FRAGMENT_SHADER, shaders.grid().fragment());
+        int linked = glCreateProgram();
+        glAttachShader(linked, vs);
+        glAttachShader(linked, fs);
+        glLinkProgram(linked);
+        if (glGetProgrami(linked, GL_LINK_STATUS) == GL_FALSE) {
+            String log = glGetProgramInfoLog(linked);
+            glDeleteShader(vs);
+            glDeleteShader(fs);
+            throw new IllegalStateException("Grid shader link failed: " + log);
+        }
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        gridProgram = linked;
+        uGridModelViewProjection = glGetUniformLocation(linked, "uMVP");
+        uGridFadeOrigin = glGetUniformLocation(linked, "uFadeOrigin");
+        uGridFadeRadius = glGetUniformLocation(linked, "uFadeRadius");
+
+        gridVertexArray = glGenVertexArrays();
+        gridBuffer = glGenBuffers();
+        glBindVertexArray(gridVertexArray);
+        glBindBuffer(GL_ARRAY_BUFFER, gridBuffer);
+        glBufferData(GL_ARRAY_BUFFER, new float[0], GL_DYNAMIC_DRAW);
+        int stride = GroundGrid.FLOATS_PER_VERTEX * Float.BYTES;
+        glVertexAttribPointer(0, 3, GL_FLOAT, false, stride, 0);
+        glVertexAttribPointer(1, 4, GL_FLOAT, false, stride, 3L * Float.BYTES);
+        glEnableVertexAttribArray(0);
+        glEnableVertexAttribArray(1);
+        glBindVertexArray(0);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
 
     private void createBackgroundProgram() {
@@ -1029,6 +1167,18 @@ public final class Renderer implements AutoCloseable {
         if (gizmoBuffer != 0) {
             glDeleteBuffers(gizmoBuffer);
             gizmoBuffer = 0;
+        }
+        if (gridProgram != 0) {
+            glDeleteProgram(gridProgram);
+            gridProgram = 0;
+        }
+        if (gridVertexArray != 0) {
+            glDeleteVertexArrays(gridVertexArray);
+            gridVertexArray = 0;
+        }
+        if (gridBuffer != 0) {
+            glDeleteBuffers(gridBuffer);
+            gridBuffer = 0;
         }
         MemoryUtil.memFree(matrixBuffer);
         MemoryUtil.memFree(lightTypeBuffer);

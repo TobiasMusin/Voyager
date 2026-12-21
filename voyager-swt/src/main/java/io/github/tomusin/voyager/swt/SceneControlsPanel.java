@@ -73,6 +73,17 @@ public final class SceneControlsPanel extends Composite {
     private Combo upAxis;
     private Combo fileUnit;
     private Combo antiAliasing;
+    /**
+     * The ground grid tick, or {@code null} before it exists.
+     *
+     * <p>The grid is the 3D widget's state rather than the scene's, so this panel can neither read it
+     * from the scene nor change it by itself; {@link #setGroundGridToggle(Consumer)} hands it the widget
+     * it is allowed to talk to.</p>
+     */
+    private Button groundGrid;
+    private Consumer<Boolean> groundGridSink;
+    /** True while the tick is being set from the view, so the two do not chase each other. */
+    private boolean applyingGrid;
     /** The interaction modes as one radio button each, in {@link RenderScene.InteractionMode}'s order. */
     private Button[] modeButtons;
     private Slider spread;
@@ -267,6 +278,18 @@ public final class SceneControlsPanel extends Composite {
             int chosen = antiAliasing.getSelectionIndex();
             if (chosen >= 0) {
                 scene.setSampleCount(counts[chosen]);
+            }
+        });
+
+        // The grid belongs to the view rather than to the scene: it says how the part is being shown,
+        // not what the part is, so a host with its own toolbar drives it through the 3D widget and this
+        // tick only mirrors that.
+        groundGrid = new Button(this, SWT.CHECK);
+        groundGrid.setText("Ground grid");
+        groundGrid.setToolTipText("The measuring grid on the floor under the part");
+        groundGrid.addListener(SWT.Selection, event -> {
+            if (groundGridSink != null && !applyingGrid) {
+                groundGridSink.accept(groundGrid.getSelection());
             }
         });
     }
@@ -612,6 +635,40 @@ public final class SceneControlsPanel extends Composite {
      */
     public void setCameraFitSelection(Runnable fit) {
         this.cameraFitSelection = fit;
+    }
+
+    /**
+     * Lets the panel switch the ground grid of the 3D view it was paired with.
+     *
+     * <p>The grid is a property of the view rather than of the scene, so unlike every other control here
+     * it has no scene state to read or write; the sink is the widget it belongs to. {@link VoyagerView}
+     * wires this up; a host that builds the parts itself can pass the same thing through
+     * {@link Viewer3DPanel#setGroundGrid(boolean)}.</p>
+     */
+    public void setGroundGridToggle(Consumer<Boolean> sink) {
+        this.groundGridSink = sink;
+    }
+
+    /**
+     * Shows the grid tick as checked or unchecked, without acting on anything.
+     *
+     * <p>For a host that owns the grid — its own toolbar, or a saved setting — so the tick reads the
+     * truth instead of contradicting the picture.</p>
+     */
+    public void setGroundGridSelected(boolean enabled) {
+        if (groundGrid == null || groundGrid.getSelection() == enabled) {
+            return;
+        }
+        // The tick's listener would otherwise send the same value back into the widget that just
+        // reported it. Harmless, but it makes a host's own setter look like a loop.
+        applyingGrid = true;
+        groundGrid.setSelection(enabled);
+        applyingGrid = false;
+    }
+
+    /** Whether the grid tick is showing itself checked. */
+    public boolean groundGridSelected() {
+        return groundGrid != null && groundGrid.getSelection();
     }
 
     // ---------------------------------------------------------------- keeping in step

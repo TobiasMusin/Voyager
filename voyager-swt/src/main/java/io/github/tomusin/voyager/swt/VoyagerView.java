@@ -85,6 +85,10 @@ public final class VoyagerView extends Composite {
         controls.setCameraReset(viewer::resetView);
         controls.setCameraFit(viewer::fitAll);
         controls.setCameraFitSelection(viewer::fitSelection);
+        controls.setGroundGridToggle(viewer::setGroundGrid);
+        // The 3D widget also answers the G key, and a tick that keeps showing the value from before the
+        // key contradicts the picture underneath it.
+        viewer.setGroundGridListener(controls::setGroundGridSelected);
         split.setWeights(SASH_WEIGHTS.clone());
     }
 

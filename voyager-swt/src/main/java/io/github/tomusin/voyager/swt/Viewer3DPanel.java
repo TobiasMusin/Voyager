@@ -147,6 +147,13 @@ public final class Viewer3DPanel extends Canvas
     private boolean vertices;
     private boolean coordinateColors;
     /**
+     * Whether the measuring grid on the ground is showing.
+     *
+     * <p>Mirrored here for the same reason the draw options are: the widget may be configured before
+     * it has a GL context, and a scene swap builds a new handle that knows nothing about the view.</p>
+     */
+    private boolean groundGrid;
+    /**
      * The clear colour the host asked for, or {@code null} for the renderer's own default. Held here
      * rather than only on the handle so a request made before the first frame, or before a scene
      * swap, is not lost.
@@ -190,6 +197,16 @@ public final class Viewer3DPanel extends Canvas
      */
     private final Consumer<RenderScene.Change> sceneChangeListener = change -> requestRedraw();
     /**
+     * Whom to tell when the {@code g} key changed the ground grid, or {@code null} while no host cares.
+     *
+     * <p>The draw options travel the other way: the scene holds them and a control panel listens to the
+     * scene. The grid belongs to the view rather than to a scene, so nothing announces it when a key
+     * press flips it, and a checkbox left showing the value from before the key is worse than no key.
+     * Only the key path reports: a host that just called {@link #setGroundGrid(boolean)} knows what it
+     * asked for, and echoing it back invites a wiring that calls itself.</p>
+     */
+    private Consumer<Boolean> groundGridWatcher;
+    /**
      * Whether a frame is already queued, so a burst of scene changes costs one frame rather than one
      * per change. A file load announces a visibility change per node, and each of those would
      * otherwise queue its own paint.
@@ -209,6 +226,7 @@ public final class Viewer3DPanel extends Canvas
     private MenuItem hideOthersItem;
     private MenuItem explodeItem;
     private MenuItem explodeWithChildrenItem;
+    private MenuItem groundGridItem;
 
     /**
      * Creates the view over {@code scene}, taking the renderer from the first
@@ -492,6 +510,40 @@ public final class Viewer3DPanel extends Canvas
             renderer.setCoordinateColors(enabled);
             requestRedraw();
         }
+    }
+
+    /**
+     * Show or hide the measuring grid on the ground under the part.
+     *
+     * <p>See {@link RendererHandle#setGroundGrid(boolean)} for what the grid is. Like the draw options
+     * and the backdrop, the wish is remembered by the widget, so asking before the widget has been
+     * shown, or before a scene swap, still takes effect.</p>
+     */
+    public void setGroundGrid(boolean enabled) {
+        this.groundGrid = enabled;
+        if (renderer != null) {
+            renderer.setGroundGrid(enabled);
+            requestRedraw();
+        }
+    }
+
+    /** Whether the measuring grid on the ground is showing. */
+    public boolean groundGrid() {
+        return groundGrid;
+    }
+
+    /**
+     * Whom to call when a key press changes the ground grid.
+     *
+     * <p>The {@code g} key flips the grid without going through a host, and a checkbox or menu item that
+     * keeps showing the value from before the key lies about what is on screen. A host that only ever
+     * calls {@link #setGroundGrid(boolean)} needs nothing here: it already knows what it asked for, and
+     * echoing that call back would set up a wiring that re-enters itself.</p>
+     *
+     * @param listener receives the new state on the UI thread, {@code null} to stop listening
+     */
+    public void setGroundGridListener(Consumer<Boolean> listener) {
+        groundGridWatcher = listener;
     }
 
     /**
@@ -835,6 +887,7 @@ public final class Viewer3DPanel extends Canvas
         renderer.setEdges(edges);
         renderer.setVertices(vertices);
         renderer.setCoordinateColors(coordinateColors);
+        renderer.setGroundGrid(groundGrid);
         if (background != null) {
             renderer.setBackgroundColor(background[0], background[1], background[2], background[3]);
         } else if (backgroundGradient != null) {
@@ -1032,6 +1085,15 @@ public final class Viewer3DPanel extends Canvas
         explodeWithChildrenItem.setText("Explode selected and children");
         explodeWithChildrenItem.addListener(SWT.Selection, event -> explodeSelectedWithChildren());
 
+        new MenuItem(menu, SWT.SEPARATOR);
+
+        // The grid is a property of the view, not of the selection, so it sits at the end of the menu
+        // where nothing about the selection is being decided. It is a check item rather than a pair of
+        // items because the state is visible on screen and a menu that shows it is self-explaining.
+        groundGridItem = new MenuItem(menu, SWT.CHECK);
+        groundGridItem.setText("Ground grid");
+        groundGridItem.addListener(SWT.Selection, event -> setGroundGrid(groundGridItem.getSelection()));
+
         // Settled at Show rather than at build: the selection moves between right clicks, and an item
         // that is greyed out for a reason the user cannot see is worse than one that does nothing.
         menu.addListener(SWT.Show, event -> {
@@ -1040,6 +1102,7 @@ public final class Viewer3DPanel extends Canvas
             hideOthersItem.setEnabled(hasSelection);
             explodeItem.setEnabled(hasSelection);
             explodeWithChildrenItem.setEnabled(hasSelection);
+            groundGridItem.setSelection(groundGrid);
         });
         contextMenu = menu;
         return menu;
@@ -1110,6 +1173,14 @@ public final class Viewer3DPanel extends Canvas
                 vertices = !vertices;
                 renderer.setVertices(vertices);
                 requestRedraw();
+            }
+            case 'g' -> {
+                // The grid is the widget's own state, so the key goes through the setter that keeps the
+                // mirrored copy, and the one path that changes it behind a host's back reports it.
+                setGroundGrid(!groundGrid);
+                if (groundGridWatcher != null) {
+                    groundGridWatcher.accept(groundGrid);
+                }
             }
             case 'r' -> resetView();
             case 'a' -> fitAll();
