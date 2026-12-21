@@ -116,8 +116,14 @@ public final class PlmxmlFile {
             idOfInstance.putIfAbsent(placement.instanceId(), idOfInstance.size() + 1);
         }
         Map<String, PlmxmlElement> parts = new LinkedHashMap<>();
+        Map<String, String> namesOfParts = new LinkedHashMap<>();
         for (PlmxmlElement part : document.parts()) {
-            parts.putIfAbsent(part.attribute("id").orElse(""), part);
+            String partId = part.attribute("id").orElse("");
+            parts.putIfAbsent(partId, part);
+            String partName = part.attribute("name").orElse("");
+            if (!partName.isBlank()) {
+                namesOfParts.putIfAbsent(partId, partName);
+            }
         }
 
         // The document already resolved which instance sits inside which, so the instance-to-instance
@@ -144,7 +150,8 @@ public final class PlmxmlFile {
         for (PlmxmlPlacement placement : placements) {
             PlmxmlElement instance = placement.element();
             int id = idOfInstance.get(placement.instanceId());
-            String name = instance.attribute("name").orElse(placement.instanceId());
+            String partRef = instance.attribute("partRef").orElse("");
+            String name = instanceName(instance, partRef, namesOfParts, placement.instanceId());
             int index = builder.addNode(id, NodeKind.ASSEMBLY, name, NODE_TYPE, NODE_TYPE,
                     attributesOf(instance), null);
             if (!placement.isUsable()) {
@@ -155,7 +162,6 @@ public final class PlmxmlFile {
             builder.setTransform(index, placement.local());
 
             List<Integer> childIds = new ArrayList<>();
-            String partRef = instance.attribute("partRef").orElse("");
             PlmxmlElement part = parts.get(partRef);
             if (part != null && partRef.equals(placement.instanceId())) {
                 builder.addDiagnostic(Diagnostic.warning("plmxml.cycle",
@@ -227,6 +233,22 @@ public final class PlmxmlFile {
      * instances are already nested below the instance that names the definition, so a node for the
      * grouping itself would be an empty row between two that are not.
      */
+    /**
+     * The name an instance node carries. A structure file states it outright for the rows a human
+     * chose to name; the indirection instances that only reach a part's definition are written
+     * without one, and their identifier is a generated {@code <uuid>_I_…} string no tree should show.
+     * The definition they point at is always named, so that name is used before falling back to the
+     * identifier — which is what puts a real part number in a row that would otherwise show a guid.
+     */
+    private static String instanceName(PlmxmlElement instance, String partRef,
+            Map<String, String> namesOfParts, String instanceId) {
+        String stated = instance.attribute("name").orElse("");
+        if (!stated.isBlank()) {
+            return stated;
+        }
+        return namesOfParts.getOrDefault(partRef, instanceId);
+    }
+
     private static boolean isGroupingOnly(PlmxmlElement part) {
         if (part.attribute("instanceRefs").orElse("").isBlank()) {
             return false;
@@ -269,8 +291,9 @@ public final class PlmxmlFile {
                 Path jtFile = resolve(base, location);
                 Attributes shapeAttributes = Attributes.merged(representationAttributes,
                         attributesOf(compound));
+                String shapeName = compound.attribute("name").orElse("");
                 for (JtSnapshot jt : openGeometry(opened, openOrder, jtFile, options, builder)) {
-                    graft(builder, jt, jtFile, ids, shapes, shapeAttributes);
+                    graft(builder, jt, jtFile, ids, shapes, shapeAttributes, shapeName);
                 }
             }
         }
@@ -288,9 +311,12 @@ public final class PlmxmlFile {
      * <p>Only the finest tier is taken. A JT file can store several tessellations of one shape, but
      * the hub keeps a level-of-detail choice only for the {@code RangeLOD} element that offers it;
      * flattening every tier into siblings would draw the same shape several times in the same place.
+     *
+     * @param compoundName the {@code name} the structure file gave the {@code CompoundRep} the
+     *         geometry was asked for, used for a shape whose JT node carries no name of its own
      */
     private static void graft(SnapshotBuilder builder, JtSnapshot jt, Path jtFile, Counter ids,
-            List<Integer> shapes, Attributes shapeAttributes) {
+            List<Integer> shapes, Attributes shapeAttributes, String compoundName) {
         for (NodeHandle node : jt.nodes()) {
             if (!node.hasGeometry() || node.mesh() == null) {
                 continue;
@@ -306,8 +332,8 @@ public final class PlmxmlFile {
             int id = ids.next();
             Attributes attributes = Attributes.merged(shapeAttributes, node.attributes(),
                     Attributes.of(Map.of(SOURCE_ATTRIBUTE, jtFile.toString())));
-            int index = builder.addNode(id, NodeKind.SHAPE, node.name(), SHAPE_TYPE, SHAPE_TYPE,
-                    attributes, ref);
+            int index = builder.addNode(id, NodeKind.SHAPE, shapeName(node.name(), compoundName),
+                    SHAPE_TYPE, SHAPE_TYPE, attributes, ref);
             BoundingBox box = node.bounds();
             if (box.isValid()) {
                 builder.setBounds(index, new float[] {box.minX(), box.minY(), box.minZ(),
@@ -326,6 +352,19 @@ public final class PlmxmlFile {
             builder.setShading(index, node.shading());
             shapes.add(id);
         }
+    }
+
+    /**
+     * The name a shape node carries. A JT file often stores its tessellation under a node with no
+     * name at all, which leaves a blank row in a tree and a {@code PLMXML_SHAPE [37]} label; the
+     * structure file does name the {@code CompoundRep} the geometry was asked for, so that name is
+     * used when the JT node has none.
+     */
+    private static String shapeName(String jtNodeName, String compoundName) {
+        if (jtNodeName != null && !jtNodeName.isBlank()) {
+            return jtNodeName;
+        }
+        return compoundName.isBlank() ? null : compoundName;
     }
 
     /**

@@ -290,6 +290,64 @@ final class PlmxmlFileTest {
         }
     }
 
+    @Test
+    void anInstanceWithoutANameIsCalledAfterTheDefinitionItPointsAt() throws IOException {
+        Path file = document("namenlos", """
+                    <InstanceGraph rootRefs="rootNode">
+                     <ProductInstance id="rootNode" name="Baugruppe" partRef="rev_1"/>
+                     <ProductRevisionView id="rev_1" instanceRefs="inst1 inst2 inst3" name="Sicht"/>
+                     <Instance id="inst1" partRef="ref_part1"/>
+                     <Instance id="inst2" name="" partRef="ref_part2"/>
+                     <Instance id="inst3" partRef="ref_missing"/>
+                     <Part id="ref_part1" instanceRefs="" name="A2236510300,0017.002,DACHRAHMEN HI OB"/>
+                     <Part id="ref_part2" instanceRefs="" name=""/>
+                    </InstanceGraph>
+                """);
+
+        try (JtSnapshot snapshot = PlmxmlFile.open(file)) {
+            List<NodeHandle> placed = snapshot.children(snapshot.root().id());
+            assertEquals(3, placed.size());
+            // A generated identifier is not a name a tree should show; the definition it points at
+            // always has one, and that is the name the row gets.
+            assertEquals("A2236510300,0017.002,DACHRAHMEN HI OB", placed.get(0).name());
+            // Nothing to borrow the name from leaves the identifier, which is at least unique.
+            assertEquals("inst2", placed.get(1).name());
+            assertEquals("inst3", placed.get(2).name());
+        }
+    }
+
+    @Test
+    void aShapeWithoutANameInItsGeometryFileTakesTheOneTheStructureFileGaveIt() throws IOException {
+        Path file = document("formteil", """
+                    <InstanceGraph rootRefs="rootNode">
+                     <ProductInstance id="rootNode" name="Baugruppe" partRef="ref_part1"/>
+                     <Part id="ref_part1" instanceRefs="" name="A2236510300,0017.002,DACHRAHMEN HI OB">
+                      <Representation format="JT" id="ref_part1_JT" load="false">
+                       <CompoundRep equivalentRef="ref_part1_JT" format="JT" id="ref_part1_REP"
+                                      load="false" location="%s" name="DACHRAHMEN HI OB,V_P_223"/>
+                      </Representation>
+                     </Part>
+                    </InstanceGraph>
+                """.formatted(EXAMPLE_JT));
+
+        try (JtSnapshot snapshot = PlmxmlFile.open(file)) {
+            for (NodeHandle node : snapshot.nodes()) {
+                if (node.kind() != NodeKind.SHAPE) {
+                    continue;
+                }
+                // Either the geometry file named the shape, or the structure file did; a blank row
+                // in the tree is never the answer.
+                String name = node.name();
+                assertTrue(name != null && !name.isBlank(),
+                        () -> "shape " + node.objectId() + " reached the tree without a name");
+            }
+            NodeHandle shape = shapeOf(snapshot.roots().get(0));
+            // The fixture's own JT nodes carry no name, so the structure file's is what survives.
+            assertEquals("DACHRAHMEN HI OB,V_P_223", shape.name(),
+                    "the shape did not take the name the structure file gave its CompoundRep");
+        }
+    }
+
     /** The single shape under a placement, failing the test when there is not exactly one. */
     private static NodeHandle shapeOf(NodeHandle placement) {
         NodeHandle part = placement.children().get(0);
