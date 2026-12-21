@@ -51,9 +51,6 @@ import io.github.tomusin.voyager.swt.ViewerIcons.Glyph;
  */
 public final class SceneControlsPanel extends Composite {
 
-    /** Move steps offered to the host, in model units. A spinner would do, but SWT's is integer-only. */
-    private static final String[] MOVE_STEPS = {"0.1", "0.5", "1", "5", "25", "100"};
-
     /** The slider runs from 0 to this, which stands for a spread factor of 2. */
     private static final int SPREAD_STEPS = 200;
 
@@ -71,7 +68,6 @@ public final class SceneControlsPanel extends Composite {
     private RenderScene scene;
     private final Consumer<RenderScene.Change> changeListener;
 
-    private Combo moveStep;
     private Combo upAxis;
     private Combo fileUnit;
     private Combo antiAliasing;
@@ -131,7 +127,6 @@ public final class SceneControlsPanel extends Composite {
 
         createActions();
         createModeRow();
-        createMoveRow();
         createSpreadRow();
         createColourRow();
 
@@ -337,33 +332,6 @@ public final class SceneControlsPanel extends Composite {
             });
             modeButtons[i] = radio;
         }
-    }
-
-    private void createMoveRow() {
-        new Label(this, SWT.NONE).setText("Move");
-        moveStep = new Combo(this, SWT.READ_ONLY);
-        moveStep.setItems(MOVE_STEPS);
-        moveStep.select(2);
-        for (String[] axis : new String[][] {{"X", "-1", "0", "0"}, {"X", "1", "0", "0"},
-                {"Y", "0", "-1", "0"}, {"Y", "0", "1", "0"}, {"Z", "0", "0", "-1"},
-                {"Z", "0", "0", "1"}}) {
-            char richtung = axis[0].charAt(0);
-            boolean vorwaerts = !axis[1].startsWith("-") && !axis[2].startsWith("-")
-                    && !axis[3].startsWith("-");
-            RGB farbe = ViewerIcons.achse(richtung);
-            Button button = new Button(this, SWT.PUSH);
-            // The word is left off on purpose: the arrow points the way and is painted in
-            // the axis's own colour, the same red, green and blue as the gizmo in the view.
-            // What the button does is still spoken, so a screen reader hears "+X".
-            button.setImage(vorwaerts ? icons.image(Glyph.ARROW, farbe)
-                    : icons.imageDown(Glyph.ARROW, farbe));
-            button.setToolTipText("Move the selection " + (vorwaerts ? "+" : "-") + richtung
-                    + " by one step");
-            named(button, (vorwaerts ? "+" : "-") + richtung);
-            button.addListener(SWT.Selection, event -> nudge(axis));
-        }
-
-        separator();
     }
 
     private void createSpreadRow() {
@@ -616,21 +584,6 @@ public final class SceneControlsPanel extends Composite {
             }
         }
         antiAliasing.select(-1);
-    }
-
-    private void nudge(String[] axis) {
-        float step = moveStepValue();
-        scene.nudgeSelected(step * Float.parseFloat(axis[1]),
-                step * Float.parseFloat(axis[2]), step * Float.parseFloat(axis[3]));
-    }
-
-    private float moveStepValue() {
-        String text = moveStep.getText();
-        try {
-            return Float.parseFloat(text);
-        } catch (NumberFormatException notANumber) {
-            return 1.0f;
-        }
     }
 
     // ---------------------------------------------------------------- the camera
