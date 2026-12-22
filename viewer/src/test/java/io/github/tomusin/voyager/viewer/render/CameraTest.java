@@ -1371,6 +1371,40 @@ class CameraTest {
         assertEquals(grown, camera.distance(), grown * 1e-3f, "the offset's length did not become the distance");
     }
 
+    /**
+     * The point projection has to be the one the camera's own two matrices describe. Reading the clip
+     * matrix's elements in the wrong order turns it into its own transpose: {@code w} then picks up the
+     * projection's translation instead of the view depth, and every point in the scene divides down onto
+     * the same pixel — a picture in which a box drawn anywhere answers "everything" and one drawn
+     * anywhere else answers "nothing". A camera framed on the origin hides that mistake, because the
+     * translation column is zero there, so this camera looks at a part a long way from it.
+     */
+    @Test
+    void pointsFarApartProjectToPixelsFarApart() {
+        Camera camera = new Camera();
+        camera.frame(1869.6222f, -21.873474f, 175.66873f, 3944.9783f, 3944.9783f, 3944.9783f, 1400.0f);
+        camera.fitAll(16.0f / 9.0f);
+
+        org.joml.Vector2f mitte = camera.projectPoint(camera.pivotX(), camera.pivotY(), camera.pivotZ(),
+                1600, 900, new org.joml.Vector2f());
+        assertEquals(800.0f, mitte.x, 1.0f, "the pivot sits in the middle of the picture");
+        assertEquals(450.0f, mitte.y, 1.0f, "the pivot sits in the middle of the picture");
+
+        org.joml.Vector3f right = screenRight(camera, 1000.0f);
+        org.joml.Vector2f seitlich = camera.projectPoint(camera.pivotX() + right.x,
+                camera.pivotY() + right.y, camera.pivotZ() + right.z, 1600, 900, new org.joml.Vector2f());
+        assertTrue(Math.abs(seitlich.x - mitte.x) > 100.0f,
+                "a point a thousand units to the right lands far from the middle: "
+                        + mitte.x + " -> " + seitlich.x);
+
+        org.joml.Vector3f hoch = screenUp(camera).mul(1000.0f);
+        org.joml.Vector2f senkrecht = camera.projectPoint(camera.pivotX() + hoch.x,
+                camera.pivotY() + hoch.y, camera.pivotZ() + hoch.z, 1600, 900, new org.joml.Vector2f());
+        assertTrue(Math.abs(senkrecht.y - mitte.y) > 100.0f,
+                "a point a thousand units up lands far from the middle: "
+                        + mitte.y + " -> " + senkrecht.y);
+    }
+
     private static float[] pixelOf(Camera camera, float width, float height, float x, float y, float z) {
         Matrix4f clip = camera.projectionMatrix(new Matrix4f(), width / height)
                 .mul(camera.viewMatrix(new Matrix4f()));

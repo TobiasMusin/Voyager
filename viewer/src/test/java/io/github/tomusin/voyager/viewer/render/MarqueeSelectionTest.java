@@ -38,10 +38,11 @@ class MarqueeSelectionTest {
     private static final int WIDTH = 800;
     private static final int HEIGHT = 600;
 
-    /** Only the identity of a node matters to a marquee, so any two nodes of a real file will do. */
+    /** Only the identity of a node matters to a marquee, so any few nodes of a real file will do. */
     private static JtSnapshot fixtureSnapshot;
     private static RenderSceneNode first;
     private static RenderSceneNode second;
+    private static RenderSceneNode[] five;
 
     @BeforeAll
     static void openTheFixture() throws IOException {
@@ -50,6 +51,7 @@ class MarqueeSelectionTest {
         List<RenderSceneNode> nodes = RenderScene.fromSession(SceneSession.of(fixtureSnapshot)).nodes();
         first = nodes.get(0);
         second = nodes.get(1);
+        five = nodes.subList(0, 5).toArray(RenderSceneNode[]::new);
     }
 
     @AfterAll
@@ -194,6 +196,31 @@ class MarqueeSelectionTest {
         assertEquals(List.of(first), erstes);
         assertEquals(erstes, zweites, "the same band asked twice gives the same answer");
         assertEquals(vorher, camera.pose(), "measuring a band must not move the picture");
+    }
+
+    /**
+     * The other half of the complaint: a band around one part of a spread-out model must report that
+     * part and not the whole picture. It did report everything while the projection collapsed every
+     * world point onto the middle of the picture, which left each part's pixel box a single point.
+     */
+    @Test
+    void aSmallBandOnASpreadOutModelSelectsOnlyThePartsItCovers() {
+        DrawList.Entry[] weiter = new DrawList.Entry[five.length];
+        for (int i = 0; i < five.length; i++) {
+            weiter[i] = new DrawList.Entry(five[i], squareAt((i - 2) * 50.0f, 0.0f), false,
+                    Matrix4x4f.IDENTITY.storage());
+        }
+        DrawList draw = list(weiter);
+        Camera camera = framedOn(draw);
+
+        Vector2f pixel = pixelOf(camera, 50.0f, 0.0f, 0.0f);
+        List<RenderSceneNode> hits = MarqueeSelection.nodesWithin(draw, camera, WIDTH, HEIGHT,
+                pixel.x - 15.0f, pixel.y - 15.0f, pixel.x + 15.0f, pixel.y + 15.0f, MarqueeScope.GROUPS);
+        assertEquals(List.of(five[3]), hits, "a small band answers with the part it covers");
+
+        List<RenderSceneNode> alles = MarqueeSelection.nodesWithin(draw, camera, WIDTH, HEIGHT,
+                0, 0, WIDTH, HEIGHT, MarqueeScope.GROUPS);
+        assertEquals(5, alles.size(), "a band over the whole picture answers with every part");
     }
 
     /**

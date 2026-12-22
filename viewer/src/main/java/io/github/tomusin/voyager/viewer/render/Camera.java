@@ -866,13 +866,17 @@ public final class Camera {
         }
         Matrix4f view = viewMatrix(new Matrix4f());
         Matrix4f clip = projectionMatrix(new Matrix4f(), (float) width / height).mul(view);
-        float w = clip.m30() * x + clip.m31() * y + clip.m32() * z + clip.m33();
+        // joml names an element by column first and row second, so one row of the matrix is the run of
+        // accessors that share their second digit. Reading them the other way round turns the matrix
+        // into its own transpose: w then picks up the projection's translation column instead of the
+        // view depth, and every point in the scene divides down onto the same pixel.
+        float w = clip.m03() * x + clip.m13() * y + clip.m23() * z + clip.m33();
         if (!(Math.abs(w) > 1e-9f)) {
             return null; // on the projection's degenerate plane, so the point has no place in the picture
         }
-        float ndcX = (clip.m00() * x + clip.m01() * y + clip.m02() * z + clip.m03()) / w;
-        float ndcY = (clip.m10() * x + clip.m11() * y + clip.m12() * z + clip.m13()) / w;
-        float ndcZ = (clip.m20() * x + clip.m21() * y + clip.m22() * z + clip.m23()) / w;
+        float ndcX = (clip.m00() * x + clip.m10() * y + clip.m20() * z + clip.m30()) / w;
+        float ndcY = (clip.m01() * x + clip.m11() * y + clip.m21() * z + clip.m31()) / w;
+        float ndcZ = (clip.m02() * x + clip.m12() * y + clip.m22() * z + clip.m32()) / w;
         if (ndcZ < -1.0f || ndcZ > 1.0f) {
             return null; // clipped away by the near or far plane, so it is not on screen either
         }
