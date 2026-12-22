@@ -381,6 +381,117 @@ class DrawListTest {
         assertTrue(DrawList.boundsOf(null).isEmpty());
     }
 
+    /**
+     * Picking an assembly row in a tree has to light up what is under it. The assembly itself has no
+     * mesh, so a highlight that only follows the picked node would draw the old flat picture and read
+     * as a click that did nothing.
+     */
+    @Test
+    void selectingAGroupHighlightsEveryPartItDraws() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            RenderSceneNode group = groupWithGeometry(scene);
+            List<RenderSceneNode> parts = new ArrayList<>();
+            collectDrawers(group, parts);
+            assertTrue(parts.size() > 1, "the chosen group draws only one part, so the test proves nothing");
+
+            scene.select(group);
+            DrawList frame = DrawList.from(scene);
+            for (RenderSceneNode part : parts) {
+                assertTrue(highlighted(frame, part), "a part under the selected group is not highlighted");
+            }
+            long lit = frame.entries().stream().filter(DrawList.Entry::selected).count();
+            assertEquals(parts.size(), lit, "the highlight reached outside the selected subtree");
+        }
+    }
+
+    /** A part picked directly still highlights, and nothing else does. */
+    @Test
+    void selectingOnePartHighlightsOnlyThatPart() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            RenderSceneNode part = scene.nodes().stream().filter(node -> node.mesh() != null)
+                    .findFirst().orElseThrow();
+
+            scene.select(part);
+            DrawList frame = DrawList.from(scene);
+            assertEquals(1, frame.entries().stream().filter(DrawList.Entry::selected).count());
+            assertTrue(highlighted(frame, part));
+        }
+    }
+
+    /**
+     * Dropping the selection has to put the picture back. A highlight set that outlives the selection
+     * would leave parts orange after the user clicked empty space.
+     */
+    @Test
+    void clearingTheSelectionEndsTheHighlight() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            RenderSceneNode group = groupWithGeometry(scene);
+
+            scene.select(group);
+            assertTrue(DrawList.from(scene).entries().stream().anyMatch(DrawList.Entry::selected),
+                    "the group highlighted nothing to begin with");
+
+            scene.clearSelection();
+            assertTrue(DrawList.from(scene).entries().stream().noneMatch(DrawList.Entry::selected),
+                    "parts stayed highlighted after the selection was cleared");
+            assertTrue(scene.highlightedNodes().isEmpty());
+        }
+    }
+
+    /**
+     * A part selected alongside its own assembly draws once. Two entries for one mesh would blend the
+     * highlight over itself and move the part twice in a drag.
+     */
+    @Test
+    void aPartUnderTwoSelectedAncestorsHighlightsOnce() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            RenderSceneNode group = groupWithGeometry(scene);
+            RenderSceneNode part = group.children().stream()
+                    .flatMap(child -> subtreeOf(child).stream())
+                    .filter(node -> node.mesh() != null)
+                    .findFirst().orElseThrow();
+
+            scene.setSelection(List.of(group, part));
+            DrawList frame = DrawList.from(scene);
+            assertEquals(1, frame.entries().stream().filter(entry -> entry.node() == part).count(),
+                    "the part is drawn twice");
+            assertEquals(scene.highlightedNodes().size(),
+                    frame.entries().stream().filter(DrawList.Entry::selected).count());
+        }
+    }
+
+    /** The first node with no mesh of its own that has more than one element drawing under it. */
+    private static RenderSceneNode groupWithGeometry(RenderScene scene) {
+        for (RenderSceneNode node : scene.nodes()) {
+            if (node.mesh() != null) {
+                continue;
+            }
+            List<RenderSceneNode> parts = new ArrayList<>();
+            collectDrawers(node, parts);
+            if (parts.size() > 1) {
+                return node;
+            }
+        }
+        throw new AssertionError("the fixture has no assembly drawing more than one part");
+    }
+
+    private static boolean highlighted(DrawList frame, RenderSceneNode node) {
+        return frame.entries().stream().anyMatch(entry -> entry.node() == node && entry.selected());
+    }
+
+    private static void collectDrawers(RenderSceneNode node, List<RenderSceneNode> out) {
+        for (RenderSceneNode child : node.children()) {
+            if (child.mesh() != null) {
+                out.add(child);
+            }
+            collectDrawers(child, out);
+        }
+    }
+
     private static List<RenderSceneNode> subtreeOf(RenderSceneNode node) {
         List<RenderSceneNode> out = new ArrayList<>();
         collect(node, out);

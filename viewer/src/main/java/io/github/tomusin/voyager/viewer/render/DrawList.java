@@ -136,7 +136,8 @@ public record DrawList(List<Entry> entries, float centerX, float centerY, float 
             float[] model = scene.modelTransform(node).storage();
             bounds.addAll(mesh.positions(), model);
             if (node.visible()) {
-                entries.add(new Entry(node, mesh, node.selected(), model, scene.materialFor(node).rgba(),
+                entries.add(new Entry(node, mesh, scene.isHighlighted(node), model,
+                        scene.materialFor(node).rgba(),
                         scene.shadingFor(node).toFloatArray()));
             }
         }

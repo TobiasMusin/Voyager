@@ -239,6 +239,23 @@ public final class RenderScene {
     private final Set<RenderSceneNode> selection = new LinkedHashSet<>();
 
     /**
+     * Everything the selection draws: each selected node that carries geometry, and every element that
+     * carries geometry under a selected node.
+     *
+     * <p>Kept apart from {@link #selection} because the two answer different questions. The selection is
+     * what the user picked - usually one row of a tree, often an assembly with no mesh of its own. What
+     * that pick <em>shows</em> is the whole subtree, because an assembly node draws nothing and every
+     * gesture on it acts on its descendants: a gizmo drag moves them all, an explosion opens them all.
+     * Highlighting only the picked row would therefore light up nothing at all for an assembly, which is
+     * exactly what a user reads as "my click did nothing".</p>
+     *
+     * <p>Recomputed whenever the selection changes, so the draw list can ask it per node instead of
+     * walking the tree per frame. A node that is both picked and a descendant of another picked node
+     * appears once.</p>
+     */
+    private final Set<RenderSceneNode> highlighted = new LinkedHashSet<>();
+
+    /**
      * The anchor of the selection: the last node picked, or {@code null} when nothing is selected.
      *
      * <p>Kept alongside the set because a one-node selection is the overwhelmingly common case and
@@ -451,6 +468,21 @@ public final class RenderScene {
     /** Whether this node is part of the selection. */
     public synchronized boolean isSelected(RenderSceneNode node) {
         return node != null && selection.contains(node);
+    }
+
+    /**
+     * Whether this node draws highlighted: it is selected, or it draws under something selected.
+     *
+     * <p>The question the renderer asks. Only elements that carry geometry can be highlighted, so an
+     * assembly node is never highlighted itself - its parts are. See {@link #highlighted}.</p>
+     */
+    public synchronized boolean isHighlighted(RenderSceneNode node) {
+        return node != null && highlighted.contains(node);
+    }
+
+    /** Every element that currently draws highlighted, in tree order beneath the selection. */
+    public synchronized List<RenderSceneNode> highlightedNodes() {
+        return List.copyOf(highlighted);
     }
 
     public List<RenderSceneNode> nodes() {
@@ -673,6 +705,7 @@ public final class RenderScene {
             selection.add(selectedNode);
             selectedNode.setSelected(true);
         }
+        recomputeHighlight();
         notifyListeners(new Change(Change.Kind.SELECTION, node));
     }
 
@@ -703,6 +736,7 @@ public final class RenderScene {
             node.setSelected(true);
         }
         selectedNode = wanted.isEmpty() ? null : wanted.get(wanted.size() - 1);
+        recomputeHighlight();
         notifyListeners(new Change(Change.Kind.SELECTION, selectedNode));
     }
 
@@ -717,6 +751,7 @@ public final class RenderScene {
         endDrag();
         node.setSelected(true);
         selectedNode = node;
+        recomputeHighlight();
         notifyListeners(new Change(Change.Kind.SELECTION, node));
     }
 
@@ -741,6 +776,7 @@ public final class RenderScene {
             node.setSelected(true);
             selectedNode = node;
         }
+        recomputeHighlight();
         notifyListeners(new Change(Change.Kind.SELECTION, selectedNode));
     }
 
@@ -753,6 +789,7 @@ public final class RenderScene {
         setSelected(false, selection.toArray(RenderSceneNode[]::new));
         selection.clear();
         selectedNode = null;
+        recomputeHighlight();
         notifyListeners(new Change(Change.Kind.SELECTION, null));
     }
 
@@ -769,6 +806,16 @@ public final class RenderScene {
         for (RenderSceneNode node : nodes) {
             node.setSelected(value);
         }
+    }
+
+    /**
+     * Rebuilds {@link #highlighted} from the current selection.
+     *
+     * <p>The same walk a drag uses, so what lights up is exactly what the gesture would move.</p>
+     */
+    private void recomputeHighlight() {
+        highlighted.clear();
+        highlighted.addAll(drawersOf(selection));
     }
 
     /**

@@ -55,6 +55,16 @@ class RenderSceneSelectionTest {
         return parts;
     }
 
+    /** The parts drawing at or under {@code node}. */
+    private static void collectDrawers(RenderSceneNode node, List<RenderSceneNode> out) {
+        if (node.mesh() != null) {
+            out.add(node);
+        }
+        for (RenderSceneNode child : node.children()) {
+            collectDrawers(child, out);
+        }
+    }
+
     /** Where a part's geometry sits on average, in scene units. */
     private static float[] centre(RenderSceneNode node) {
         return centre(node.mesh(), node.modelTransform());
@@ -150,6 +160,44 @@ class RenderSceneSelectionTest {
         scene.toggleSelection(parts.get(0));
         assertTrue(scene.selection().isEmpty());
         assertNull(scene.selectedNode());
+    }
+
+    /**
+     * What a picked assembly lights up. The assembly has no mesh, so a highlight tied to the picked node
+     * alone would light up nothing, and the user reads the click as ignored.
+     */
+    @Test
+    void aSelectedGroupHighlightsThePartsDrawingUnderIt() throws IOException {
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene;
+        RenderSceneNode group = null;
+        List<RenderSceneNode> parts = new ArrayList<>();
+        for (RenderSceneNode node : scene.nodes()) {
+            if (node.mesh() != null) {
+                continue;
+            }
+            parts.clear();
+            collectDrawers(node, parts);
+            if (parts.size() > 1) {
+                group = node;
+                break;
+            }
+        }
+        assertTrue(group != null, "the fixture has no assembly drawing more than one part");
+
+        scene.select(group);
+
+        assertTrue(scene.isSelected(group));
+        assertEquals(parts.size(), scene.highlightedNodes().size(),
+                "the highlight is not the subtree the gesture would move");
+        for (RenderSceneNode part : parts) {
+            assertTrue(scene.isHighlighted(part), "a part under the selected group is not highlighted");
+            assertFalse(scene.isSelected(part), "highlighting a part is not the same as selecting it");
+        }
+
+        scene.clearSelection();
+        assertTrue(scene.highlightedNodes().isEmpty(), "the highlight outlived the selection");
+        assertFalse(scene.isHighlighted(parts.get(0)));
     }
 
     @Test
