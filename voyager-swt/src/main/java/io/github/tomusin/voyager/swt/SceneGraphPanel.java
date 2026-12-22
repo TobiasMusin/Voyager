@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.events.MouseEvent;
@@ -70,6 +71,15 @@ public final class SceneGraphPanel extends Composite {
     private Color selectedColor;
     private Color hiddenColor;
 
+    /** Whether a refresh is already waiting in the queue, so a burst of changes costs one. */
+    private final AtomicBoolean refreshQueued = new AtomicBoolean();
+
+    /**
+     * Whether the queued refresh has to walk the tree. Only a change that cannot alter a row leaves it
+     * out, so a burst that contains one is still walked in full.
+     */
+    private volatile boolean treeRefreshNeeded;
+
     /**
      * Creates the panel.
      *
@@ -118,7 +128,7 @@ public final class SceneGraphPanel extends Composite {
 
         // The scene, not this panel, is the authority on selection and visibility, so every change
         // coming from anywhere has to land here. It may arrive on another thread.
-        changeListener = change -> getDisplay().asyncExec(this::refresh);
+        changeListener = this::onSceneChange;
         scene.addListener(changeListener);
 
         refresh();
@@ -427,7 +437,42 @@ public final class SceneGraphPanel extends Composite {
 
     // ---------------------------------------------------------------- keeping in step
 
-    private void refresh() {
+    /**
+     * Decides what a change coming from the scene owes this panel, and queues it once.
+     *
+     * <p>A drag in Move mode announces a change per mouse-move event, and a file load announces one per
+     * node. Refreshing per announcement would rebuild the rows several times inside a single frame, which
+     * is what makes such a drag stutter rather than follow the hand, so a burst is collapsed into one
+     * refresh the way {@link Viewer3DPanel} collapses a burst into one frame.</p>
+     *
+     * <p>A transform is the exception worth making on its own: it changes no row's text, check mark or
+     * colour, so it only has to re-read the lines above the tree. The tree is still walked for every other
+     * kind of change, and for a burst that holds even one of them.</p>
+     */
+    private void onSceneChange(RenderScene.Change change) {
+        if (isDisposed()) {
+            return;
+        }
+        if (change.kind() != RenderScene.Change.Kind.TRANSFORM) {
+            treeRefreshNeeded = true;
+        }
+        if (!refreshQueued.compareAndSet(false, true)) {
+            return;
+        }
+        getDisplay().asyncExec(() -> {
+            refreshQueued.set(false);
+            boolean walkTree = treeRefreshNeeded;
+            treeRefreshNeeded = false;
+            if (walkTree) {
+                refresh();
+            } else {
+                refreshSummary();
+            }
+        });
+    }
+
+    /** Re-reads the three lines above and below the tree, which is all a transform can change. */
+    private void refreshSummary() {
         if (isDisposed()) {
             return;
         }
@@ -436,12 +481,20 @@ public final class SceneGraphPanel extends Composite {
         selectionLabel.setText(picked == 0 ? "No node selected"
                 : picked == 1 ? selected.label()
                 : picked + " elements selected");
+        int edits = scene.editCount();
+        statusLabel.setText(edits == 0 ? "No edits" : edits + (edits == 1 ? " edited node" : " edited nodes"));
+    }
+
+    private void refresh() {
+        if (isDisposed()) {
+            return;
+        }
+        refreshSummary();
+        RenderSceneNode selected = scene.selectedNode();
         String details = selected == null ? " " : detailsFor(selected);
         detailsLabel.setText(details);
         // The label shows two lines at most, so the whole description goes on the tooltip.
         detailsLabel.setToolTipText(selected == null ? null : details);
-        int edits = scene.editCount();
-        statusLabel.setText(edits == 0 ? "No edits" : edits + (edits == 1 ? " edited node" : " edited nodes"));
         for (TreeItem item : tree.getItems()) {
             applyToSubtree(item);
         }

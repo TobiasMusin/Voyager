@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.accessibility.AccessibleListener;
@@ -67,6 +68,8 @@ public final class SceneControlsPanel extends Composite {
 
     private RenderScene scene;
     private final Consumer<RenderScene.Change> changeListener;
+    /** Whether a refresh is already waiting in the queue, so a burst of changes costs one. */
+    private final AtomicBoolean refreshQueued = new AtomicBoolean();
 
     private Combo upAxis;
     private Combo fileUnit;
@@ -141,7 +144,16 @@ public final class SceneControlsPanel extends Composite {
         createColourRow();
 
         addListener(SWT.Dispose, this::onDispose);
-        changeListener = change -> getDisplay().asyncExec(this::refresh);
+        // A drag in Move mode announces a change per mouse-move event; the controls only have to agree
+        // with the scene once per frame, so a burst is collapsed into one refresh.
+        changeListener = change -> {
+            if (refreshQueued.compareAndSet(false, true)) {
+                getDisplay().asyncExec(() -> {
+                    refreshQueued.set(false);
+                    refresh();
+                });
+            }
+        };
         scene.addListener(changeListener);
 
         refresh();
