@@ -194,21 +194,24 @@ public record PlmxmlViewState(
                 // PLMXML-DirectionalLight meint dasselbe; eine PositionalLight meint
                 // die Gegenrichtung und muss vor diesem Format negiert werden.
                 float[] dir = floatArrayField(fields, "dir", 3, new float[] {0.0f, 0.0f, 1.0f});
-                yield Light.directional(dir[0], dir[1], dir[2], color[0], color[1], color[2]);
+                Light light = Light.directional(dir[0], dir[1], dir[2], color[0], color[1], color[2]);
+                yield booleanField(fields, "head", false) ? light.withHeadMounted(true) : light;
             }
             case "point" -> {
                 float[] pos = floatArrayField(fields, "pos", 3, new float[3]);
-                yield Light.point(pos[0], pos[1], pos[2], color[0], color[1], color[2],
+                Light light = Light.point(pos[0], pos[1], pos[2], color[0], color[1], color[2],
                         floatField(fields, "range", 0.0f));
+                yield booleanField(fields, "head", false) ? light.withHeadMounted(true) : light;
             }
             case "spot" -> {
                 float[] pos = floatArrayField(fields, "pos", 3, new float[3]);
                 float[] dir = floatArrayField(fields, "dir", 3, new float[] {0.0f, 0.0f, -1.0f});
-                yield Light.spot(pos[0], pos[1], pos[2], dir[0], dir[1], dir[2],
+                Light light = Light.spot(pos[0], pos[1], pos[2], dir[0], dir[1], dir[2],
                         color[0], color[1], color[2],
                         floatField(fields, "range", 0.0f),
                         floatField(fields, "innerAngle", 30.0f),
                         floatField(fields, "outerAngle", 45.0f));
+                yield booleanField(fields, "head", false) ? light.withHeadMounted(true) : light;
             }
             default -> throw new PlmxmlParseException("Unbekannte Lampenart \"" + kind + "\".");
         };
@@ -232,6 +235,10 @@ public record PlmxmlViewState(
                 append(out, "pos", light.positionX(), light.positionY(), light.positionZ());
             }
             append(out, "color", light.red(), light.green(), light.blue());
+            // Nur bei Abweichung schreiben: alte Dateien bleiben unverändert lesbar.
+            if (light.headMounted()) {
+                append(out, "head", "true");
+            }
             if (light.kind() != LightKind.DIRECTIONAL) {
                 append(out, "range", light.range());
             }
@@ -320,6 +327,22 @@ public record PlmxmlViewState(
             throw new PlmxmlParseException("Unbekannte Blickrichtung \"" + value + "\"; erwartet ist eine von "
                     + java.util.Arrays.toString(RenderScene.UpAxis.values()) + ".");
         }
+    }
+
+    private static boolean booleanField(Map<String, String> fields, String name, boolean fallback) {
+        String value = fields.get(name);
+        if (value == null || value.isBlank()) {
+            return fallback;
+        }
+        String trimmed = value.trim();
+        if ("true".equalsIgnoreCase(trimmed)) {
+            return true;
+        }
+        if ("false".equalsIgnoreCase(trimmed)) {
+            return false;
+        }
+        throw new PlmxmlParseException("Feld \"" + name + "\" erwartet \"true\" oder \"false\", war \""
+                + value + "\".");
     }
 
     private static void append(StringBuilder out, String name, float... values) {

@@ -1,5 +1,7 @@
 package io.github.tomusin.voyager.viewer.render;
 
+import java.util.List;
+
 import io.github.tomusin.voyager.core.BoundingBox;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
@@ -7,6 +9,7 @@ import io.github.tomusin.voyager.core.render.CameraPose;
 import io.github.tomusin.voyager.core.render.CaptureView;
 import io.github.tomusin.voyager.core.render.FramingMode;
 import io.github.tomusin.voyager.core.render.GraphicsSurface;
+import io.github.tomusin.voyager.core.render.MarqueeScope;
 import io.github.tomusin.voyager.core.render.OrbitPose;
 import io.github.tomusin.voyager.core.render.Projection;
 import io.github.tomusin.voyager.core.render.RenderCapture;
@@ -76,6 +79,15 @@ final class EmbeddedRenderer implements RendererHandle {
      */
     private OffscreenSurface captureSurface;
     /**
+     * The fewest samples per pixel a capture is drawn with.
+     *
+     * <p>A capture is a picture that goes on paper, so it is anti-aliased whatever the window is set
+     * to. Turning multisampling off in the window is a frame-rate decision, and a host that exports a
+     * picture while the user has done that would otherwise get jagged edges in the export and
+     * wonder why the PNG does not match the picture they were looking at.</p>
+     */
+    private static final int MINDESTENS_CAPTURE_SAMPLES = 4;
+    /**
      * The sample count {@link #captureSurface} was built with.
      *
      * <p>A surface decides its sample count when it is created, so a host that changes
@@ -139,7 +151,7 @@ final class EmbeddedRenderer implements RendererHandle {
     private void updateGizmo() {
         int height = renderer.viewport().height() > 0 ? renderer.viewport().height() : surface.height();
         BoundingBox selection = scene.selectionBounds();
-        float laenge = GizmoLayout.laengeFuer(camera.worldUnitsPerPixel(height), height, selection);
+        float laenge = GizmoLayout.laengeFuer(camera.worldUnitsPerPixel(height), height);
         renderer.setGizmo(GizmoLayout.forSelection(selection, scene.interactionMode(), laenge));
     }
 
@@ -408,6 +420,30 @@ final class EmbeddedRenderer implements RendererHandle {
     }
 
     /**
+     * The nodes a rubber band covers, measured against the frame last drawn.
+     *
+     * <p>Drawn nodes only: {@link DrawList#from} leaves hidden geometry out of the entries, so a band
+     * never selects what the user cannot see, which is the whole point of drawing the band. The scope
+     * decides whether a group that carries geometry of its own counts as an answer.</p>
+     */
+    @Override
+    public List<RenderSceneNode> nodesWithin(int x0, int y0, int x1, int y1, MarqueeScope scope) {
+        Viewport viewport = renderer.viewport();
+        return MarqueeSelection.nodesWithin(lastDraw, camera, viewport.width(), viewport.height(),
+                x0, y0, x1, y1, scope);
+    }
+
+    @Override
+    public void showMarquee(int x0, int y0, int x1, int y1, boolean additive) {
+        renderer.setMarquee(x0, y0, x1, y1, additive);
+    }
+
+    @Override
+    public void clearMarquee() {
+        renderer.clearMarquee();
+    }
+
+    /**
      * The handle under a pixel, with a fresh uniform-scale grab prepared if that pixel holds one.
      *
      * <p>The extra bookkeeping is only for the centre cube of a scale gizmo, which has no axis of its
@@ -660,15 +696,16 @@ final class EmbeddedRenderer implements RendererHandle {
             throw new IllegalArgumentException("A capture needs a positive size, not " + width + "x"
                     + height);
         }
+        int wantedSamples = captureSampleCount();
         if (captureSurface == null) {
-            captureSamples = scene.sampleCount();
+            captureSamples = wantedSamples;
             captureSurface = new OffscreenSurface(captureSamples);
             captureFrame = new RenderFrame();
-        } else if (captureSamples != scene.sampleCount()) {
+        } else if (captureSamples != wantedSamples) {
             // The count is fixed when the surface is built, so a scene that changed its mind needs a
             // new surface. The read-back buffer is size-independent and stays.
             captureSurface.close();
-            captureSamples = scene.sampleCount();
+            captureSamples = wantedSamples;
             captureSurface = new OffscreenSurface(captureSamples);
         }
         // What the window last showed, so a capture of a scene the host has since changed agrees with
@@ -680,6 +717,13 @@ final class EmbeddedRenderer implements RendererHandle {
         // be in. The layout is put back afterwards, so the window keeps its gizmo.
         GizmoLayout handles = renderer.gizmo();
         renderer.setGizmo(null);
+        // The floor is a reading aid for the window too. A thumbnail or a printed picture is a picture of
+        // the part, and the grid's axis ribbons read as stray red lines once the picture is on paper.
+        boolean floor = renderer.groundGrid();
+        renderer.setGroundGrid(false);
+        // A rubber band caught mid-drag is a gesture in progress, not part of the part.
+        float[] marquee = renderer.marqueeVertices();
+        renderer.clearMarquee();
         // What the window's frame was measured at, recorded before the capture overwrites it: the
         // numbers describe the pixels the widget is holding, and they have to survive a capture of a
         // different size, or the next click is measured against the thumbnail instead.
@@ -694,6 +738,8 @@ final class EmbeddedRenderer implements RendererHandle {
                 options, captureSurface);
         captureSurface.readInto(captureFrame);
         renderer.setGizmo(handles);
+        renderer.setGroundGrid(floor);
+        renderer.setMarqueeVertices(marquee);
         int[] argb = captureFrame.argb();
         // The capture left its own framebuffer current and its own viewport issued, and the renderer
         // now has the capture's size on record. Claiming the window back and putting the numbers back
@@ -702,6 +748,18 @@ final class EmbeddedRenderer implements RendererHandle {
         // capture, which is most of the time a run of captures takes.
         renderer.restoreWindow(surface, windowWidth, windowHeight, pixelsPerWorldUnit);
         return new RenderCapture(width, height, argb);
+    }
+
+    /**
+     * The samples per pixel a capture surface should be built with.
+     *
+     * <p>The scene's own count, but never below {@link #MINDESTENS_CAPTURE_SAMPLES}. The window's count
+     * is a frame-rate trade the user makes for the picture they are orbiting; a PNG exported for a
+     * document is looked at on paper at a size nobody chose, and the one place jagged edges are noticed
+     * is there. A scene asking for 8 still gets 8.</p>
+     */
+    private int captureSampleCount() {
+        return Math.max(scene.sampleCount(), MINDESTENS_CAPTURE_SAMPLES);
     }
 
     /**

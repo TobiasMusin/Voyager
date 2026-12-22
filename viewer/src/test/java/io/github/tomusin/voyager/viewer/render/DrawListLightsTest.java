@@ -1,6 +1,7 @@
 package io.github.tomusin.voyager.viewer.render;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -12,6 +13,9 @@ import java.util.List;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+
+import org.joml.Matrix4f;
+import org.joml.Vector3f;
 
 import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.JtSnapshot;
@@ -126,6 +130,58 @@ class DrawListLightsTest {
     void aDrawListWithoutALightsArgumentIsTheBuiltInLook() {
         DrawList bare = new DrawList(List.of(), 0.0f, 0.0f, 0.0f, 1.0f);
         assertTrue(bare.lights().isEmpty());
+        assertEquals(RenderScene.DEFAULT_GLOBAL_AMBIENT, bare.globalAmbient(), 1e-6f,
+                "a draw list built without saying anything about the ambient must leave the file's "
+                        + "ambient exactly as authored");
+    }
+
+    @Test
+    void aSceneCarriesItsGlobalAmbientOntoTheDrawList() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            assertEquals(RenderScene.DEFAULT_GLOBAL_AMBIENT, DrawList.from(scene).globalAmbient(), 1e-6f);
+
+            scene.setGlobalAmbient(0.2f);
+            assertEquals(0.2f, DrawList.from(scene).globalAmbient(), 1e-6f,
+                    "the renderer reads the ambient off the draw list, so a host's request has to "
+                            + "travel through here to reach the shader");
+        }
+    }
+
+    @Test
+    void aGlobalAmbientThatCannotBeDrawnFallsBackToLeavingTheFileAlone() {
+        DrawList broken = new DrawList(List.of(), 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, List.of(),
+                Float.NaN);
+        assertEquals(RenderScene.DEFAULT_GLOBAL_AMBIENT, broken.globalAmbient(), 1e-6f,
+                "a NaN ambient would black out every part, which is worse than ignoring the request");
+    }
+
+    @Test
+    void aHeadMountedDirectionIsTurnedFromTheCameraFrameIntoWorldSpace() {
+        // The direction a head-mounted light is given is stated in the camera's own frame, so turning
+        // it into world space has to be exactly invertible by the view matrix: however the camera is
+        // pointed, mapping the answer back into camera space must give the direction the host asked
+        // for. That is what keeps the lamp riding with the eye instead of sliding around it.
+        Matrix4f view = new Matrix4f().rotateY((float) Math.toRadians(37.0f))
+                .rotateX((float) Math.toRadians(-64.0f));
+        Light head = Light.headMountedDirectional(0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+        Vector3f world = Renderer.headMountedDirection(head, view, new Vector3f());
+
+        Vector3f backIntoCameraSpace = new Vector3f(world).mulDirection(view);
+        assertEquals(0.0f, backIntoCameraSpace.x(), 1e-5f);
+        assertEquals(0.0f, backIntoCameraSpace.y(), 1e-5f);
+        assertEquals(1.0f, backIntoCameraSpace.z(), 1e-5f);
+
+        assertTrue(Math.abs(world.z() - 1.0f) > 0.2f,
+                "a turned lamp has to land somewhere else in the world, which is the whole point");
+        assertEquals(1.0f, world.length(), 1e-5f,
+                "a light direction stays a unit vector, or the brightness changes with the camera");
+
+        // The flag is what the renderer keys off when deciding whether to turn a light at all, so a
+        // world-fixed lamp has to be distinguishable from a head-mounted one with the same direction.
+        Light worldFixed = Light.directional(0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+        assertTrue(head.headMounted());
+        assertFalse(worldFixed.headMounted());
     }
 
     @Test

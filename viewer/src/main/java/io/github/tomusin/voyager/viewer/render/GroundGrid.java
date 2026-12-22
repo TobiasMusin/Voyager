@@ -82,6 +82,19 @@ public final class GroundGrid {
      */
     static final float ACHSEN_BREITE_PX = 2.0f;
 
+    /**
+     * How far an axis band should reach from the middle of the picture, as a multiple of the picture's
+     * diagonal.
+     *
+     * <p>One and a half diagonals: the most any point of the picture can be from its middle is half a
+     * diagonal, so a band that runs this far out is still going at full strength as it leaves the window
+     * and reads as an axis that carries on rather than as a bar with an end. Like the band's width, this
+     * is a multiple of the picture's size rather than a number of world units, so {@link Renderer}
+     * converts it with the frame's {@code worldUnitsPerPixel} and the axes reach the same distance on
+     * screen at every zoom and in a capture of any size.</p>
+     */
+    static final float ACHSEN_REICHWEITE = 1.5f;
+
     /** The same axis palette the move handles use, so one colour means one axis everywhere. */
     static final float[] ACHSE_X = {0.95f, 0.26f, 0.26f};
     static final float[] ACHSE_Z = {0.28f, 0.52f, 0.98f};
@@ -237,8 +250,10 @@ public final class GroundGrid {
      * @param centerX  middle of the enclosing box in x
      * @param plane    the height from {@link #planeHeight}
      * @param centerZ  middle of the enclosing box in z
-     * @param sizeY    the box's height, which sets how tall the vertical band is
-     * @param reach    the half-width from {@link #halfReach}
+     * @param sizeY    the box's height; the vertical band runs at least this tall, and as far as
+     *                 {@code reach} so it too leaves the picture
+     * @param reach    how far the bands run, from {@link #axisReach}; the raster's {@link #halfReach}
+     *                 is the floor of that, never the other way round
      * @param halfWidth half the band's width in world units, i.e.
      *                  {@code ACHSEN_BREITE_PX / 2 · worldUnitsPerPixel}
      * @param towardsViewer the direction from the picture towards the eye, from
@@ -266,13 +281,14 @@ public final class GroundGrid {
                 towardsViewer, halfWidth, ACHSE_X);
         at = addRibbon(out, at, 0.0f, plane, minZ, 0.0f, plane, maxZ, 0.0f, 0.0f, 1.0f,
                 towardsViewer, halfWidth, ACHSE_Z);
-        at = addRibbon(out, at, 0.0f, plane, 0.0f, 0.0f, plane + Math.max(sizeY, 0.0f), 0.0f,
+        at = addRibbon(out, at, 0.0f, plane, 0.0f, 0.0f,
+                plane + Math.max(Math.max(sizeY, 0.0f), reach), 0.0f,
                 0.0f, 1.0f, 0.0f, towardsViewer, halfWidth, ACHSE_Y);
         return out;
     }
 
     /**
-     * The radius the grid fades over, measured from the middle of the scene.
+     * The radius the grey raster fades over, measured from the middle of the scene.
      *
      * <p>The fade is centred on the scene rather than on the camera so the grid looks the same however
      * the part is orbited; a fade centred on the eye would slide across the floor as the camera turns.
@@ -281,6 +297,52 @@ public final class GroundGrid {
      */
     public static float fadeRadius(float reach) {
         return Math.max(reach, 1e-3f);
+    }
+
+    /**
+     * How far the axis bands run, which is further than the raster they lie on.
+     *
+     * <p>The raster is a measuring aid and stops a few cells past the part, where a ruler that went on
+     * forever would be clutter. The axes are not a ruler but the statement of where the world origin is
+     * and which way is up, and a band that ends in mid-picture reads as a bar laid on the floor — which
+     * is what a captured hotspot used to show: a red line that stops a hand's width from the part. They
+     * are therefore long enough to leave the picture: {@link #ACHSEN_REICHWEITE} times the picture's
+     * diagonal in world units, never less than the raster's reach.</p>
+     *
+     * @param reach              the raster's half-width from {@link #halfReach}
+     * @param width              the width of the frame being drawn, in device pixels
+     * @param height             the height of the frame being drawn, in device pixels
+     * @param worldUnitsPerPixel the width of a device pixel for the frame being drawn
+     * @return the reach of the bands, at least {@code reach}
+     */
+    public static float axisReach(float reach, int width, int height, float worldUnitsPerPixel) {
+        float basis = reach > 0.0f && Float.isFinite(reach) ? reach : 0.0f;
+        if (!(worldUnitsPerPixel > 0.0f) || !Float.isFinite(worldUnitsPerPixel)
+                || width <= 0 || height <= 0) {
+            return basis;
+        }
+        // The most any point of the picture can be from its middle is half the diagonal, so a band that
+        // runs 1.5 diagonals out is still going as it leaves the window from wherever the origin sits.
+        // The cap keeps a camera pulled absurdly far out from handing the vertex shader coordinates that
+        // lose their precision.
+        double diagonal = Math.sqrt((double) width * width + (double) height * height);
+        float wanted = (float) (ACHSEN_REICHWEITE * diagonal * worldUnitsPerPixel);
+        if (!(wanted > 0.0f) || !Float.isFinite(wanted)) {
+            wanted = MAXIMALER_ABSTAND;
+        }
+        return Math.max(basis, Math.min(wanted, MAXIMALER_ABSTAND));
+    }
+
+    /**
+     * The radius the axis bands fade over.
+     *
+     * <p>Their own, not the raster's: a band that fades on the raster's radius would stop being visible
+     * long before it left the picture, which is the hard-edged stub the reach above exists to avoid.
+     * Fading over the full reach means the band keeps its strength across the picture and thins out only
+     * as it runs off the edge, so it reads as an axis that carries on rather than as a bar with an end.</p>
+     */
+    public static float axisFadeRadius(float axisReach) {
+        return Math.max(axisReach, 1e-3f);
     }
 
     private static int addLine(float[] out, int at, float x0, float y0, float z0, float x1, float y1,

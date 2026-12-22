@@ -12,7 +12,8 @@ package io.github.tomusin.voyager.viewer.render;
  * renderer does not know comes back as location {@code -1}, its upload is silently ignored, and the
  * picture is wrong in a way no exception reports — so {@link ShadersTest} checks the names match.</p>
  */
-public record Shaders(String vertex, String fragment, Background background, Gizmo gizmo, Grid grid) {
+public record Shaders(String vertex, String fragment, Background background, Gizmo gizmo, Grid grid,
+        Overlay overlay) {
 
     /**
      * The program that paints the space behind the part.
@@ -47,6 +48,17 @@ public record Shaders(String vertex, String fragment, Background background, Giz
     }
 
     /**
+     * The program that paints a screen-space outline over the finished frame.
+     *
+     * <p>It is the marquee the widget drags: a rectangle the viewer drew with the mouse, which has
+     * nothing to do with the camera, the scene's units or the lights. Its vertices are already device
+     * pixels, so the only uniform is the viewport size that turns them into clip space — which is why
+     * a host that swaps the program only has to agree on that one name.</p>
+     */
+    public record Overlay(String vertex, String fragment) {
+    }
+
+    /**
      * The full-screen quad's gradient.
      *
      * <p>The blend factor comes out of the vertex position rather than {@code gl_FragCoord}: the quad
@@ -73,15 +85,19 @@ public record Shaders(String vertex, String fragment, Background background, Giz
             """);
 
     public Shaders(String vertex, String fragment) {
-        this(vertex, fragment, DEFAULT_BACKGROUND, DEFAULT_GIZMO, DEFAULT_GRID);
+        this(vertex, fragment, DEFAULT_BACKGROUND, DEFAULT_GIZMO, DEFAULT_GRID, DEFAULT_OVERLAY);
     }
 
     public Shaders(String vertex, String fragment, Background background) {
-        this(vertex, fragment, background, DEFAULT_GIZMO, DEFAULT_GRID);
+        this(vertex, fragment, background, DEFAULT_GIZMO, DEFAULT_GRID, DEFAULT_OVERLAY);
     }
 
     public Shaders(String vertex, String fragment, Background background, Gizmo gizmo) {
-        this(vertex, fragment, background, gizmo, DEFAULT_GRID);
+        this(vertex, fragment, background, gizmo, DEFAULT_GRID, DEFAULT_OVERLAY);
+    }
+
+    public Shaders(String vertex, String fragment, Background background, Gizmo gizmo, Grid grid) {
+        this(vertex, fragment, background, gizmo, grid, DEFAULT_OVERLAY);
     }
 
     /**
@@ -159,6 +175,36 @@ public record Shaders(String vertex, String fragment, Background background, Giz
             }
             """);
 
+    /**
+     * The marquee the viewer drags over the picture to select what is inside it.
+     *
+     * <p>The vertices arrive in device pixels, the same coordinates the widget's mouse events use, so
+     * the widget never has to know how a window maps to a framebuffer beyond its own scale factor. The
+     * rectangle is a filled band rather than a line because a core-profile driver refuses a line width
+     * above one, and a one-pixel band over a bright assembly is hard to see.</p>
+     */
+    public static final Overlay DEFAULT_OVERLAY = new Overlay("""
+            #version 330 core
+            layout(location = 0) in vec2 aPixel;
+            layout(location = 1) in vec4 aColor;
+            uniform vec2 uViewport;
+            out vec4 vColor;
+            void main() {
+                // Device pixels run from the top left, clip space from the bottom left with both axes
+                // in -1..1, so y is flipped here rather than by the caller.
+                gl_Position = vec4(aPixel.x / uViewport.x * 2.0 - 1.0,
+                                   1.0 - aPixel.y / uViewport.y * 2.0, 0.0, 1.0);
+                vColor = aColor;
+            }
+            """, """
+            #version 330 core
+            in vec4 vColor;
+            out vec4 fragColor;
+            void main() {
+                fragColor = vColor;
+            }
+            """);
+
     public static final Shaders DEFAULT = new Shaders("""
             #version 330 core
             layout(location = 0) in vec3 aPos;
@@ -187,6 +233,9 @@ public record Shaders(String vertex, String fragment, Background background, Giz
             uniform vec3 uSpecularColor;
             uniform vec3 uEmissionColor;
             uniform float uShininess;
+            // The ambient the host asks for over the file's own. One leaves the authored floor alone;
+            // a renderer that adds its own ambient over the material's states it here.
+            uniform float uGlobalAmbient;
 
             // The light arrays are sized by the scene model, not by a second number that can drift:
             // %MAX_LIGHTS% is replaced with RenderScene.MAX_EVALUATED_LIGHTS when the program is built.
@@ -236,7 +285,7 @@ public record Shaders(String vertex, String fragment, Background background, Giz
                 } else {
                     // The floor the author set, not a constant: a file that asks for 0.2 ambient has to
                     // sit 0.2 above black, which is the difference between a coloured part and a dark one.
-                    color = baseColor * uAmbientColor + uEmissionColor;
+                    color = baseColor * uAmbientColor * uGlobalAmbient + uEmissionColor;
                     for (int i = 0; i < MAX_LIGHTS; i++) {
                         if (i >= uLightCount) break;
                         vec3 toLight;

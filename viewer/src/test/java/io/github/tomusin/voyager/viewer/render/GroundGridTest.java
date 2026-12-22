@@ -282,4 +282,76 @@ class GroundGridTest {
         assertEquals(20.0f, GroundGrid.fadeRadius(20.0f), EPSILON);
         assertNotEquals(0.0f, GroundGrid.fadeRadius(-5.0f), 0.0f);
     }
+
+    /**
+     * The axes run out of the picture rather than ending beside the part.
+     *
+     * <p>The raster is a ruler and stops a few cells past the part; a coloured band that stops there
+     * reads as a bar painted on the floor, and in a picture exported for a report it reads as a stray
+     * red line that begins and ends in mid-air. So the reach is measured in the picture's own size and
+     * grows with the zoom, while the ruler's reach only ever sets the floor.</p>
+     */
+    @Test
+    void theAxisBandsReachPastTheRasterTheyLieOn() {
+        // A 1200x900 view at 0.02 world units per pixel is 24 units wide; 1.5 diagonals is 45 units.
+        float reach = GroundGrid.axisReach(20.0f, 1200, 900, 0.02f);
+        assertEquals(45.0f, reach, 0.01f, "the bands do not run a diagonal and a half out");
+        assertTrue(reach > 20.0f, "the bands stop with the ruler");
+
+        // Zooming in shrinks the world per pixel, so the bands shorten in world units and stay put on
+        // screen. Zooming out does the opposite.
+        assertTrue(GroundGrid.axisReach(20.0f, 1200, 900, 0.001f) < reach,
+                "the bands grew on screen when the camera moved in");
+        assertTrue(GroundGrid.axisReach(20.0f, 1200, 900, 0.4f) > reach,
+                "the bands shrank on screen when the camera moved out");
+    }
+
+    /**
+     * A frame with no measurable size, or a reach that makes no sense, must not invent a length.
+     *
+     * <p>A capture asked for before the first draw has no viewport and no world-units-per-pixel; the
+     * bands then fall back to the ruler's reach, which is what the view used to draw, rather than to
+     * zero (no axes at all) or to infinity (coordinates the shader cannot hold).</p>
+     */
+    @Test
+    void anUnmeasurableFrameKeepsTheRasterReachForTheAxes() {
+        assertEquals(20.0f, GroundGrid.axisReach(20.0f, 0, 0, 0.02f), EPSILON);
+        assertEquals(20.0f, GroundGrid.axisReach(20.0f, 1200, 900, 0.0f), EPSILON);
+        assertEquals(20.0f, GroundGrid.axisReach(20.0f, 1200, 900, Float.NaN), EPSILON);
+        assertTrue(GroundGrid.axisReach(-1.0f, 1200, 900, 0.02f) > 0.0f);
+        // A camera pulled absurdly far out must not hand the shader coordinates that lose precision.
+        assertTrue(GroundGrid.axisReach(20.0f, 4096, 4096, 1.0e6f) <= GroundGrid.MAXIMALER_ABSTAND);
+    }
+
+    /**
+     * The bands fade over their own reach, not the ruler's.
+     *
+     * <p>The fade is what makes the grid's outer edge invisible, and it is measured from the middle of
+     * the scene. Reusing the ruler's radius for the bands would fade them out long before they left the
+     * picture, which is the same hard-edged stub in softer clothing.</p>
+     */
+    @Test
+    void theAxisBandsFadeOverTheirOwnReach() {
+        float reach = GroundGrid.axisReach(20.0f, 1200, 900, 0.02f);
+        assertEquals(reach, GroundGrid.axisFadeRadius(reach), EPSILON);
+        assertTrue(GroundGrid.axisFadeRadius(reach) > GroundGrid.fadeRadius(20.0f));
+        assertTrue(GroundGrid.axisFadeRadius(0.0f) > 0.0f, "the fade collapsed to nothing");
+    }
+
+    /**
+     * The vertical axis is a band like the other two, so it too has to leave the picture.
+     *
+     * <p>Its length used to be the part's height, which put a green bar standing on the floor with a
+     * visible top end. It now runs at least as far as the bands lying in the floor.</p>
+     */
+    @Test
+    void theVerticalBandRunsAsFarAsTheOnesInTheFloor() {
+        float[] bänder = GroundGrid.axisRibbons(0.0f, 0.0f, 0.0f, 4.0f, 45.0f, 0.1f, BLICK);
+        int yAchse = 2 * 6 * GroundGrid.FLOATS_PER_VERTEX;
+        float höchster = 0.0f;
+        for (int eck = 0; eck < 6; eck++) {
+            höchster = Math.max(höchster, bänder[yAchse + eck * GroundGrid.FLOATS_PER_VERTEX + 1]);
+        }
+        assertTrue(höchster >= 45.0f - EPSILON, "the vertical band stopped at " + höchster);
+    }
 }

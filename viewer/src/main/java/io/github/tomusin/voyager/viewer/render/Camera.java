@@ -1,6 +1,7 @@
 package io.github.tomusin.voyager.viewer.render;
 
 import org.joml.Matrix4f;
+import org.joml.Vector2f;
 import org.joml.Vector3f;
 
 import io.github.tomusin.voyager.core.render.CameraPose;
@@ -576,6 +577,35 @@ public final class Camera {
         return new CameraPose(pivotX, pivotY, pivotZ, distance(), rotationX, rotationY);
     }
 
+    /**
+     * Become the other camera: same picture, same framing mode, same learned scene size.
+     *
+     * <p>{@link #setPose(CameraPose)} deliberately does not do this. A host that names a pose is
+     * taking the camera over, so that call converts a distance into a zoom against whatever extent
+     * the camera happens to hold and switches nothing else. A hit test needs the opposite: a copy
+     * that answers about the very frame on screen, including the extent that frame was drawn with.
+     * Copying the extent is what makes the copy's {@link #distance()} - and therefore its near and
+     * far planes, its projection and its pixel measurements - identical to the original's.</p>
+     */
+    public void copyFrom(Camera other) {
+        projection = other.projection;
+        framingMode = other.framingMode;
+        extent = other.extent;
+        sizeX = other.sizeX;
+        sizeY = other.sizeY;
+        sizeZ = other.sizeZ;
+        centreX = other.centreX;
+        centreY = other.centreY;
+        centreZ = other.centreZ;
+        pivotX = other.pivotX;
+        pivotY = other.pivotY;
+        pivotZ = other.pivotZ;
+        rotationX = other.rotationX;
+        rotationY = other.rotationY;
+        zoom = other.zoom;
+        requestedDistance = other.requestedDistance;
+    }
+
     public Projection projection() {
         return projection;
     }
@@ -811,6 +841,42 @@ public final class Camera {
         Matrix4f inv = view.invert();
         out.set(0.0f, 0.0f, 0.0f);
         return inv.transformPosition(out);
+    }
+
+    /**
+     * Where a point of the scene lands in a picture of {@code width} by {@code height} pixels.
+     *
+     * <p>This is {@link Picker}'s unprojection the other way round, and it has to agree with it
+     * exactly: a marquee that selected by projecting boxes while a click selects by unprojecting a
+     * ray would disagree about the same pixel on the same frame. The matrices are therefore the same
+     * two this camera hands the renderer, and the y axis is flipped the same way, because pixel rows
+     * count down from the top while device coordinates count up from the bottom.</p>
+     *
+     * <p>The point is projected with the pose the camera holds now. A caller comparing the answer with
+     * the pixels on screen frames the camera first, exactly as {@link Picker#pickAt} does, so that a
+     * frame drawn in automatic framing and a query made after it use one pose.</p>
+     *
+     * @param out where to write the pixel coordinates, counted from the surface's top-left corner
+     * @return {@code out}, or {@code null} when the point is behind the camera or the projection has
+     *         collapsed, in which case there is no pixel to report
+     */
+    public Vector2f projectPoint(float x, float y, float z, int width, int height, Vector2f out) {
+        if (width <= 0 || height <= 0) {
+            return null;
+        }
+        Matrix4f view = viewMatrix(new Matrix4f());
+        Matrix4f clip = projectionMatrix(new Matrix4f(), (float) width / height).mul(view);
+        float w = clip.m30() * x + clip.m31() * y + clip.m32() * z + clip.m33();
+        if (!(Math.abs(w) > 1e-9f)) {
+            return null; // on the projection's degenerate plane, so the point has no place in the picture
+        }
+        float ndcX = (clip.m00() * x + clip.m01() * y + clip.m02() * z + clip.m03()) / w;
+        float ndcY = (clip.m10() * x + clip.m11() * y + clip.m12() * z + clip.m13()) / w;
+        float ndcZ = (clip.m20() * x + clip.m21() * y + clip.m22() * z + clip.m23()) / w;
+        if (ndcZ < -1.0f || ndcZ > 1.0f) {
+            return null; // clipped away by the near or far plane, so it is not on screen either
+        }
+        return out.set((ndcX + 1.0f) * 0.5f * width, (1.0f - ndcY) * 0.5f * height);
     }
 
     /**

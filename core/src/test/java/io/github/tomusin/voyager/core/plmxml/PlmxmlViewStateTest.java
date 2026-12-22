@@ -1,6 +1,7 @@
 package io.github.tomusin.voyager.core.plmxml;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -129,8 +130,31 @@ class PlmxmlViewStateTest {
         }
     }
 
+    /**
+     * A lamp that rides with the camera is stored as a flag, not as a direction frozen at some
+     * orientation, because the renderer turns it with the view every frame.
+     */
+    @Test
+    void aHeadMountedLampRoundTripsAndAnOrdinaryOneStaysOrdinary() {
+        List<Light> lights = List.of(
+                Light.headMountedDirectional(-1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f),
+                Light.directional(-1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f));
+
+        PlmxmlElement element = new PlmxmlViewState(null, null, null, null, lights, null, null)
+                .applyTo(new PlmxmlElement("ProductInstance", List.of(), List.of()));
+        List<Light> read = PlmxmlViewState.read(element).lights();
+
+        assertEquals(2, read.size());
+        assertTrue(read.get(0).headMounted());
+        assertFalse(read.get(1).headMounted(),
+                "a lamp the file never marked must not start following the camera");
+        assertEquals(read.get(0).directionX(), read.get(1).directionX(), 1e-6f,
+                "the flag is the only difference between the two");
+    }
+
     private static void assertSameLight(Light expected, Light actual) {
         assertEquals(expected.kind(), actual.kind());
+        assertEquals(expected.headMounted(), actual.headMounted(), "headMounted");
         assertEquals(expected.directionX(), actual.directionX(), 1e-6f, "directionX");
         assertEquals(expected.directionY(), actual.directionY(), 1e-6f, "directionY");
         assertEquals(expected.directionZ(), actual.directionZ(), 1e-6f, "directionZ");

@@ -75,6 +75,7 @@ import static org.lwjgl.opengl.GL20.glShaderSource;
 import static org.lwjgl.opengl.GL20.glUniform1f;
 import static org.lwjgl.opengl.GL20.glUniform1fv;
 import static org.lwjgl.opengl.GL20.glUniform1i;
+import static org.lwjgl.opengl.GL20.glUniform2f;
 import static org.lwjgl.opengl.GL20.glUniform1iv;
 import static org.lwjgl.opengl.GL20.glUniform2fv;
 import static org.lwjgl.opengl.GL20.glUniform3f;
@@ -141,6 +142,8 @@ public final class Renderer implements AutoCloseable {
     private final Matrix4f model = new Matrix4f();
     private final Vector3f eye = new Vector3f();
     private final Vector3f viewDirection = new Vector3f();
+    /** Scratch for turning a head-mounted light direction into world space, once per light per frame. */
+    private final Vector3f headLightDirection = new Vector3f();
 
     /**
      * What every frame is cleared to, alpha included.
@@ -198,6 +201,7 @@ public final class Renderer implements AutoCloseable {
     private int uSpecularColor;
     private int uEmissionColor;
     private int uShininess;
+    private int uGlobalAmbient;
     private int uLightCount;
     private int uLightType;
     private int uLightDir;
@@ -259,6 +263,21 @@ public final class Renderer implements AutoCloseable {
     private int gridBuffer;
     /** Scratch for the direction the axis bands are extruded perpendicular to. */
     private final Vector3f gridViewDirection = new Vector3f();
+
+    /**
+     * The rubber-band rectangle to paint over the frame, in device pixels, or empty for none.
+     *
+     * <p>Kept out of the {@link DrawList} like the gizmo: it is a gesture, not geometry, and it must
+     * not be pickable or widen the box the camera frames. The vertices are rebuilt only when the
+     * rectangle moves.</p>
+     */
+    private float[] marqueeVertices = new float[0];
+    private float marqueeX0, marqueeY0, marqueeX1, marqueeY1;
+    private boolean marqueeAdditive;
+    private int overlayProgram;
+    private int uOverlayViewport;
+    private int overlayVertexArray;
+    private int overlayBuffer;
 
     /**
      * The light arrays, sized by the same constant the shader's arrays are sized by, so the two can
@@ -417,6 +436,54 @@ public final class Renderer implements AutoCloseable {
     }
 
     /**
+     * Say which rubber-band rectangle the next frame paints, or {@code null} for none.
+     *
+     * <p>The rectangle is given in device pixels with a top-left origin — the same coordinates the
+     * widget's mouse events carry — so the border lands exactly under the cursor whatever the display
+     * scaling. Nothing is uploaded until a frame actually draws it.</p>
+     */
+    public void setMarquee(float x0, float y0, float x1, float y1, boolean additive) {
+        if (marqueeX0 == x0 && marqueeY0 == y0 && marqueeX1 == x1 && marqueeY1 == y1
+                && marqueeAdditive == additive) {
+            return;
+        }
+        marqueeX0 = x0;
+        marqueeY0 = y0;
+        marqueeX1 = x1;
+        marqueeY1 = y1;
+        marqueeAdditive = additive;
+        marqueeVertices = MarqueeGeometry.interleaved(x0, y0, x1, y1, additive);
+    }
+
+    /** Drop the rubber-band rectangle. */
+    public void clearMarquee() {
+        if (marqueeVertices.length == 0) {
+            return;
+        }
+        marqueeVertices = new float[0];
+    }
+
+    /** Whether a rubber-band rectangle is being painted. */
+    public boolean marqueeActive() {
+        return marqueeVertices.length != 0;
+    }
+
+    /**
+     * The vertices of the rectangle the next frame would paint, empty for none.
+     *
+     * <p>Exposed so a host that draws a frame without the decoration — a capture — can put the gesture
+     * back afterwards without remembering where the cursor was.</p>
+     */
+    public float[] marqueeVertices() {
+        return marqueeVertices;
+    }
+
+    /** Put back vertices taken from {@link #marqueeVertices()}. */
+    public void setMarqueeVertices(float[] vertices) {
+        marqueeVertices = vertices == null ? new float[0] : vertices;
+    }
+
+    /**
      * The handle under a pixel of the frame just drawn, or {@code null}.
      *
      * <p>Measured against the same view and projection that produced those pixels, and against the
@@ -523,7 +590,8 @@ public final class Renderer implements AutoCloseable {
         glUniform3f(uViewDirection, viewDirection.x, viewDirection.y, viewDirection.z);
         glUniform1i(uParallelView, parallel ? 1 : 0);
         glUniform1i(uCoordinateColorMode, options.coordinateColor() ? 1 : 0);
-        uploadLights(draw.lights());
+        glUniform1f(uGlobalAmbient, draw.globalAmbient());
+        uploadLights(draw.lights(), view);
 
         for (DrawList.Entry entry : draw.entries()) {
             if (!entry.translucent()) {
@@ -555,6 +623,7 @@ public final class Renderer implements AutoCloseable {
         }
 
         drawGizmo(camera);
+        drawMarquee();
 
         glUseProgram(0);
         surface.present();
@@ -598,6 +667,37 @@ public final class Renderer implements AutoCloseable {
         glBindBuffer(GL_ARRAY_BUFFER, gizmoBuffer);
         glBufferData(GL_ARRAY_BUFFER, gizmoVertices, GL_DYNAMIC_DRAW);
         glDrawArrays(GL_TRIANGLES, 0, gizmoVertices.length / GIZMO_FLOATS_PER_VERTEX);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glBindVertexArray(0);
+        glDepthMask(true);
+        glEnable(GL_DEPTH_TEST);
+        glDisable(GL_BLEND);
+    }
+
+    /**
+     * Paint the rubber-band rectangle over everything.
+     *
+     * <p>It is drawn in device pixels with depth off, so it reads the same at every zoom and hides
+     * nothing of interest: the rectangle is a gesture the user is making, and it has to stay legible
+     * over both a bright part and a dark one — hence the translucent fill inside an opaque border.</p>
+     */
+    private void drawMarquee() {
+        if (marqueeVertices.length == 0) {
+            return;
+        }
+        if (overlayProgram == 0) {
+            createOverlayProgram();
+        }
+        glUseProgram(overlayProgram);
+        glUniform2f(uOverlayViewport, lastWidth, lastHeight);
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(false);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glBindVertexArray(overlayVertexArray);
+        glBindBuffer(GL_ARRAY_BUFFER, overlayBuffer);
+        glBufferData(GL_ARRAY_BUFFER, marqueeVertices, GL_DYNAMIC_DRAW);
+        glDrawArrays(GL_TRIANGLES, 0, marqueeVertices.length / MarqueeGeometry.FLOATS_PER_VERTEX);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         glBindVertexArray(0);
         glDepthMask(true);
@@ -686,12 +786,18 @@ public final class Renderer implements AutoCloseable {
         // line width above one (this one answers glLineWidth(2) with GL_INVALID_OPERATION and leaves the
         // width at one), so a wider axis has to be geometry. The width is measured in device pixels, so
         // the bands stay two pixels thick however far the camera is zoomed.
+        // They also run further than the raster they lie on, and fade over their own radius: a band that
+        // stopped with the ruler reads as a bar painted on the floor, and in a picture of a part it
+        // reads as a stray red line. Measured in pixels, the axes reach the edge of the view at any zoom.
+        float achsenReach = GroundGrid.axisReach(reach, lastWidth, lastHeight, lastWorldUnitsPerPixel);
         float[] achsen = GroundGrid.axisRibbons(draw.centerX(), plane, draw.centerZ(), draw.sizeY(),
-                reach, GroundGrid.ACHSEN_BREITE_PX * 0.5f * lastWorldUnitsPerPixel,
+                achsenReach, GroundGrid.ACHSEN_BREITE_PX * 0.5f * lastWorldUnitsPerPixel,
                 camera.viewDirectionTowardsViewer(gridViewDirection));
         if (achsen.length > 0) {
+            glUniform1f(uGridFadeRadius, GroundGrid.axisFadeRadius(achsenReach));
             glBufferData(GL_ARRAY_BUFFER, achsen, GL_DYNAMIC_DRAW);
             glDrawArrays(GL_TRIANGLES, 0, achsen.length / GroundGrid.FLOATS_PER_VERTEX);
+            glUniform1f(uGridFadeRadius, GroundGrid.fadeRadius(reach));
         }
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         glBindVertexArray(0);
@@ -810,6 +916,44 @@ public final class Renderer implements AutoCloseable {
         glEnableVertexAttribArray(0);
         glEnableVertexAttribArray(1);
         glEnableVertexAttribArray(2);
+        glBindVertexArray(0);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+
+    /**
+     * Compile the screen-space overlay program and build its (initially empty) vertex array.
+     *
+     * <p>One program covers every flat pixel-space decoration the viewer draws, so a rubber band costs
+     * no shader work at all once the geometry program is up.</p>
+     */
+    private void createOverlayProgram() {
+        int vs = compileShader(GL_VERTEX_SHADER, shaders.overlay().vertex());
+        int fs = compileShader(GL_FRAGMENT_SHADER, shaders.overlay().fragment());
+        int linked = glCreateProgram();
+        glAttachShader(linked, vs);
+        glAttachShader(linked, fs);
+        glLinkProgram(linked);
+        if (glGetProgrami(linked, GL_LINK_STATUS) == GL_FALSE) {
+            String log = glGetProgramInfoLog(linked);
+            glDeleteShader(vs);
+            glDeleteShader(fs);
+            throw new IllegalStateException("Overlay shader link failed: " + log);
+        }
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        overlayProgram = linked;
+        uOverlayViewport = glGetUniformLocation(linked, "uViewport");
+
+        overlayVertexArray = glGenVertexArrays();
+        overlayBuffer = glGenBuffers();
+        glBindVertexArray(overlayVertexArray);
+        glBindBuffer(GL_ARRAY_BUFFER, overlayBuffer);
+        glBufferData(GL_ARRAY_BUFFER, new float[0], GL_DYNAMIC_DRAW);
+        int stride = MarqueeGeometry.FLOATS_PER_VERTEX * Float.BYTES;
+        glVertexAttribPointer(0, 2, GL_FLOAT, false, stride, 0);
+        glVertexAttribPointer(1, 4, GL_FLOAT, false, stride, 2L * Float.BYTES);
+        glEnableVertexAttribArray(0);
+        glEnableVertexAttribArray(1);
         glBindVertexArray(0);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
@@ -1058,7 +1202,7 @@ public final class Renderer implements AutoCloseable {
      * are filled from index 0 and only the first {@code count} entries are read by the shader, so
      * whatever a previous frame left in the rest is never looked at.</p>
      */
-    private void uploadLights(List<Light> lights) {
+    private void uploadLights(List<Light> lights, Matrix4fc view) {
         int count = Math.min(lights.size(), RenderScene.MAX_EVALUATED_LIGHTS);
         lightTypeBuffer.clear();
         lightDirBuffer.clear();
@@ -1069,7 +1213,16 @@ public final class Renderer implements AutoCloseable {
         for (int i = 0; i < count; i++) {
             Light light = lights.get(i);
             lightTypeBuffer.put(light.kind() == LightKind.DIRECTIONAL ? 0 : light.kind() == LightKind.POINT ? 1 : 2);
-            lightDirBuffer.put(light.directionX()).put(light.directionY()).put(light.directionZ());
+            if (light.headMounted()) {
+                // The rig rides with the eye, so the direction the host gave is the one that points
+                // that way when the camera looks straight ahead; the view matrix's rotation turns it
+                // back into world space, which is where the shader shades.
+                headMountedDirection(light, view, headLightDirection);
+                lightDirBuffer.put(headLightDirection.x()).put(headLightDirection.y())
+                        .put(headLightDirection.z());
+            } else {
+                lightDirBuffer.put(light.directionX()).put(light.directionY()).put(light.directionZ());
+            }
             lightColorBuffer.put(light.red()).put(light.green()).put(light.blue());
             lightPosBuffer.put(light.positionX()).put(light.positionY()).put(light.positionZ());
             // The cone goes up as cosines: the shader compares a dot product against them, and a
@@ -1092,6 +1245,19 @@ public final class Renderer implements AutoCloseable {
         glUniform3fv(uLightPos, lightPosBuffer);
         glUniform2fv(uLightSpot, lightSpotBuffer);
         glUniform1fv(uLightRange, lightRangeBuffer);
+    }
+
+    /**
+     * The direction a head-mounted light points in world space, given the frame's view matrix.
+     *
+     * <p>The view matrix maps world directions onto the camera's axes, so the rotation that takes a
+     * camera-space direction back to world space is its transpose. Only the 3x3 is used: a light
+     * direction is not moved by the camera's translation. The result is not re-normalised because a
+     * transpose of an orthonormal rotation is itself a rotation, and the incoming direction is already
+     * a unit vector.</p>
+     */
+    static Vector3f headMountedDirection(Light light, Matrix4fc view, Vector3f out) {
+        return out.set(light.directionX(), light.directionY(), light.directionZ()).mulTransposeDirection(view);
     }
 
     /**
@@ -1154,6 +1320,7 @@ public final class Renderer implements AutoCloseable {
         uSpecularColor = glGetUniformLocation(program, "uSpecularColor");
         uEmissionColor = glGetUniformLocation(program, "uEmissionColor");
         uShininess = glGetUniformLocation(program, "uShininess");
+        uGlobalAmbient = glGetUniformLocation(program, "uGlobalAmbient");
         uLightCount = glGetUniformLocation(program, "uLightCount");
         // An array uniform is looked up by its bare name; "[0]" also works, but the bare name is what
         // the spec describes and what every driver accepts.
@@ -1228,6 +1395,18 @@ public final class Renderer implements AutoCloseable {
         if (gridBuffer != 0) {
             glDeleteBuffers(gridBuffer);
             gridBuffer = 0;
+        }
+        if (overlayProgram != 0) {
+            glDeleteProgram(overlayProgram);
+            overlayProgram = 0;
+        }
+        if (overlayVertexArray != 0) {
+            glDeleteVertexArrays(overlayVertexArray);
+            overlayVertexArray = 0;
+        }
+        if (overlayBuffer != 0) {
+            glDeleteBuffers(overlayBuffer);
+            overlayBuffer = 0;
         }
         MemoryUtil.memFree(matrixBuffer);
         MemoryUtil.memFree(lightTypeBuffer);

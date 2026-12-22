@@ -30,7 +30,7 @@ class ShadersTest {
             "uViewDirection", "uParallelView", "uCoordinateColorMode", "uSelected", "uBaseColor",
             "uAmbientColor", "uSpecularColor", "uEmissionColor", "uShininess",
             "uLightCount", "uLightType", "uLightDir", "uLightColor", "uLightPos", "uLightSpot",
-            "uLightRange");
+            "uLightRange", "uGlobalAmbient");
 
     /** The uniforms of the backdrop program, which {@link Renderer} looks up separately. */
     private static final List<String> BACKGROUND_UNIFORMS = List.of("uBackgroundBottom", "uBackgroundTop");
@@ -46,6 +46,13 @@ class ShadersTest {
      * that the renderer never uploads would leave the grid collapsed to the origin or unlit.
      */
     private static final List<String> GRID_UNIFORMS = List.of("uMVP", "uFadeOrigin", "uFadeRadius");
+
+    /**
+     * The uniforms of the screen-space overlay program the rubber band is drawn with. It is compiled
+     * verbatim like the other decorations, so a uniform here the renderer never uploads would collapse
+     * the rectangle to nothing by a zero viewport.
+     */
+    private static final List<String> OVERLAY_UNIFORMS = List.of("uViewport");
 
     /**
      * Array uniforms count too: {@code uniform vec3 uLightDir[MAX_LIGHTS];} has no plain
@@ -166,6 +173,41 @@ class ShadersTest {
             assertTrue(!Pattern.compile("%\\w+%").matcher(source).find(),
                     "the grid shader holds a placeholder nothing replaces");
         }
+    }
+
+    @Test
+    void everyUniformTheOverlayUsesIsUploadedByTheRenderer() {
+        String source = Shaders.DEFAULT_OVERLAY.vertex() + Shaders.DEFAULT_OVERLAY.fragment();
+        for (String uniform : OVERLAY_UNIFORMS) {
+            assertTrue(source.contains("uniform") && source.contains(uniform),
+                    "the renderer uploads " + uniform + " but the overlay shader does not declare it");
+        }
+    }
+
+    @Test
+    void theOverlayShaderDeclaresNoUniformTheRendererDoesNotKnow() {
+        String source = Shaders.DEFAULT_OVERLAY.vertex() + Shaders.DEFAULT_OVERLAY.fragment();
+        Matcher declarations = UNIFORM_DECLARATION.matcher(source);
+        while (declarations.find()) {
+            String name = declarations.group(1);
+            assertTrue(OVERLAY_UNIFORMS.contains(name),
+                    "the overlay shader declares " + name + " but nothing ever uploads it, so it stays at zero");
+        }
+    }
+
+    /**
+     * The overlay reads a pixel position and a colour, which is the layout {@link MarqueeGeometry}
+     * writes. If the two disagree, the rectangle is drawn in whatever the driver finds at that offset.
+     */
+    @Test
+    void theOverlayShaderReadsTheAttributesTheMarqueeWrites() {
+        String vertex = Shaders.DEFAULT_OVERLAY.vertex();
+        assertTrue(vertex.contains("layout(location = 0) in vec2"),
+                "the overlay's pixel attribute is no longer the vec2 at offset 0");
+        assertTrue(vertex.contains("layout(location = 1) in vec4"),
+                "the overlay's colour attribute is no longer the vec4 after it");
+        assertEquals(MarqueeGeometry.FLOATS_PER_VERTEX, 6,
+                "the packed vertex and the shader's attributes have to move together");
     }
 
     /**

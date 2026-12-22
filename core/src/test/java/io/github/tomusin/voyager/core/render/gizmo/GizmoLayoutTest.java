@@ -121,37 +121,53 @@ class GizmoLayoutTest {
     @Test
     void aHandleWantsAboutSixtyFourPixelsOnScreen() {
         // 0.25 world units per pixel, a window 400 px tall: 64 px is 16 units.
-        assertEquals(16.0f, GizmoLayout.laengeFuer(0.25f, 400, PART), 1e-4f);
+        assertEquals(16.0f, GizmoLayout.laengeFuer(0.25f, 400), 1e-4f);
     }
 
     @Test
-    void aHandleNeverShrinksBelowHalfTheSelectionItBelongsTo() {
+    void theHandlesDoNotGrowWithTheSelectionTheyBelongTo() {
+        // The old policy gave a handle a floor taken from the size of the selection, which is what made
+        // the gizmo balloon over the whole screen as soon as a large assembly was selected. A handle is
+        // a thing you grab with the mouse, so its size on the screen is all that may decide its length.
         BoundingBox tiny = new BoundingBox(-0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f);
-        // Zoomed far out, 64 px would be less than a tenth of the part; the part wins.
-        float laenge = GizmoLayout.laengeFuer(0.001f, 400, tiny);
-        assertEquals(tiny.extent() * 0.45f, laenge, 1e-4f);
+        BoundingBox wholeFactory = new BoundingBox(-500.0f, -500.0f, -500.0f, 500.0f, 500.0f, 500.0f);
+
+        float laenge = GizmoLayout.laengeFuer(0.25f, 400);
+        assertEquals(laenge, GizmoLayout.forSelection(tiny, InteractionMode.TRANSLATE, laenge).laenge(), 1e-5f);
+        assertEquals(laenge, GizmoLayout.forSelection(wholeFactory, InteractionMode.TRANSLATE, laenge).laenge(),
+                1e-5f);
     }
 
     @Test
     void zoomedRightInOnASmallPartTheHandlesKeepTheirPixelSize() {
-        // No ceiling on purpose: a part that fills the screen is exactly the case where the handles
-        // have to stay the size of a fingertip, or they could not be grabbed at all.
-        float laenge = GizmoLayout.laengeFuer(100.0f, 400, PART);
+        // No ceiling from the part on purpose: a part that fills the screen is exactly the case where the
+        // handles have to stay the size of a fingertip, or they could not be grabbed at all.
+        float laenge = GizmoLayout.laengeFuer(100.0f, 400);
         assertEquals(6400.0f, laenge, 1e-3f);
         assertTrue(laenge > PART.extent(), "bigger than the part, and still the right size on screen");
     }
 
     @Test
-    void withoutAWindowThereIsNoLengthToAskFor() {
-        assertEquals(0.0f, GizmoLayout.laengeFuer(0.0f, 400, PART));
-        assertEquals(0.0f, GizmoLayout.laengeFuer(0.25f, 0, PART));
-        assertEquals(0.0f, GizmoLayout.laengeFuer(Float.NaN, 400, PART));
+    void aVeryShortWindowCapsTheGizmoSoItDoesNotScratchAcrossTheWholeView() {
+        // 40% of a 100 px tall view is 40 px, so the wanted 64 px is not affordable here.
+        assertEquals(0.25f * 40.0f, GizmoLayout.laengeFuer(0.25f, 100), 1e-4f);
     }
 
     @Test
-    void withNothingSelectedTheHandleStillFillsTheWantedPixels() {
-        // A host that switches to move mode before selecting anything still gets usable handles once
-        // it does select, rather than a gizmo sized from an empty box.
-        assertEquals(16.0f, GizmoLayout.laengeFuer(0.25f, 400, BoundingBox.EMPTY), 1e-4f);
+    void withoutAWindowThereIsNoLengthToAskFor() {
+        assertEquals(0.0f, GizmoLayout.laengeFuer(0.0f, 400));
+        assertEquals(0.0f, GizmoLayout.laengeFuer(0.25f, 0));
+        assertEquals(0.0f, GizmoLayout.laengeFuer(Float.NaN, 400));
+    }
+
+    @Test
+    void aGizmoSitsInTheMiddleOfTheSelectionItWasBuiltFor() {
+        // The anchor is the bounding box centre rather than the median of the nodes' origins: a scale
+        // stretches around that same centre, and CAD origins often sit at the file's world origin, far
+        // away from the part the user actually selected.
+        GizmoLayout layout = GizmoLayout.forSelection(PART, InteractionMode.TRANSLATE, 10.0f);
+        assertEquals(0.5f, layout.centerX(), 1e-5f);
+        assertEquals(2.0f, layout.centerY(), 1e-5f);
+        assertEquals(2.0f, layout.centerZ(), 1e-5f);
     }
 }

@@ -113,4 +113,43 @@ class RenderSceneLightsTest {
         assertTrue(fixture.changes.isEmpty(),
                 "setting the cap to what it already was changes nothing, so a listener should not redraw");
     }
+
+    @Test
+    void aSceneStartsLeavingTheFileSAmbientAlone() {
+        assertEquals(RenderScene.DEFAULT_GLOBAL_AMBIENT, fixture().scene.globalAmbient(),
+                "one means the ambient a file authored is the whole floor, which is the look every "
+                        + "scene had before a host could ask for more");
+    }
+
+    @Test
+    void raisingTheGlobalAmbientTellsTheListenersOnce() {
+        Fixture fixture = fixture();
+        fixture.scene.setGlobalAmbient(0.2f);
+
+        assertEquals(0.2f, fixture.scene.globalAmbient(), 1e-6f);
+        assertEquals(1, fixture.changes.size());
+        assertEquals(Change.Kind.LIGHTS, fixture.changes.get(0).kind(),
+                "the ambient floor is part of the lighting, so a host redrawing on lighting changes "
+                        + "has to hear about this one too");
+    }
+
+    @Test
+    void aGlobalAmbientThatDoesNotChangeThePictureIsNotAnnounced() {
+        Fixture fixture = fixture();
+        fixture.scene.setGlobalAmbient(RenderScene.DEFAULT_GLOBAL_AMBIENT);
+        assertTrue(fixture.changes.isEmpty());
+    }
+
+    @Test
+    void aGlobalAmbientThatCannotBeDrawnIsRefused() {
+        Fixture fixture = fixture();
+        assertThrows(IllegalArgumentException.class, () -> fixture.scene.setGlobalAmbient(-1.0f));
+        assertThrows(IllegalArgumentException.class, () -> fixture.scene.setGlobalAmbient(Float.NaN));
+        assertThrows(IllegalArgumentException.class,
+                () -> fixture.scene.setGlobalAmbient(Float.POSITIVE_INFINITY));
+
+        fixture.scene.setGlobalAmbient(0.0f);
+        assertEquals(0.0f, fixture.scene.globalAmbient(),
+                "zero is a legitimate request: it removes the authored floor entirely");
+    }
 }

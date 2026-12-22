@@ -26,6 +26,16 @@ package io.github.tomusin.voyager.core;
  * <p>Positions are in scene units — file units times {@code modelScale} — the same units the camera and
  * the geometry are in.</p>
  *
+ * <h2>Head-mounted lights</h2>
+ *
+ * <p>A light with {@link #headMounted()} set is fixed to the camera rather than to the world: its
+ * direction is turned through the camera's own orientation every frame, so the rig follows the eye and
+ * a face that is lit while you look at it from the front stays lit when you walk around the back.
+ * That is how a viewer that hangs its lamps on the headset lights a part, and it is the only way a
+ * every part of a large assembly readable whichever way the view is turned. A scene that registers
+ * none of these — which is every scene that does not ask for them — lights its world the way it always
+ * did.</p>
+ *
  * @param kind              what kind of light this is
  * @param directionX        towards the source, x; a unit vector, or all zeros for a light that points
  *                          nowhere and therefore contributes nothing
@@ -41,10 +51,13 @@ package io.github.tomusin.voyager.core;
  *                          zero or less means it never fades with distance
  * @param innerAngleDegrees for a spot, the cone inside which it shines at full strength
  * @param outerAngleDegrees for a spot, the cone outside which it shines not at all
+ * @param headMounted       whether the light rides with the camera instead of standing in the world;
+ *                          only its direction is moved, so a head-mounted point or spot keeps its
+ *                          position where the file put it
  */
 public record Light(LightKind kind, float directionX, float directionY, float directionZ, float positionX,
         float positionY, float positionZ, float red, float green, float blue, float range,
-        float innerAngleDegrees, float outerAngleDegrees) {
+        float innerAngleDegrees, float outerAngleDegrees, boolean headMounted) {
 
     public Light {
         kind = kind == null ? LightKind.DIRECTIONAL : kind;
@@ -67,11 +80,29 @@ public record Light(LightKind kind, float directionX, float directionY, float di
         innerAngleDegrees = Math.min(clampAngle(innerAngleDegrees), outerAngleDegrees);
     }
 
+    /** A light that stands in the world, which is what a file's lamps do. */
+    public Light(LightKind kind, float directionX, float directionY, float directionZ, float positionX,
+            float positionY, float positionZ, float red, float green, float blue, float range,
+            float innerAngleDegrees, float outerAngleDegrees) {
+        this(kind, directionX, directionY, directionZ, positionX, positionY, positionZ, red, green, blue,
+                range, innerAngleDegrees, outerAngleDegrees, false);
+    }
+
     /** Light from infinitely far away, in the direction that points towards its source. */
     public static Light directional(float towardsLightX, float towardsLightY, float towardsLightZ,
             float red, float green, float blue) {
         return new Light(LightKind.DIRECTIONAL, towardsLightX, towardsLightY, towardsLightZ,
                 0.0f, 0.0f, 0.0f, red, green, blue, 0.0f, 0.0f, 180.0f);
+    }
+
+    /**
+     * Light from infinitely far away that rides with the camera: the direction is the way it points
+     * when the camera looks straight ahead, and it is turned with the view from then on.
+     */
+    public static Light headMountedDirectional(float towardsLightX, float towardsLightY,
+            float towardsLightZ, float red, float green, float blue) {
+        return new Light(LightKind.DIRECTIONAL, towardsLightX, towardsLightY, towardsLightZ,
+                0.0f, 0.0f, 0.0f, red, green, blue, 0.0f, 0.0f, 180.0f, true);
     }
 
     /** Light from a point, spreading in every direction, faded out at {@code range}. */
@@ -100,6 +131,12 @@ public record Light(LightKind kind, float directionX, float directionY, float di
     /** Whether this light has a position the renderer should measure a distance from. */
     public boolean isLocal() {
         return kind.isLocal();
+    }
+
+    /** The same light, with the camera-riding flag set as asked. */
+    public Light withHeadMounted(boolean value) {
+        return new Light(kind, directionX, directionY, directionZ, positionX, positionY, positionZ,
+                red, green, blue, range, innerAngleDegrees, outerAngleDegrees, value);
     }
 
     private static float clampColour(float value) {

@@ -96,7 +96,7 @@ class GizmoGeometryTest {
     void theShaftIsDrawnThinnerThanTheAreaThatGrabsIt() {
         float weltProPixel = 0.05f;
         GizmoLayout full = GizmoLayout.forSelection(PART, InteractionMode.TRANSLATE,
-                GizmoLayout.laengeFuer(weltProPixel, 620, PART));
+                GizmoLayout.laengeFuer(weltProPixel, 620));
         GizmoHandle arrow = full.handles().get(0);
 
         GizmoLayout layout = new GizmoLayout(InteractionMode.TRANSLATE, full.centerX(), full.centerY(),
@@ -123,7 +123,7 @@ class GizmoGeometryTest {
     void anArrowIsAThinShaftWithAClearlyWiderHeadOnScreen() {
         float weltProPixel = 0.05f;
         GizmoLayout full = GizmoLayout.forSelection(PART, InteractionMode.TRANSLATE,
-                GizmoLayout.laengeFuer(weltProPixel, 620, PART));
+                GizmoLayout.laengeFuer(weltProPixel, 620));
         GizmoHandle arrow = full.handles().get(0);
 
         GizmoLayout layout = new GizmoLayout(InteractionMode.TRANSLATE, full.centerX(), full.centerY(),

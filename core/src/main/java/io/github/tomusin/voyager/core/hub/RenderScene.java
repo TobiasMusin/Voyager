@@ -68,6 +68,8 @@ public final class RenderScene {
             LIGHTS,
             /** A {@link RenderScene#setMaterial material override} was set or cleared. */
             MATERIAL,
+            /** A {@link RenderScene#setShading shading override} was set or cleared. */
+            SHADING,
             /** {@link RenderScene#setInteractionMode what a drag on the canvas does} changed. */
             INTERACTION_MODE,
             /** The whole scene draws with different edges: {@link RenderScene#sampleCount()} changed. */
@@ -166,6 +168,16 @@ public final class RenderScene {
 
     /** The largest {@link #setMaxLights(int)} accepts. The shader's arrays are this size. */
     public static final int MAX_EVALUATED_LIGHTS = 16;
+
+    /**
+     * The multiplier on whatever ambient the file authored, until a host says otherwise.
+     *
+     * <p>One means the file's ambient is the whole ambient floor, which is what a scene that never
+     * mentions it has always had. A host reproducing a renderer that scaled the material ambient by
+     * its own global ambient asks for that factor instead — such a renderer lit a part with a global
+     * with a global ambient of 0.2 multiplied into each part's own.</p>
+     */
+    public static final float DEFAULT_GLOBAL_AMBIENT = 1.0f;
 
     /**
      * Samples per pixel a scene asks for until a host says otherwise.
@@ -285,6 +297,12 @@ public final class RenderScene {
     private int maxLights = DEFAULT_MAX_LIGHTS;
 
     /**
+     * Extra ambient the host asks the renderer to add over the file's own, as a multiplier.
+     * One leaves the authored ambient alone.
+     */
+    private float globalAmbient = DEFAULT_GLOBAL_AMBIENT;
+
+    /**
      * Samples per pixel every surface drawing this scene should ask its driver for.
      *
      * <p>A request, not a promise: {@code GL_MAX_SAMPLES} has the final say, and a surface that cannot
@@ -304,6 +322,18 @@ public final class RenderScene {
      * appears in a patch written back to the file.</p>
      */
     private Map<RenderSceneNode, NodeMaterial> materialOverrides = Map.of();
+
+    /**
+     * How the host said the parts reflect light, empty while every part still reflects the way its file
+     * authored.
+     *
+     * <p>A separate map from {@link #materialOverrides} rather than one record holding both, because the
+     * two are set independently: recolouring a part must not decide how glossy it is, and a material
+     * library that ships a diffuse colour with no specular data has nothing to say about the exponent.
+     * Like a colour, this is how a thing looks rather than where it sits, so it is not an edit: it
+     * survives "reset the parts" and is never written back to the file.</p>
+     */
+    private Map<RenderSceneNode, NodeShading> shadingOverrides = Map.of();
 
     /**
      * The elements an explosion is currently spread out, empty while nothing is exploded.
@@ -2274,6 +2304,42 @@ public final class RenderScene {
         notifyListeners(new Change(Change.Kind.LIGHTS, null));
     }
 
+    /**
+     * The multiplier on the ambient every part authored, which is how a host raises the floor of the
+     * whole picture without touching a single material.
+     *
+     * <p>One by default: a scene that never asks for a global ambient is lit exactly as it was before
+     * the idea existed. See {@link #setGlobalAmbient(float)}.</p>
+     */
+    public synchronized float globalAmbient() {
+        return globalAmbient;
+    }
+
+    /**
+     * Says how much ambient the renderer adds over each part's own, and tells the listeners.
+     *
+     * <p>The number scales the file's ambient rather than replacing it, so a part authored with a
+     * floor of 0.2 sits at 0.2 under the default and at 0.04 if a host asks for 0.2. A host
+     * reproducing a renderer whose global ambient was 0.2 asks for 0.2 and leaves the materials
+     * alone; the two multiply, which is what that renderer did with its own material ambient.</p>
+     *
+     * @param globalAmbient the multiplier; 0 removes the authored floor entirely, and anything above
+     *                      one washes the picture out, which is the host's business rather than a
+     *                      value to be clamped away
+     * @throws IllegalArgumentException if the number is not finite or is negative
+     */
+    public synchronized void setGlobalAmbient(float globalAmbient) {
+        if (!Float.isFinite(globalAmbient) || globalAmbient < 0.0f) {
+            throw new IllegalArgumentException("global ambient must be a finite number of at least 0, was "
+                    + globalAmbient);
+        }
+        if (globalAmbient == this.globalAmbient) {
+            return;
+        }
+        this.globalAmbient = globalAmbient;
+        notifyListeners(new Change(Change.Kind.LIGHTS, null));
+    }
+
     /** How many of {@link #lights()} a frame evaluates. Between 0 and {@link #MAX_EVALUATED_LIGHTS}. */
     public synchronized int maxLights() {
         return maxLights;
@@ -2344,15 +2410,91 @@ public final class RenderScene {
     }
 
     /**
-     * How this node's geometry reflects light.
+     * How this node's geometry reflects light: the host's override if there is one, otherwise the file's.
      *
      * <p>The matching accessor for {@link #materialFor(RenderSceneNode)}, and the one a renderer should
-     * use. There is no override layer for it: a host repaints parts but does not decide how glossy
-     * they are, so what the file authored is what is drawn. Keeping the accessor anyway means a renderer
-     * asks the scene for everything it draws, and an override can be added later without touching one.</p>
+     * use. A file's authored reflection is the honest answer for a viewer that only reads files, but a
+     * host that owns a material library — a host whose parts carry a Gouraud response
+     * with its own specular colour and exponent — has to be able to say so, or every part in the picture
+     * is drawn with Voyager's made-up gloss and the scene stops resembling the workspace it came
      */
     public synchronized NodeShading shadingFor(RenderSceneNode node) {
-        return node.shading();
+        NodeShading override = shadingOverrides.get(node);
+        return override != null ? override : node.shading();
+    }
+
+    /**
+     * Says how one node's surface reflects light, and tells the listeners.
+     *
+     * <p>Travels no further than the node named, exactly as a colour does: a library that answers for an
+     * assembly's children individually would be overwritten by a host that answered for the assembly.</p>
+     *
+     * @throws NullPointerException     if either argument is null
+     * @throws IllegalArgumentException if {@code node} belongs to another scene
+     */
+    public synchronized void setShading(RenderSceneNode node, NodeShading shading) {
+        setShading(java.util.List.of(node), shading);
+    }
+
+    /**
+     * Says how several nodes' surfaces reflect light, and tells the listeners <b>once</b>.
+     *
+     * <p>Passing {@link NodeShading#DEFAULT} is not the same as clearing: it pins the nodes to that
+     * response, so a later clear still leaves them at Voyager's default rather than returning what the
+     * file authored. Use {@link #clearShading(RenderSceneNode)} for that.</p>
+     *
+     * @param nodes   the nodes to answer for; every element must belong to this scene
+     * @param shading the reflection to draw with
+     * @throws NullPointerException     if either argument, or any element of {@code nodes}, is null
+     * @throws IllegalArgumentException if any node belongs to another scene
+     */
+    public synchronized void setShading(Collection<? extends RenderSceneNode> nodes, NodeShading shading) {
+        Objects.requireNonNull(nodes, "nodes");
+        Objects.requireNonNull(shading, "shading");
+        RenderSceneNode[] targets = nodes.toArray(new RenderSceneNode[0]);
+        for (RenderSceneNode node : targets) {
+            requireOwnedByThisScene(node);
+        }
+        Map<RenderSceneNode, NodeShading> next = new LinkedHashMap<>(shadingOverrides);
+        for (RenderSceneNode node : targets) {
+            next.put(node, shading);
+        }
+        if (next.equals(shadingOverrides)) {
+            return;
+        }
+        shadingOverrides = Collections.unmodifiableMap(next);
+        notifyListeners(new Change(Change.Kind.SHADING, targets.length == 1 ? targets[0] : null));
+    }
+
+    /**
+     * Lets the file's own reflection back in for one node, and tells the listeners.
+     *
+     * <p>Does nothing when the node was never overridden, and announces nothing either, so a host can
+     * offer "reset material" on any row without checking first.</p>
+     */
+    public synchronized void clearShading(RenderSceneNode node) {
+        Objects.requireNonNull(node, "node");
+        if (!shadingOverrides.containsKey(node)) {
+            return;
+        }
+        Map<RenderSceneNode, NodeShading> next = new LinkedHashMap<>(shadingOverrides);
+        next.remove(node);
+        shadingOverrides = Map.copyOf(next);
+        notifyListeners(new Change(Change.Kind.SHADING, node));
+    }
+
+    /** Drops every shading override, so the whole scene reflects the way its files authored. */
+    public synchronized void clearAllShadings() {
+        if (shadingOverrides.isEmpty()) {
+            return;
+        }
+        shadingOverrides = Map.of();
+        notifyListeners(new Change(Change.Kind.SHADING, null));
+    }
+
+    /** How many nodes currently reflect something other than what their files authored. */
+    public synchronized int shadingOverrideCount() {
+        return shadingOverrides.size();
     }
 
     /**

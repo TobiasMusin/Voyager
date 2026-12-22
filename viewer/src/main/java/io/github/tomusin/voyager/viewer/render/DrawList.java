@@ -39,26 +39,38 @@ import java.util.Set;
  * @param sizeZ   the box's size along z
  * @param lights  the lights this frame evaluates, at most {@code RenderScene.maxLights()} of them;
  *                empty means the renderer's built-in studio look
+ * @param globalAmbient the multiplier on each entry's authored ambient; 1 leaves it alone
  */
 public record DrawList(List<Entry> entries, float centerX, float centerY, float centerZ, float extent,
-        float sizeX, float sizeY, float sizeZ, List<Light> lights) {
+        float sizeX, float sizeY, float sizeZ, List<Light> lights, float globalAmbient) {
 
     /**
      * A list framed on a box as wide as it is tall, for callers that measured only the longest side.
      * {@link Camera#fitAll} then fits a sphere rather than the part, which is safe but leaves margin.
      */
     public DrawList(List<Entry> entries, float centerX, float centerY, float centerZ, float extent) {
-        this(entries, centerX, centerY, centerZ, extent, extent, extent, extent, List.of());
+        this(entries, centerX, centerY, centerZ, extent, extent, extent, extent, List.of(),
+                RenderScene.DEFAULT_GLOBAL_AMBIENT);
     }
 
     /** A list with no registered lights, which is what a scene that defines none asks for. */
     public DrawList(List<Entry> entries, float centerX, float centerY, float centerZ, float extent,
             float sizeX, float sizeY, float sizeZ) {
-        this(entries, centerX, centerY, centerZ, extent, sizeX, sizeY, sizeZ, List.of());
+        this(entries, centerX, centerY, centerZ, extent, sizeX, sizeY, sizeZ, List.of(),
+                RenderScene.DEFAULT_GLOBAL_AMBIENT);
+    }
+
+    /** A list drawn under lights, leaving the file's ambient alone. */
+    public DrawList(List<Entry> entries, float centerX, float centerY, float centerZ, float extent,
+            float sizeX, float sizeY, float sizeZ, List<Light> lights) {
+        this(entries, centerX, centerY, centerZ, extent, sizeX, sizeY, sizeZ, lights,
+                RenderScene.DEFAULT_GLOBAL_AMBIENT);
     }
 
     public DrawList {
         lights = lights == null ? List.of() : List.copyOf(lights);
+        globalAmbient = Float.isFinite(globalAmbient) && globalAmbient >= 0.0f ? globalAmbient
+                : RenderScene.DEFAULT_GLOBAL_AMBIENT;
     }
 
     /**
@@ -146,7 +158,8 @@ public record DrawList(List<Entry> entries, float centerX, float centerY, float 
         return new DrawList(frame.entries(), frame.centerX(), frame.centerY(), frame.centerZ(),
                 frame.extent(), frame.sizeX(), frame.sizeY(), frame.sizeZ(),
                 chooseLights(scene.lights(), scene.maxLights(), frame.centerX(), frame.centerY(),
-                        frame.centerZ()));
+                        frame.centerZ()),
+                scene.globalAmbient());
     }
 
     /** Assembles a draw list from entries the caller assembled by hand. */
@@ -311,6 +324,47 @@ public record DrawList(List<Entry> entries, float centerX, float centerY, float 
 
         public boolean isEmpty() {
             return empty;
+        }
+
+        /** Forget every vertex, so the box can be filled with the next node's geometry. */
+        public void clear() {
+            minX = Float.MAX_VALUE;
+            minY = Float.MAX_VALUE;
+            minZ = Float.MAX_VALUE;
+            maxX = -Float.MAX_VALUE;
+            maxY = -Float.MAX_VALUE;
+            maxZ = -Float.MAX_VALUE;
+            empty = true;
+        }
+
+        /** Smallest x. {@code Float.MAX_VALUE} for an empty box. */
+        public float minX() {
+            return minX;
+        }
+
+        /** Smallest y. {@code Float.MAX_VALUE} for an empty box. */
+        public float minY() {
+            return minY;
+        }
+
+        /** Smallest z. {@code Float.MAX_VALUE} for an empty box. */
+        public float minZ() {
+            return minZ;
+        }
+
+        /** Largest x. {@code -Float.MAX_VALUE} for an empty box. */
+        public float maxX() {
+            return maxX;
+        }
+
+        /** Largest y. {@code -Float.MAX_VALUE} for an empty box. */
+        public float maxY() {
+            return maxY;
+        }
+
+        /** Largest z. {@code -Float.MAX_VALUE} for an empty box. */
+        public float maxZ() {
+            return maxZ;
         }
 
         public float centerX() {

@@ -14,10 +14,17 @@ import java.util.Objects;
  * und zeigen in die Achsen der Szene — die Kamera-Drehung bewegt sie also von selbst mit, ohne dass
  * das Gizmo eine eigene Orientierung kennt.</p>
  *
- * <p>Die Länge ist absichtlich von der Bildschirmdarstellung abhängig: {@link #laenge()} wächst mit
- * der Größe der Auswahl, hat aber eine Untergrenze, damit eine kleine Auswahl im Modell trotzdem
- * greifbare Griffe bekommt. {@link #laengeFuer(float, int, BoundingBox)} berechnet sie aus den
- * Welt-Einheiten pro Pixel der Kamera.</p>
+ * <p>Die Länge ist eine Bildschirmlänge, keine Modellänge: {@link #laenge()} folgt der Kamera, damit
+ * ein Griff immer gleich groß auf dem Bildschirm erscheint, egal wie groß die Auswahl ist und wie nah
+ * man herangezoomt hat. {@link #laengeFuer(float, int)} rechnet die gewünschte Pixelzahl in
+ * Szenemaßeinheiten um.</p>
+ *
+ * <p>Der Mittelpunkt sitzt in der Mitte der Begrenzung der Auswahl. Das ist absichtlich derselbe
+ * Punkt wie der Angelpunkt einer Skala in {@link io.github.tomusin.voyager.core.hub.RenderScene}: ein
+ * Griff, der woanders gezeichnet würde als die Auswahl gestreckt wird, lässt sich nicht vorhersagbar
+ * ziehen. Die Mitte der Begrenzung liegt außerdem immer innerhalb der Auswahl, während die Ursprünge
+ * der Knoten in einer CAD-Datei oft beim Weltursprung der Datei liegen und die Griffe dann weit neben
+ * dem Teil erschiene.</p>
  *
  * @param mode    Interaktionsmodus, aus dem das Gizmo gebaut wurde
  * @param centerX x-Koordinate der Griffmitten
@@ -34,11 +41,11 @@ public record GizmoLayout(
         float laenge,
         List<GizmoHandle> handles) {
 
-    /** Anteil der Bildschirmdiagonalen, den ein Griff mindestens bedecken soll. */
+    /** Länge eines Griffes in Pixeln, die er auf dem Bildschirm füllen soll. */
     private static final float GEWUENSCHTE_PIXEL = 64.0f;
 
-    /** Anteil an der Auswahl-Diagonalen, den ein Griff mindestens haben soll. */
-    private static final float MINDESTANTAIL_DER_AUSWAHL = 0.45f;
+    /** Anteil der kürzeren Bildschirmseite, den ein Griff nie überschreiten darf. */
+    private static final float MAXANTEIL_DER_SEITE = 0.4f;
 
     public GizmoLayout {
         Objects.requireNonNull(mode, "mode");
@@ -74,26 +81,23 @@ public record GizmoLayout(
     /**
      * Die Länge, die ein Griff haben soll, damit er auf dem Bildschirm gut zu treffen ist.
      *
-     * <p>Zwei Grenzen, keine dritte: ein Griff soll etwa {@value #GEWUENSCHTE_PIXEL} Pixel auf dem
-     * Bildschirm füllen, und er soll nie kleiner sein als ein erheblicher Teil der Auswahl, damit man
-     * ihn sieht, wenn die Auswahl fast den ganzen Ausschnitt ausfüllt. Nach oben wird nicht begrenzt —
-     * wer ganz nah an ein kleines Teil heranzoomt, soll weiterhin Griffe in derselben Bildschirmgröße
-     * bekommen, sonst ließen sie sich nicht mehr treffen.</p>
+     * <p>Ein Griff füllt immer etwa {@value #GEWUENSCHTE_PIXEL} Pixel, unabhängig von der Größe der
+     * Auswahl. Eine Untergrenze aus der Auswahl — wie groß das Teil auch ist — war der Fehler, den das
+     * ersetzt: sie macht die Griffe um so größer, je größer das Teil ist, und ein großes Teil im
+     * selben Ausschnitt bekommt dann Pfeile, die über den ganzen Bildschirm reichen. Nach oben nur durch
+     * die Bildschirmseite begrenzt, damit ein Gizmo in einem sehr kleinen Ausschnitt nicht die halbe
+     * Ansicht zerkratzt.</p>
      *
      * @param worldUnitsPerPixel Welt-Einheiten pro Pixel der aktuellen Kamera
      * @param viewportHeightPx   Höhe des Bildschirmausschnitts in Pixeln
-     * @param bounds             Begrenzung der Auswahl
-     * @return eine Länge, die weder zu klein noch ungreifbar ist
+     * @return die Länge in Szenemaßeinheiten, oder {@code 0}, wenn es keinen Ausschnitt gibt
      */
-    public static float laengeFuer(float worldUnitsPerPixel, int viewportHeightPx, BoundingBox bounds) {
+    public static float laengeFuer(float worldUnitsPerPixel, int viewportHeightPx) {
         if (!(worldUnitsPerPixel > 0.0f) || viewportHeightPx <= 0) {
             return 0.0f;
         }
-        float gewuenscht = worldUnitsPerPixel * GEWUENSCHTE_PIXEL;
-        if (bounds == null || !bounds.isValid()) {
-            return gewuenscht;
-        }
-        return Math.max(gewuenscht, bounds.extent() * MINDESTANTAIL_DER_AUSWAHL);
+        float pixel = Math.min(GEWUENSCHTE_PIXEL, viewportHeightPx * MAXANTEIL_DER_SEITE);
+        return worldUnitsPerPixel * pixel;
     }
 
     private static List<GizmoHandle> translateHandles(float cx, float cy, float cz, float laenge, float radius) {

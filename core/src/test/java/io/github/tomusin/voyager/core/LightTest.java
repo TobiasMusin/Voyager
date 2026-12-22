@@ -72,6 +72,28 @@ class LightTest {
     }
 
     @Test
+    void aHeadMountedLightRidesWithTheCameraRatherThanStandingInTheWorld() {
+        Light worldFixed = Light.directional(-1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+        assertFalse(worldFixed.headMounted(), "a light is fixed to the world unless a host says otherwise");
+
+        Light head = Light.headMountedDirectional(-1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+        assertTrue(head.headMounted());
+        assertEquals(worldFixed.directionX(), head.directionX(), 1e-6f,
+                "riding with the camera must not change the direction the host gave");
+        assertEquals(worldFixed.red(), head.red(), 1e-6f);
+
+        Light turned = worldFixed.withHeadMounted(true);
+        assertTrue(turned.headMounted());
+        assertEquals(head.directionX(), turned.directionX(), 1e-6f);
+        assertEquals(head.directionY(), turned.directionY(), 1e-6f);
+        assertEquals(head.directionZ(), turned.directionZ(), 1e-6f);
+
+        Light back = head.withHeadMounted(false);
+        assertFalse(back.headMounted());
+        assertEquals(head.directionX(), back.directionX(), 1e-6f);
+    }
+
+    @Test
     void aSpotKeepsTheDirectionItWasGivenWhichIsTowardsTheLamp() {
         // The cone axis is stored in this type's convention, pointing back at the lamp. A file that
         // states the way the lamp shines - which is what a positional light does - is negated by the

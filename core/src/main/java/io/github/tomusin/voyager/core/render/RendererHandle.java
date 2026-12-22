@@ -345,6 +345,56 @@ public interface RendererHandle extends AutoCloseable {
     RenderSceneNode pickAt(int x, int y);
 
     /**
+     * The visible nodes whose picture overlaps a rectangle of the surface, for a rubber-band selection.
+     *
+     * <p>A marquee answers a different question than {@link #pickAt(int, int)}: a click asks what is
+     * nearest one pixel, a rectangle asks what is anywhere inside it. Nodes are therefore matched on
+     * their projected bounding box rather than on their triangles, which is what makes a rectangle drawn
+     * around a partly hidden bolt still find the bolt, and what keeps the query cheap enough to answer on
+     * every mouse move of the drag.</p>
+     *
+     * <p>Coordinates are device pixels from the surface's top-left corner, exactly as for {@link
+     * #pickAt(int, int)}, and are measured against the frame last drawn. Hidden nodes are never returned:
+     * a rectangle selects what the user can see. The nodes are the ones the draw list holds, so a group
+     * whose children are drawn is reported by its own entry when it has one.</p>
+     *
+     * <p>Returns an empty list before the first {@link #draw()}, when the rectangle is empty, and for a
+     * renderer that cannot answer it.</p>
+     */
+    default java.util.List<RenderSceneNode> nodesWithin(int x0, int y0, int x1, int y1) {
+        return nodesWithin(x0, y0, x1, y1, MarqueeScope.LEAVES);
+    }
+
+    /**
+     * The nodes a rubber band covers, at a chosen depth of the structure.
+     *
+     * <p>{@link MarqueeScope#LEAVES} reports only the parts that have no part carrying geometry below
+     * them, which is what a band pointed at one part of an assembly means; {@link MarqueeScope#GROUPS}
+     * also reports a group that has geometry of its own, and selecting such a group highlights its
+     * whole subtree. The four-argument form asks for leaves.</p>
+     */
+    default java.util.List<RenderSceneNode> nodesWithin(int x0, int y0, int x1, int y1,
+            MarqueeScope scope) {
+        return java.util.List.of();
+    }
+
+    /**
+     * Say which rubber-band rectangle the next frame paints, in device pixels from the surface's
+     * top-left corner.
+     *
+     * <p>The rectangle is decoration for the gesture, not scene state: it is never pickable, never
+     * counted by a fit, and never in a capture. A host calls this from its mouse-move handler while the
+     * band is being dragged and {@link #clearMarquee()} when the button is released. Do nothing by
+     * default, so a widget can drive the gesture against a renderer that paints nothing for it.</p>
+     */
+    default void showMarquee(int x0, int y0, int x1, int y1, boolean additive) {
+    }
+
+    /** Drop the rubber-band rectangle the last {@link #showMarquee} asked for. */
+    default void clearMarquee() {
+    }
+
+    /**
      * The gizmo handle under a pixel of the frame last drawn, or {@code null}.
      *
      * <p>A gizmo is what a move or scale mode offers to drag with: coloured arrows and squares for

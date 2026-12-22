@@ -1,5 +1,6 @@
 package io.github.tomusin.voyager.viewer.render;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -196,6 +197,38 @@ class EmbeddedRendererCaptureTest {
         }
     }
 
+    /**
+     * A capture is a picture of the part, not of the reading aids lying on top of it.
+     *
+     * <p>The gizmo has long been hidden for a capture; the ground grid was not, so a hotspot exported
+     * for a report carried the floor and, worst of all, the coloured axis bands - a red line that
+     * begins and ends in mid-air once the surrounding floor is cropped away. Turning the grid off for
+     * the capture and putting it back afterwards has to leave the window exactly as it was.</p>
+     */
+    @Test
+    void aCaptureCarriesNoGroundGridEvenWhenTheWindowShowsOne() throws Exception {
+        assumeTrue(haveContext());
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE);
+                OffscreenSurface widget = new OffscreenSurface();
+                EmbeddedRenderer renderer = new EmbeddedRenderer(RenderScene.fromSession(SceneSession.of(snapshot)),
+                        widget)) {
+            widget.resize(64, 64);
+            renderer.draw();
+            renderer.fitAll();
+            renderer.setBackgroundColor(0.05f, 0.05f, 0.05f, 1.0f);
+
+            renderer.setGroundGrid(true);
+            RenderCapture mitRaster = renderer.capture(64, 64);
+            assertTrue(renderer.groundGrid(), "the capture left the window's grid switched off");
+
+            renderer.setGroundGrid(false);
+            RenderCapture ohneRaster = renderer.capture(64, 64);
+
+            assertArrayEquals(ohneRaster.argb(), mitRaster.argb(),
+                    "the floor is in the picture the host asked for");
+        }
+    }
+
     @Test
     void repeatedCapturesOfDifferentSizesAllComeBack() throws Exception {
         assumeTrue(haveContext());
@@ -335,13 +368,13 @@ class EmbeddedRendererCaptureTest {
     }
 
     /**
-     * A capture is drawn with the sample count the scene asks for, not the count the surface it is
-     * drawn into happens to have been built with. The block fixture is used here rather than the
-     * coffee maker because its silhouette is a handful of straight lines, so the blend at an edge is
-     * unmistakable.
+     * A capture is anti-aliased even when the scene has turned multisampling off, and gets the count
+     * the scene asks for when that is more than the floor. The block fixture is used here rather than
+     * the coffee maker because its silhouette is a handful of straight lines, so the blend at an edge
+     * is unmistakable.
      */
     @Test
-    void aCaptureIsDrawnWithTheSampleCountTheSceneAsksFor() throws Exception {
+    void aCaptureIsAntiAliasedEvenWhenTheSceneHasTurnedItOff() throws Exception {
         assumeTrue(haveContext());
         Path block = Path.of("..", "core", "src", "main", "resources", "example_block_jt10.3.jt")
                 .toAbsolutePath().normalize();
@@ -354,14 +387,17 @@ class EmbeddedRendererCaptureTest {
             renderer.draw();
             renderer.fitAll();
             renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 0.0f);
+            assumeTrue(OffscreenSurface.clampSamples(4) > 0, "this driver offers no multisampling");
 
             renderer.scene().setSampleCount(0);
-            int withoutAntiAliasing = blendedPixels(renderer.capture(128, 128));
+            int atTheFloor = blendedPixels(renderer.capture(128, 128));
             renderer.scene().setSampleCount(8);
-            int withAntiAliasing = blendedPixels(renderer.capture(128, 128));
+            int askedForEight = blendedPixels(renderer.capture(128, 128));
 
-            assertTrue(withAntiAliasing > withoutAntiAliasing,
-                    "8x gave " + withAntiAliasing + " blended edge pixels, 0x gave " + withoutAntiAliasing);
+            assertTrue(atTheFloor > 0,
+                    "a scene with multisampling off produced no blended edge pixels at all");
+            assertTrue(askedForEight >= atTheFloor,
+                    "8x gave " + askedForEight + " blended edge pixels, the floor gave " + atTheFloor);
         }
     }
 
