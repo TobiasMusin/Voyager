@@ -103,7 +103,7 @@ class SceneControlsPanelGroundGridTest {
 
     private static Button gridTick(SceneControlsPanel panel) {
         for (Control child : panel.getChildren()) {
-            if (child instanceof Button button && "Ground grid".equals(button.getText())) {
+            if (child instanceof Button button && "Grid".equals(SceneControlsPanel.nameOf(button))) {
                 return button;
             }
         }

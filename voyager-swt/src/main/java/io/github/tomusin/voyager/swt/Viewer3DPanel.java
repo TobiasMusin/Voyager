@@ -1,5 +1,7 @@
 package io.github.tomusin.voyager.swt;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.ServiceLoader;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -10,6 +12,7 @@ import org.eclipse.swt.events.MouseListener;
 import org.eclipse.swt.events.MouseMoveListener;
 import org.eclipse.swt.events.MouseWheelListener;
 import org.eclipse.swt.events.PaintEvent;
+import org.eclipse.swt.graphics.Cursor;
 import org.eclipse.swt.graphics.Rectangle;
 import org.eclipse.swt.widgets.Canvas;
 import org.eclipse.swt.widgets.Composite;
@@ -22,6 +25,7 @@ import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.render.CameraPose;
 import io.github.tomusin.voyager.core.render.FramingMode;
+import io.github.tomusin.voyager.core.render.MarqueeScope;
 import io.github.tomusin.voyager.core.render.OrbitPose;
 import io.github.tomusin.voyager.core.render.Projection;
 import io.github.tomusin.voyager.core.render.RenderCapture;
@@ -165,6 +169,39 @@ public final class Viewer3DPanel extends Canvas
      */
     private boolean groundGrid;
     /**
+     * Whether a left drag over empty picture draws a rubber band that selects what is inside it.
+     *
+     * <p>Mirrored here for the same reason the grid is: the wish can arrive before the widget has a GL
+     * context, and it belongs to the view rather than to a scene. Off by default because a left drag is
+     * the orbit gesture, and a user who has not asked for box select would have their camera taken away
+     * from them.</p>
+     */
+    private boolean marqueeSelecting;
+    /**
+     * True while a band is being dragged, so the same drag is not also read as an orbit.
+     *
+     * <p>The start of the drag is {@link #pressX} and {@link #pressY}, which every press already
+     * records.</p>
+     */
+    private boolean marqueeDrag;
+    /**
+     * How far up the structure a band reaches, leaves only until the host says otherwise.
+     *
+     * <p>Mirrored here for the same reason box select itself is: the wish can arrive before the widget
+     * has a GL context. Rings the difference between "the parts I drew the band around" and "the
+     * assembly one of those parts happens to head" — see {@link MarqueeScope}.</p>
+     */
+    private MarqueeScope marqueeScope = MarqueeScope.LEAVES;
+    /**
+     * The cross drawn over the canvas while box select is armed, or {@code null} while it is not.
+     *
+     * <p>A left drag means something different while box select is on, and a cursor that still looks
+     * like the orbit cursor promises a rotate the drag will not deliver. SWT's stock cross is the same
+     * shape Blender uses, so it needs no artwork of its own; it is created on demand because a cursor
+     * belongs to a display and the panel may never be shown.</p>
+     */
+    private Cursor marqueeCursor;
+    /**
      * Whether manipulating a part keeps the view exactly as it is, true until the host says otherwise.
      *
      * <p>Mirrored here for the same reason the grid is: the wish can arrive before the widget has a GL
@@ -226,6 +263,14 @@ public final class Viewer3DPanel extends Canvas
      * asked for, and echoing it back invites a wiring that calls itself.</p>
      */
     private Consumer<Boolean> groundGridWatcher;
+    /**
+     * Whom to tell when the {@code b} key changed box select, or {@code null} while no host cares.
+     *
+     * <p>Same reason as {@link #groundGridWatcher}: box select belongs to the view rather than to a
+     * scene, so nothing announces it when a key flips it, and a toolbar button left showing the value
+     * from before the key is worse than no key. Only the key path reports.</p>
+     */
+    private Consumer<Boolean> marqueeWatcher;
     /**
      * Whom to tell when the context menu changed the camera hold, or {@code null} while no host cares.
      *
@@ -578,6 +623,90 @@ public final class Viewer3DPanel extends Canvas
     }
 
     /**
+     * Turn box select on or off.
+     *
+     * <p>While it is on, a left drag draws a rubber band and selects every visible part whose picture
+     * falls inside it; the drag is no longer an orbit. A press that is not moved is still a click, so
+     * switching box select on does not take clicking away. Holding Ctrl while releasing adds the parts
+     * found to the group instead of replacing it.</p>
+     *
+     * <p>Off by default. The wish is remembered by the widget, so asking before the widget has been
+     * shown, or before a scene swap, still takes effect. While it is on, the canvas shows a cross
+     * instead of the arrow, so the mode is visible before the drag gives it away.</p>
+     */
+    public void setMarqueeSelecting(boolean enabled) {
+        marqueeSelecting = enabled;
+        if (!enabled && marqueeDrag) {
+            marqueeDrag = false;
+            if (renderer != null) {
+                renderer.clearMarquee();
+                requestRedraw();
+            }
+        }
+        showMarqueeCursor(enabled);
+    }
+
+    /** Whether a left drag over empty picture draws a selection band. */
+    public boolean marqueeSelecting() {
+        return marqueeSelecting;
+    }
+
+    /**
+     * Say how far up the structure a band reaches.
+     *
+     * <p>{@link MarqueeScope#LEAVES} (the default) reports only the parts that have no part carrying
+     * geometry below them, which is what a band pointed at one part of an assembly means.
+     * {@link MarqueeScope#GROUPS} also reports a group that has geometry of its own, and selecting such
+     * a group highlights its whole subtree.</p>
+     */
+    public void setMarqueeScope(MarqueeScope scope) {
+        marqueeScope = scope == null ? MarqueeScope.LEAVES : scope;
+    }
+
+    /** How far up the structure a band reaches. */
+    public MarqueeScope marqueeScope() {
+        return marqueeScope;
+    }
+
+    /**
+     * Put the cross on the canvas while box select is armed, and take it off again.
+     *
+     * <p>The cursor is the only thing that tells a user a left drag will no longer rotate the camera,
+     * so it has to follow the mode rather than the mouse. The stock cross is used because it is the
+     * shape every tool of this kind uses and needs no artwork to maintain.</p>
+     */
+    private void showMarqueeCursor(boolean enabled) {
+        if (isDisposed()) {
+            return;
+        }
+        if (enabled) {
+            if (marqueeCursor == null) {
+                marqueeCursor = new Cursor(getDisplay(), SWT.CURSOR_CROSS);
+            }
+            setCursor(marqueeCursor);
+        } else {
+            setCursor(null);
+            if (marqueeCursor != null) {
+                marqueeCursor.dispose();
+                marqueeCursor = null;
+            }
+        }
+    }
+
+    /**
+     * Whom to call when a key press changes box select.
+     *
+     * <p>The {@code b} key flips it without going through a host, and a toolbar button that keeps
+     * showing the value from before the key lies about what the mouse would do. A host that only ever
+     * calls {@link #setMarqueeSelecting(boolean)} needs nothing here.</p>
+     *
+     * @param listener receives the new state on the UI thread, {@code null} to stop listening
+     */
+    public void setMarqueeListener(Consumer<Boolean> listener) {
+        marqueeWatcher = listener;
+    }
+
+    /**
      * Say what each frame is cleared to, alpha included.
      *
      * <p>Components are in [0,1]; see
@@ -726,10 +855,17 @@ public final class Viewer3DPanel extends Canvas
     }
 
     /**
-     * Moves in until the scene fills the viewport, keeping the current orientation.
+     * Moves in until the geometry that is switched on fills the viewport, keeping the current
+     * orientation.
      *
      * <p>Useful on its own, and doubly so as a diagnostic: a part that draws as a dot in the middle
      * of the widget is invisible at the default zoom and unmistakable after a fit.</p>
+     *
+     * <p>Despite the name, hidden parts are left out of the measurement. A user pressing "Fit all"
+     * wants the part they are looking at made big, and an assembly normally carries hardware that was
+     * switched off in the tree; framing that too leaves the visible part a thumbnail. {@link
+     * io.github.tomusin.voyager.core.render.RendererHandle#fitAll()} still measures the whole loaded
+     * scene for a host that wants that, and {@link #fitVisible()} is the same fit as this one.</p>
      *
      * <p>A frame is drawn first, because a fit is measured against the viewport of the frame last
      * drawn and that frame can be years old: a widget that has been laid out, split or resized since
@@ -739,7 +875,11 @@ public final class Viewer3DPanel extends Canvas
      */
     public void fitAll() {
         if (drawNow()) {
-            renderer.fitAll();
+            // "Fit all" is what a user presses when the part is too small, and the part is whatever is
+            // switched on. An assembly usually carries far more than is shown, so measuring the whole
+            // loaded scene leaves a thumbnail in the middle of the canvas; the renderer's whole-scene
+            // fit stays available for hosts that want that, but here it frames the visible geometry.
+            renderer.fitVisible();
             requestRedraw();
         }
     }
@@ -783,10 +923,13 @@ public final class Viewer3DPanel extends Canvas
      * orientation.
      *
      * <p>An assembly usually carries more than is shown: hidden hardware, alternative hierarchies,
-     * parts switched off in the tree. {@link #fitAll()} sizes the view for all of it, which leaves the
-     * part the user is looking at as a thumbnail in the middle of the widget. This is the fit for a
-     * part that has been switched on by itself, and it is what a host wants when it asks to see the
-     * part it just loaded. With nothing switched on it behaves like {@link #fitAll()}.</p>
+     * parts switched off in the tree. Framing all of that leaves the part the user is looking at as a
+     * thumbnail in the middle of the widget, so this is the fit for a part that has been switched on by
+     * itself, and it is what a host wants when it asks to see the part it just loaded. With nothing
+     * switched on it behaves like {@link #fitAll()}.</p>
+     *
+     * <p>{@link #fitAll()} asks for this same fit, so the two only differ in name: one reads as a
+     * toolbar button, the other as a host's "show me what I loaded".</p>
      *
      * <p>Like the other fits, this draws a frame first so the fit measures the canvas that is actually
      * on screen.</p>
@@ -1006,8 +1149,7 @@ public final class Viewer3DPanel extends Canvas
         dragButton = event.button;
         dragModifiers = event.stateMask;
         dragHandle = grabHandle(event);
-        if (event.button == BUTTON_MENU) {
-            // The menu opens on the press, as every native menu does, so it is already up while the
+        if (event.button == BUTTON_MENU) {            // The menu opens on the press, as every native menu does, so it is already up while the
             // button is still down. Nothing else is armed: the right button pans on a drag, and a pan
             // that also opened a menu would be unreadable, so the menu takes the press only when the
             // cursor was not already over a gizmo handle.
@@ -1016,6 +1158,13 @@ public final class Viewer3DPanel extends Canvas
             if (dragHandle == null) {
                 contextMenu().setVisible(true);
             }
+        } else if (event.button == BUTTON_ORBIT && marqueeSelecting && dragHandle == null
+                && (event.stateMask & MOVE_MODIFIER) == 0) {
+            // Box select is armed on the press rather than on the first move, so the band starts exactly
+            // where the cursor landed. Whether the drag ends up being a band or a click is settled on
+            // release by the same distance the orbit path uses, which keeps the two gestures honest
+            // about the same movement.
+            marqueeDrag = true;
         }
     }
 
@@ -1033,6 +1182,18 @@ public final class Viewer3DPanel extends Canvas
         dragModifiers = 0;
         if (renderer == null || event.button != BUTTON_ORBIT) {
             return; // only a left release can pick
+        }
+        if (marqueeDrag) {
+            marqueeDrag = false;
+            renderer.clearMarquee();
+            if (Math.hypot(event.x - pressX, event.y - pressY) > CLICK_TOLERANCE_PX) {
+                applyMarquee(event);
+                requestRedraw();
+                return; // a band is never also a click
+            }
+            // Barely any movement, so the press was a click after all and box select stays honest about
+            // it: the part under the cursor is picked exactly as it would be with the mode off.
+            requestRedraw();
         }
         if (Math.hypot(event.x - pressX, event.y - pressY) > CLICK_TOLERANCE_PX) {
             return; // the drag was a camera move or a part move, not a click
@@ -1067,6 +1228,18 @@ public final class Viewer3DPanel extends Canvas
         }
         float dx = (float) (event.x - lastX) * surfaceScaleX();
         float dy = (float) (event.y - lastY) * surfaceScaleY();
+        if (marqueeDrag && dragHandle == null) {
+            // The band is decoration, so it is handed to the renderer in device pixels and the camera is
+            // left exactly where it was. Nothing is selected yet: the parts are only asked for once the
+            // button is released, which is what lets a user drag the rectangle out and look at it.
+            int[] from = toDevicePixels(pressX, pressY);
+            int[] to = toDevicePixels(event.x, event.y);
+            renderer.showMarquee(from[0], from[1], to[0], to[1], (event.stateMask & SWT.CONTROL) != 0);
+            lastX = event.x;
+            lastY = event.y;
+            requestRedraw();
+            return;
+        }
         if (dragHandle != null) {
             renderer.dragGizmoBy(dragHandle, dx, dy);
         } else if (dragButton == BUTTON_PAN) {
@@ -1086,6 +1259,32 @@ public final class Viewer3DPanel extends Canvas
         lastX = event.x;
         lastY = event.y;
         requestRedraw();
+    }
+
+    /**
+     * Selects what the rubber band that was just released covers.
+     *
+     * <p>The renderer answers the question, because it is the one that knows where every part ended up
+     * on the screen, and at the depth the host asked for — see {@link #setMarqueeScope(MarqueeScope)}.
+     * Ctrl keeps what was already selected and adds the new parts to it, which is how a
+     * user builds a group out of several bands; without it the band replaces the group, as a click does.</p>
+     */
+    private void applyMarquee(MouseEvent event) {
+        int[] from = toDevicePixels(pressX, pressY);
+        int[] to = toDevicePixels(event.x, event.y);
+        List<RenderSceneNode> found = new ArrayList<>();
+        for (RenderSceneNode node : renderer.nodesWithin(from[0], from[1], to[0], to[1], marqueeScope)) {
+            if (node != null && !found.contains(node)) {
+                found.add(node);
+            }
+        }
+        if ((event.stateMask & SWT.CONTROL) != 0) {
+            for (RenderSceneNode node : found) {
+                scene.addToSelection(node);
+            }
+        } else {
+            scene.setSelection(found);
+        }
     }
 
     /**
@@ -1334,6 +1533,15 @@ public final class Viewer3DPanel extends Canvas
                     groundGridWatcher.accept(groundGrid);
                 }
             }
+            case 'b' -> {
+                // Box select is the widget's own state like the grid is, so the key goes through the
+                // setter that keeps the mirrored copy and the one path that changes it behind a host's
+                // back reports it to the toolbar.
+                setMarqueeSelecting(!marqueeSelecting);
+                if (marqueeWatcher != null) {
+                    marqueeWatcher.accept(marqueeSelecting);
+                }
+            }
             case 'r' -> resetView();
             case 'a' -> fitAll();
             case 't' -> fitSelection();
@@ -1362,6 +1570,10 @@ public final class Viewer3DPanel extends Canvas
 
     private void onDispose(Event event) {
         scene.removeListener(sceneChangeListener);
+        if (marqueeCursor != null) {
+            marqueeCursor.dispose();
+            marqueeCursor = null;
+        }
         if (contextMenu != null) {
             // SWT disposes only the menu installed with setMenu(). This one was built with
             // new Menu(this), which is how a popup over a canvas is made, so it is ours to free.

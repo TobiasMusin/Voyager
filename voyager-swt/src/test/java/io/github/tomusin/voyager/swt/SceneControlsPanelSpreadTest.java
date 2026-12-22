@@ -1,5 +1,6 @@
 package io.github.tomusin.voyager.swt;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -15,6 +16,7 @@ import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.Event;
 import org.eclipse.swt.widgets.Shell;
 import org.eclipse.swt.widgets.Slider;
+import org.eclipse.swt.widgets.Text;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,14 +28,18 @@ import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.hub.SceneSession;
 
 /**
- * When the spread slider may be dragged.
+ * When the spread menu may be used, and what the number in it is allowed to be.
  *
- * <p>A spread needs a group of at least two things to move apart. With nothing selected and the whole
- * assembly unticked there is no such group, and a drag would silently do nothing â€” so the slider is
+ * <p>A spread needs a group of at least two things to move apart. With nothing selected and "Assembly"
+ * unticked there is no such group, and opening the menu would silently do nothing — so the button is
  * greyed out instead. The opposite promise matters just as much: the moment a group becomes available,
- * by selecting something or by ticking "Whole assembly", the slider has to come back to life. That
- * second one is easy to lose, because at 0% the scene has nothing to announce and never calls the panel
- * back, so the panel has to notice the change on its own.</p>
+ * by selecting something or by ticking "Assembly", the button has to come back to life. That second one
+ * is easy to lose, because at 0% the scene has nothing to announce and never calls the panel back, so
+ * the panel has to notice the change on its own.</p>
+ *
+ * <p>The last two tests are about the number. A track can only reach its own end, and someone who wants
+ * a part two model-widths away is entitled to type it, so the field has to take a value the slider
+ * could never show and still put it into the scene.</p>
  */
 class SceneControlsPanelSpreadTest {
 
@@ -58,46 +64,45 @@ class SceneControlsPanelSpreadTest {
     }
 
     /**
-     * Nothing picked, nothing ticked: there is no group to open, so the slider says so rather than
-     * swallowing the drag.
+     * Nothing picked, nothing ticked: there is no group to open, so the button says so rather than
+     * swallowing the press.
      */
     @Test
-    void theSliderIsDisabledWhileThereIsNothingToSpread() throws IOException {
+    void theButtonIsDisabledWhileThereIsNothingToSpread() throws IOException {
         try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
             RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
             SceneControlsPanel panel = new SceneControlsPanel(shell, scene);
             shell.open();
 
-            assertFalse(slider(panel).isEnabled(),
-                    "the slider is draggable although no group is open and nothing is selected");
+            assertFalse(spreadButton(panel).isEnabled(),
+                    "the menu opens although no group is open and nothing is selected");
         }
     }
 
     /**
-     * Ticking "Whole assembly" is what creates the group. The scene cannot tell the panel about it,
-     * because a 0% spread changes nothing, so the panel has to re-enable the slider itself.
+     * Ticking "Assembly" is what creates the group. The scene cannot tell the panel about it, because a
+     * 0% spread changes nothing, so the panel has to re-enable the button itself.
      */
     @Test
-    void tickingWholeAssemblyMakesTheSliderDraggable() throws IOException {
+    void tickingAssemblyMakesTheButtonUsable() throws IOException {
         try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
             RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
             SceneControlsPanel panel = new SceneControlsPanel(shell, scene);
             shell.open();
 
-            wholeAssembly(panel).setSelection(true);
-            wholeAssembly(panel).notifyListeners(SWT.Selection, new org.eclipse.swt.widgets.Event());
+            tick(wholeAssembly(panel));
 
-            assertTrue(slider(panel).isEnabled(),
-                    "the slider stayed greyed out after the whole assembly was offered to it");
+            assertTrue(spreadButton(panel).isEnabled(),
+                    "the button stayed greyed out after the whole assembly was offered to it");
         }
     }
 
     /**
      * Selecting one element is the other way of naming a group: the panel widens it to what sits under
-     * it, so the slider has to become draggable.
+     * it, so the button has to become usable.
      */
     @Test
-    void selectingAnElementMakesTheSliderDraggable() throws IOException {
+    void selectingAnElementMakesTheButtonUsable() throws IOException {
         try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
             RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
             SceneControlsPanel panel = new SceneControlsPanel(shell, scene);
@@ -108,8 +113,60 @@ class SceneControlsPanelSpreadTest {
             scene.select(roots.get(0));
             pump();
 
-            assertTrue(slider(panel).isEnabled(),
-                    "the slider stayed greyed out although an element is selected");
+            assertTrue(spreadButton(panel).isEnabled(),
+                    "the button stayed greyed out although an element is selected");
+        }
+    }
+
+    /**
+     * The field is the part of the control with no ceiling. A track ends where it ends; a typed number
+     * has to reach the scene however far past the end of the track it sits.
+     */
+    @Test
+    void aTypedNumberBeyondTheEndOfTheTrackStillSpreads() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            SceneControlsPanel panel = new SceneControlsPanel(shell, scene);
+            shell.open();
+            tick(wholeAssembly(panel));
+            spreadButton(panel).notifyListeners(SWT.Selection, new Event());
+
+            Text field = field(panel);
+            field.setText("9000");
+            field.notifyListeners(SWT.FocusOut, new Event());
+
+            assertEquals(90.0f, scene.explosionFactor(), 0.01f, "a typed percentage never reached the scene");
+            pump();
+            Slider track = slider(panel);
+            assertTrue(track.getSelection() > track.getMaximum() / 2,
+                    "the track was left somewhere in the middle of a spread it cannot show: "
+                            + track.getSelection() + " of " + track.getMaximum());
+            assertEquals("9000", field.getText(), "the field no longer says what was typed");
+        }
+    }
+
+    /**
+     * The track and the field are two ways of naming one number, so a drag has to be readable in the
+     * field and the scene has to be readable in both.
+     */
+    @Test
+    void theTrackAndTheFieldSayTheSameNumberAsTheScene() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            SceneControlsPanel panel = new SceneControlsPanel(shell, scene);
+            shell.open();
+            tick(wholeAssembly(panel));
+            spreadButton(panel).notifyListeners(SWT.Selection, new Event());
+
+            Slider track = slider(panel);
+            track.setSelection(track.getMaximum() / 2);
+            track.notifyListeners(SWT.Selection, new Event());
+            pump();
+
+            float factor = scene.explosionFactor();
+            assertTrue(factor > 0.0f, "a drag of the track did not spread anything");
+            assertEquals(Math.round(factor * 100.0f) + "", field(panel).getText(),
+                    "the field no longer says what the scene is at");
         }
     }
 
@@ -122,21 +179,57 @@ class SceneControlsPanelSpreadTest {
         }
     }
 
-    private static Slider slider(SceneControlsPanel panel) {
+    /** Switches a drawn yes/no control on the way a mouse press would. */
+    private static void tick(Button button) {
+        button.setSelection(true);
+        button.notifyListeners(SWT.Selection, new Event());
+    }
+
+    private static Button spreadButton(SceneControlsPanel panel) {
         for (Control child : panel.getChildren()) {
-            if (child instanceof Slider sliderControl) {
-                return sliderControl;
+            if (child instanceof Button button && "Spread".equals(SceneControlsPanel.nameOf(button))) {
+                return button;
             }
         }
-        throw new IllegalStateException("the controls have no slider");
+        throw new IllegalStateException("the controls have no \"Spread\" button");
     }
 
     private static Button wholeAssembly(SceneControlsPanel panel) {
         for (Control child : panel.getChildren()) {
-            if (child instanceof Button button && "Whole assembly".equals(button.getText())) {
+            if (child instanceof Button button && "Assembly".equals(SceneControlsPanel.nameOf(button))) {
                 return button;
             }
         }
-        throw new IllegalStateException("the controls have no \"Whole assembly\" tickbox");
+        throw new IllegalStateException("the controls have no \"Assembly\" switch");
+    }
+
+    /** The menu the Spread button opens, found by the number field in it. */
+    private static Shell spreadShell(SceneControlsPanel panel) {
+        for (Shell child : panel.getShell().getShells()) {
+            for (Control control : child.getChildren()) {
+                if (control instanceof Text) {
+                    return child;
+                }
+            }
+        }
+        throw new IllegalStateException("the controls have no spread menu");
+    }
+
+    private static Slider slider(SceneControlsPanel panel) {
+        for (Control control : spreadShell(panel).getChildren()) {
+            if (control instanceof Slider sliderControl) {
+                return sliderControl;
+            }
+        }
+        throw new IllegalStateException("the spread menu has no track");
+    }
+
+    private static Text field(SceneControlsPanel panel) {
+        for (Control control : spreadShell(panel).getChildren()) {
+            if (control instanceof Text textField) {
+                return textField;
+            }
+        }
+        throw new IllegalStateException("the spread menu has no number field");
     }
 }

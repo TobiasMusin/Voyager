@@ -148,15 +148,19 @@ class SceneControlsPanelAntiAliasingTest {
     /**
      * The anti-aliasing combo.
      *
-     * <p>Found by what it offers rather than by position: it is the only combo in the panel with an
-     * "Off" row, and matching on position would break the moment another control joins the row.</p>
+     * <p>Found by what it offers rather than by position: it is the only combo anywhere under the panel
+     * with an "Off" row, and matching on position would break the moment another control joins the
+     * list. The combos live in the settings panel rather than in the row, so the search starts at the
+     * windows the panel's shell owns.</p>
      */
     private static Combo antiAliasingCombo(SceneControlsPanel panel) {
-        for (Control child : panel.getChildren()) {
-            if (child instanceof Combo combo) {
-                for (String item : combo.getItems()) {
-                    if ("Off".equals(item)) {
-                        return combo;
+        for (Shell window : panel.getShell().getShells()) {
+            for (Control child : window.getChildren()) {
+                if (child instanceof Combo combo) {
+                    for (String item : combo.getItems()) {
+                        if ("Off".equals(item)) {
+                            return combo;
+                        }
                     }
                 }
             }

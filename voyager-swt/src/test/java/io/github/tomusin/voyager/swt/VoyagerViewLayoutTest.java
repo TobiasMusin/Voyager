@@ -12,13 +12,10 @@ import org.eclipse.swt.SWT;
 import org.eclipse.swt.custom.SashForm;
 import org.eclipse.swt.graphics.Point;
 import org.eclipse.swt.graphics.Rectangle;
-import org.eclipse.swt.widgets.Button;
+import org.eclipse.swt.widgets.Combo;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Control;
 import org.eclipse.swt.widgets.Display;
-import org.eclipse.swt.widgets.Event;
-import org.eclipse.swt.widgets.Menu;
-import org.eclipse.swt.widgets.MenuItem;
 import org.eclipse.swt.widgets.Shell;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -95,7 +92,7 @@ class VoyagerViewLayoutTest {
 
     /**
      * The controls are asked for their size at the canvas's width, so a row that no longer fits folds into
-     * a second row. Cut off instead, the tail of the row — the colour picker, the spread slider — would be
+     * a second row. Cut off instead, the tail of the row — the colour picker, the spread button — would be
      * unreachable in a narrow part.
      */
     @Test
@@ -123,46 +120,31 @@ class VoyagerViewLayoutTest {
     }
 
     /**
-     * The camera hold is wired the same way the grid is, and a forgotten line here is invisible: the tick
-     * simply stops doing anything. Pinned because the toolbar tick has to open in the mode the viewer is
-     * actually in, and a click on it has to reach the viewer.
+     * The settings of the file live in a panel of their own rather than in the row, so the panel has to
+     * exist even before it is opened: the combos are kept in step with the scene from the start, and a
+     * host that changes a setting has to see the new value the moment the panel opens.
      */
     @Test
-    void theCameraHoldTickAndTheViewerAreWiredToEachOther() {
+    void theSettingsPanelIsBuiltHiddenUnderItsButton() {
         VoyagerView view = new VoyagerView(shell, RenderScene.fromSessions(List.of()));
         shell.open();
 
-        assertTrue(view.controls().cameraHoldSelected() == view.viewer().cameraHoldsWhileManipulating(),
-                "the tick opened disagreeing with the viewer");
-
-        Button tick = holdTick(view.controls());
-        tick.setSelection(false);
-        tick.notifyListeners(SWT.Selection, new Event());
-        assertTrue(!view.viewer().cameraHoldsWhileManipulating(), "the tick never reached the viewer");
-
-        view.viewer().setCameraHoldsWhileManipulating(true);
-        MenuItem hold = menuItem(view.viewer().contextMenu(), "Hold camera while manipulating");
-        hold.setSelection(false);
-        hold.notifyListeners(SWT.Selection, new Event());
-        assertTrue(!view.controls().cameraHoldSelected(), "the menu never reached the tick");
+        SceneControlsPanel controls = view.controls();
+        Shell settings = settingsShell(controls);
+        assertTrue(!settings.getVisible(), "the panel opened on its own");
+        assertTrue(settings.getChildren().length >= 6,
+                "the panel holds " + settings.getChildren().length + " controls, too few to be the settings");
     }
 
-    private static MenuItem menuItem(Menu menu, String text) {
-        for (MenuItem item : menu.getItems()) {
-            if (text.equals(item.getText())) {
-                return item;
+    private static Shell settingsShell(SceneControlsPanel panel) {
+        for (Shell child : panel.getShell().getShells()) {
+            for (Control control : child.getChildren()) {
+                if (control instanceof Combo) {
+                    return child;
+                }
             }
         }
-        throw new IllegalStateException("the menu has no item \"" + text + "\"");
-    }
-
-    private static Button holdTick(SceneControlsPanel panel) {
-        for (Control child : panel.getChildren()) {
-            if (child instanceof Button button && "Hold camera".equals(button.getText())) {
-                return button;
-            }
-        }
-        throw new IllegalStateException("the controls have no camera-hold tick");
+        throw new IllegalStateException("the controls have no settings panel");
     }
 
     /**
@@ -208,7 +190,7 @@ class VoyagerViewLayoutTest {
 
     /**
      * One scene for all three parts is what keeps them in step, so swapping the scene has to reach the
-     * controls too — otherwise the spread slider would still be editing the previous file.
+     * controls too — otherwise the spread button would still be editing the previous file.
      */
     @Test
     void allThreePartsMoveToANewSceneTogether() {

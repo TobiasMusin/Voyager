@@ -32,8 +32,16 @@ import io.github.tomusin.voyager.core.render.RendererFactory;
  */
 public final class VoyagerView extends Composite {
 
-    /** Widths of the two sash cells: the tree is a list of short labels, the view wants the rest. */
-    private static final int[] SASH_WEIGHTS = {35, 65};
+    /**
+     * Widths of the two sash cells: the tree is a list of short labels, the view wants the rest.
+     *
+     * <p>The canvas side is also the room the floated toolbar is offered, so this split decides how many
+     * rows it folds into. The groups of controls need about 970 px to sit in three rows; at 65% of a
+     * 1400 px window the canvas is 894 px and the toolbar spills into a fourth row, breaking a group in
+     * half to do it. Seventy percent leaves the tree every pixel its labels need and the toolbar the row
+     * it does.</p>
+     */
+    private static final int[] SASH_WEIGHTS = {30, 70};
 
     private final SceneGraphPanel sceneGraph;
     private final SceneControlsPanel controls;
@@ -89,11 +97,17 @@ public final class VoyagerView extends Composite {
         // The 3D widget also answers the G key, and a tick that keeps showing the value from before the
         // key contradicts the picture underneath it.
         viewer.setGroundGridListener(controls::setGroundGridSelected);
-        controls.setCameraHoldToggle(viewer::setCameraHoldsWhileManipulating);
-        // Both the context menu and a host can change the hold, and the tick has to follow them; the
-        // tick is also told the starting value, which is the widget's own rather than this panel's.
-        viewer.setCameraHoldListener(controls::setCameraHoldSelected);
-        controls.setCameraHoldSelected(viewer.cameraHoldsWhileManipulating());
+        controls.setMarqueeToggle(viewer::setMarqueeSelecting);
+        // The 3D widget also answers the B key, and a button that keeps showing the value from before
+        // the key contradicts what the mouse would do.
+        viewer.setMarqueeListener(controls::setMarqueeSelected);
+        // How far up the structure a band reaches is a setting rather than a mode, so it lives in the
+        // settings menu and travels to the 3D widget, which is the one that asks the renderer.
+        controls.setMarqueeScopeSink(viewer::setMarqueeScope);
+        controls.setMarqueeScopeSelected(viewer.marqueeScope());
+        // The camera hold has no tick of its own: it is offered by the 3D widget's context menu, and a
+        // host that wants it on a toolbar of its own drives it through
+        // Viewer3DPanel.setCameraHoldsWhileManipulating directly.
         split.setWeights(SASH_WEIGHTS.clone());
     }
 

@@ -28,6 +28,7 @@ import io.github.tomusin.voyager.core.JtReadOptions;
 import io.github.tomusin.voyager.core.JtSnapshot;
 import io.github.tomusin.voyager.core.PlmxmlFile;
 import io.github.tomusin.voyager.core.hub.RenderScene;
+import io.github.tomusin.voyager.core.plmxml.MaterialLibrary;
 import io.github.tomusin.voyager.core.hub.SceneFiles;
 import io.github.tomusin.voyager.core.hub.SceneSession;
 
@@ -279,6 +280,7 @@ public final class SwtViewer {
             }
             view = new VoyagerView(content, SWT.NONE, scene);
             content.layout(true, true);
+            view.controls().setMaterialLibrary(readMaterialLibrary(file));
             syncUpAxisMenu();
             shell.setText("Voyager (SWT) - " + file.getFileName());
             status.setText(snapshot.nodes().size() + " nodes from " + file.getFileName());
@@ -289,6 +291,43 @@ public final class SwtViewer {
             report("Could not open " + file + ": " + reason);
             return reason;
         }
+    }
+
+    /**
+    * The materials to offer for this file, or null to fall back to the built-in presets.
+    *
+    * <p>Voyager has no idea where a host keeps its materials, so the location is the host's to say:
+    * {@code VOYAGER_MATERIAL_LIBRARY} names a file or a folder, and failing that the folder holding the
+    * next to the file that was opened. A host whose library lives elsewhere says so with
+    * {@code VOYAGER_MATERIAL_LIBRARY}. Nothing found is not an error: a bare JT file has no library, and
+    * the toolbar then offers the presets rather than nothing.</p>
+    */
+    private MaterialLibrary readMaterialLibrary(Path file) {
+       List<Path> candidates = new ArrayList<>();
+       String fromEnvironment = System.getenv("VOYAGER_MATERIAL_LIBRARY");
+       if (fromEnvironment != null && !fromEnvironment.isBlank()) {
+           candidates.add(Path.of(fromEnvironment));
+       }
+       Path parent = file.toAbsolutePath().getParent();
+       if (parent != null) {
+           candidates.add(parent);
+       }
+       for (Path candidate : candidates) {
+           try {
+               MaterialLibrary library = java.nio.file.Files.isDirectory(candidate)
+                       ? MaterialLibrary.openDirectory(candidate)
+                       : java.nio.file.Files.isRegularFile(candidate)
+                               ? MaterialLibrary.open(candidate)
+                               : null;
+               if (library != null && !library.entries().isEmpty()) {
+                   return library;
+               }
+           } catch (IOException | RuntimeException failure) {
+               // A library the viewer cannot read is a library the viewer does not have. Shouting about
+               // it would only alarm someone whose file legitimately ships none.
+           }
+       }
+       return null;
     }
 
     /**

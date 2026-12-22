@@ -11,10 +11,12 @@ import io.github.tomusin.voyager.core.GltfFile;
 import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.Light;
 import io.github.tomusin.voyager.core.NodeMaterial;
+import io.github.tomusin.voyager.core.NodeShading;
 import io.github.tomusin.voyager.core.PlmxmlFile;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.hub.SceneSession;
+import io.github.tomusin.voyager.core.plmxml.MaterialLibrary;
 import io.github.tomusin.voyager.core.plmxml.PlmxmlViewState;
 import io.github.tomusin.voyager.core.plmxml.PlmxmlViewStateBridge;
 import io.github.tomusin.voyager.core.render.CameraPose;
@@ -374,7 +376,10 @@ public final class VoyagerEmbed implements AutoCloseable {
     }
 
     /**
-     * Frames the whole scene from wherever the camera is now.
+     * Frames the geometry that is switched on, from wherever the camera is now.
+     *
+     * <p>Hidden parts are left out of the measurement, so a part switched on by itself fills the
+     * canvas rather than sitting in it at the scale the whole loaded assembly would ask for.</p>
      */
     public void fitAll() {
         view.viewer().fitAll();
@@ -624,6 +629,97 @@ public final class VoyagerEmbed implements AutoCloseable {
     /** Lets the file's colours back in everywhere. */
     public void clearAllMaterials() {
         scene.clearAllMaterials();
+        view.viewer().requestRedraw();
+    }
+
+    // -------------------------------------------------------------- reflection
+
+    /**
+     * Says how one element's surface reflects light, over what the file said.
+     *
+     * <p>A colour alone is not enough to make a part look right: the ambient floor, the specular colour
+     * and the width of the highlight are what separate a matt plastic from a lacquered one. A host with
+     * a material library sets both this and {@link #setMaterial(RenderSceneNode, NodeMaterial)}.</p>
+     *
+     * @param node    the element to answer for
+     * @param shading the reflection to draw it with
+     */
+    public void setShading(RenderSceneNode node, NodeShading shading) {
+        scene.setShading(node, shading);
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * Says how several elements' surfaces reflect light.
+     *
+     * @param nodes   the elements to answer for
+     * @param shading the reflection to draw them with
+     */
+    public void setShading(List<? extends RenderSceneNode> nodes, NodeShading shading) {
+        scene.setShading(nodes, shading);
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * The reflection an element draws with: the host's if one was set, otherwise the file's.
+     */
+    public NodeShading shadingFor(RenderSceneNode node) {
+        return scene.shadingFor(node);
+    }
+
+    /** Lets the file's own reflection back in for one element. */
+    public void clearShading(RenderSceneNode node) {
+        scene.clearShading(node);
+        view.viewer().requestRedraw();
+    }
+
+    /** Lets the file's reflections back in everywhere. */
+    public void clearAllShadings() {
+        scene.clearAllShadings();
+        view.viewer().requestRedraw();
+    }
+
+    /**
+     * Applies a material library entry to one element: its colour, and its reflection when the entry
+     * states one.
+     *
+     * <p>The pair belongs together. A host that set only the colour would leave the part with Voyager's
+     * invented gloss, which is the exact mismatch a material library is meant to remove.</p>
+     */
+    public void applyMaterial(RenderSceneNode node, MaterialLibrary.Entry entry) {
+        scene.setMaterial(node, entry.material());
+        if (entry.hasShading()) {
+            scene.setShading(node, entry.shading());
+        } else {
+            scene.clearShading(node);
+        }
+        view.viewer().requestRedraw();
+    }
+
+    /** Applies a material library entry to several elements. */
+    public void applyMaterial(List<? extends RenderSceneNode> nodes, MaterialLibrary.Entry entry) {
+        scene.setMaterial(nodes, entry.material());
+        if (entry.hasShading()) {
+            scene.setShading(nodes, entry.shading());
+        } else {
+            for (RenderSceneNode node : nodes) {
+                scene.clearShading(node);
+            }
+        }
+        view.viewer().requestRedraw();
+    }
+
+    /** Forgets both the colour and the reflection on one element, so the file's own show through. */
+    public void resetMaterial(RenderSceneNode node) {
+        scene.clearMaterial(node);
+        scene.clearShading(node);
+        view.viewer().requestRedraw();
+    }
+
+    /** Forgets both the colour and the reflection everywhere. */
+    public void resetAllMaterials() {
+        scene.clearAllMaterials();
+        scene.clearAllShadings();
         view.viewer().requestRedraw();
     }
 

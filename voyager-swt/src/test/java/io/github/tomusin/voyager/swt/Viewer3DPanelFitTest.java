@@ -297,8 +297,31 @@ class Viewer3DPanelFitTest {
 
             panel.fitAll();
 
-            assertEquals(List.of("draw", "fitAll"), factory.handle.calls,
+            assertEquals(List.of("draw", "fitVisible"), factory.handle.calls,
                     "a fit that does not draw first measures a viewport that may no longer exist");
+        }
+    }
+
+    /**
+     * "Fit all" means "make the part I am looking at fill the canvas". An assembly carries hardware
+     * that was switched off in the tree, and framing that as well leaves the visible part a thumbnail,
+     * so the widget asks for the fit of the geometry that is switched on.
+     */
+    @Test
+    void fittingAllFramesTheVisibleGeometryNotTheWholeLoadedScene() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RecordingFactory factory = new RecordingFactory();
+            Viewer3DPanel panel = new Viewer3DPanel(shell, SWT.NONE, openFixture(), factory);
+            realize(panel);
+            pump();
+            factory.handle.calls.clear();
+
+            panel.fitAll();
+
+            assertTrue(factory.handle.calls.contains("fitVisible"),
+                    "fitting all framed the hidden parts too");
+            assertTrue(!factory.handle.calls.contains("fitAll"),
+                    "fitting all measured the whole loaded scene");
         }
     }
 

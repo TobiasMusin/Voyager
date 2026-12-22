@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.layout.FillLayout;
@@ -73,7 +75,7 @@ class SceneControlsPanelModeTest {
             SceneControlsPanel panel = new SceneControlsPanel(shell, scene);
             shell.open();
 
-            Button move = modeButton(panel, "Move");
+            Button move = modeButton(panel, RenderScene.InteractionMode.TRANSLATE);
             move.setSelection(true);
             move.notifyListeners(SWT.Selection, new Event());
 
@@ -83,7 +85,7 @@ class SceneControlsPanelModeTest {
     }
 
     /**
-     * A scene told by someone else moves the radio.
+     * A scene told by someone else moves the highlight.
      *
      * <p>The scene announces the change, so the panel has no excuse for showing a mode it is not in —
      * and the user would have no way of knowing the gizmo they expect is not being drawn.</p>
@@ -98,10 +100,10 @@ class SceneControlsPanelModeTest {
             scene.setInteractionMode(RenderScene.InteractionMode.SCALE);
             pump();
 
-            assertTrue(modeButton(panel, "Scale").getSelection(),
+            assertTrue(modeButton(panel, RenderScene.InteractionMode.SCALE).getSelection(),
                     "the controls still offered Select although the scene is scaling");
-            assertTrue(!modeButton(panel, "Select").getSelection(),
-                    "two mode radios are selected at once");
+            assertTrue(!modeButton(panel, RenderScene.InteractionMode.SELECT).getSelection(),
+                    "two mode buttons are on at once");
         }
     }
 
@@ -113,25 +115,26 @@ class SceneControlsPanelModeTest {
             SceneControlsPanel panel = new SceneControlsPanel(shell, scene);
             shell.open();
 
-            String expected = scene.interactionMode().label();
-            assertTrue(modeButton(panel, expected).getSelection(),
-                    "the controls did not open on " + expected);
+            assertTrue(modeButton(panel, scene.interactionMode()).getSelection(),
+                    "the controls did not open on " + scene.interactionMode().label());
         }
     }
 
     /**
-     * The mode radio with this label.
+     * The button for {@code mode}.
      *
-     * <p>Matching on the label alone is enough: no other control in the panel is called "Select",
-     * "Move" or "Scale" — the move row's controls are the axis buttons, and the spread row's are
-     * "Collapse" and "Whole assembly".</p>
+     * <p>The mode buttons are toggles like the panel's other switches, so style alone does not pick
+     * them out; the name each was given does. Their words are painted into the picture rather than set
+     * as the button's text, which is what makes them the same shape as every other button here, so text
+     * is not something a caller can match on.</p>
      */
-    private static Button modeButton(SceneControlsPanel panel, String label) {
+    private static Button modeButton(SceneControlsPanel panel, RenderScene.InteractionMode mode) {
         for (Control child : panel.getChildren()) {
-            if (child instanceof Button button && label.equals(button.getText())) {
+            if (child instanceof Button button && (button.getStyle() & SWT.TOGGLE) != 0
+                    && mode.label().equals(SceneControlsPanel.nameOf(button))) {
                 return button;
             }
         }
-        throw new IllegalStateException("the controls have no mode radio called \"" + label + "\"");
+        throw new IllegalStateException("the controls offer no button for the " + mode + " mode");
     }
 }

@@ -9,22 +9,31 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.accessibility.AccessibleListener;
 import org.eclipse.swt.graphics.Color;
+import org.eclipse.swt.graphics.Point;
 import org.eclipse.swt.graphics.RGB;
-import org.eclipse.swt.layout.RowData;
-import org.eclipse.swt.layout.RowLayout;
+import org.eclipse.swt.graphics.Rectangle;
+import org.eclipse.swt.layout.GridData;
+import org.eclipse.swt.layout.GridLayout;
 import org.eclipse.swt.widgets.Button;
 import org.eclipse.swt.widgets.ColorDialog;
 import org.eclipse.swt.widgets.Combo;
 import org.eclipse.swt.widgets.Composite;
+import org.eclipse.swt.widgets.Control;
 import org.eclipse.swt.widgets.Event;
 import org.eclipse.swt.widgets.Label;
+import org.eclipse.swt.widgets.Listener;
+import org.eclipse.swt.widgets.Shell;
 import org.eclipse.swt.widgets.Slider;
+import org.eclipse.swt.widgets.Text;
 
 import io.github.tomusin.voyager.core.NodeMaterial;
 import io.github.tomusin.voyager.core.Units;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
+import io.github.tomusin.voyager.core.plmxml.MaterialLibrary;
+import io.github.tomusin.voyager.core.plmxml.MaterialPresets;
 import io.github.tomusin.voyager.core.render.AntiAliasing;
+import io.github.tomusin.voyager.core.render.MarqueeScope;
 import io.github.tomusin.voyager.swt.ViewerIcons.Glyph;
 
 /**
@@ -37,12 +46,21 @@ import io.github.tomusin.voyager.swt.ViewerIcons.Glyph;
  * {@link RenderScene}, and a host is free to place each where it wants — {@link VoyagerView} floats
  * this one on top of the render canvas, which is where the controls are useful.</p>
  *
- * <h2>Rows, not columns</h2>
+ * <h2>Rows of groups</h2>
  *
  * <p>The controls flow left to right and wrap into as many rows as the width allows. A single long row
  * would ask for more width than a floated panel owns, and a fixed number of columns makes every
  * control cost a row of height. Wrapping means the same controls read as two rows in a wide viewport
  * and four in a narrow one, with nothing cut off either way.</p>
+ *
+ * <p>The grouping is kept in Java rather than built as nested composites. A composite would hold a label
+ * and the control it names together, but it would also refuse to fold: a group wider than the view would
+ * simply be cut off, which is the one thing the paragraph above promises not to do. So every control is
+ * a child of this panel, {@link #separator()} marks where one group ends and the next begins, and the
+ * buttons within a group are made the same size as each other — see {@link #equaliseButtons()}.</p>
+ *
+ * <p>{@link GroupedFlowLayout} reads those separators and folds a whole group at a time, which is what
+ * keeps a caption above the control it names instead of at the end of the row before it.</p>
  *
  * <h2>Keeping in step</h2>
  *
@@ -52,11 +70,34 @@ import io.github.tomusin.voyager.swt.ViewerIcons.Glyph;
  */
 public final class SceneControlsPanel extends Composite {
 
-    /** The slider runs from 0 to this, which stands for a spread factor of 2. */
-    private static final int SPREAD_STEPS = 200;
+    /**
+     * How far the spread track reaches, as a percentage of the model's own size. The scene itself caps a
+     * factor at twice the model's extent, so the far end of the track is well past what is still worth
+     * drawing; the typed field goes further still, and the scene decides what that means.
+     */
+    private static final int SPREAD_TRACK_PERCENT = 10000;
 
-    /** How wide the spread slider wants to be; a slider's own preference is uselessly small. */
-    private static final int SPREAD_SLIDER_WIDTH = 160;
+    /**
+     * The steps of the spread track. The position is not a percentage but a step along a curve, which
+     * is what puts the fine control at the near end — see {@link #factorAt(int)}.
+     */
+    private static final int SPREAD_SLIDER_STEPS = 200;
+
+    /** How wide the typed field of the spread menu is. */
+    private static final int SPREAD_FIELD_WIDTH = 90;
+
+    /**
+     * The widest the panel asks to be, however much room it is given.
+     *
+     * <p>Left to its own devices the panel takes every pixel it is offered and folds wherever the edge
+     * of the window happens to fall, which strands a group alone on a row of its own with the rest of
+     * the toolbar empty beside it. Asking for a width instead puts the break between two groups that
+     * were always meant to be apart, and the toolbar then reads about the same however wide the window
+     * is. The cap is generous on purpose: the room the canvas is offered is what usually decides how
+     * many rows there are, and the groups are built in an order that packs into rows of nearly equal
+     * length, so the cap only matters to a host that gives the panel a very wide cell.</p>
+     */
+    private static final int MAX_WIDTH = 1620;
 
     /**
      * The units offered in the picker: the metric ones a CAD file is likely to use, plus the inch
@@ -86,25 +127,137 @@ public final class SceneControlsPanel extends Composite {
     /** True while the tick is being set from the view, so the two do not chase each other. */
     private boolean applyingGrid;
     /**
-     * The camera-hold tick, or {@code null} before it exists.
-     *
-     * <p>Like the grid this is view state rather than scene state, so the panel only mirrors it and
-     * hands changes to the 3D widget through {@link #setCameraHoldToggle(Consumer)}.</p>
+     * The popup behind the Settings button, made the first time it is opened and hidden again when it
+     * loses the mouse. {@code null} until it has been opened once.
      */
-    private Button cameraHold;
-    private Consumer<Boolean> cameraHoldSink;
-    /** True while the tick is being set from the view, so the two do not chase each other. */
-    private boolean applyingHold;
-    /** The interaction modes as one radio button each, in {@link RenderScene.InteractionMode}'s order. */
+    private Shell settingsPopup;
+    /** True while the settings panel is open, so opening and closing it are each done once. */
+    private boolean settingsOpen;
+    /** The button whose face shows whether the Settings popup is open. */
+    private Button settingsButton;
+    /** The interaction modes as one toggle button each, in {@link RenderScene.InteractionMode}'s order. */
     private Button[] modeButtons;
+    /** The glyph behind each mode button, so the active one can be highlighted and the rest not. */
+    private Glyph[] modeGlyphs;
+    /**
+     * The box-select toggle, painted like the mode buttons because it answers the same question: what
+     * does a left drag on the canvas do.
+     *
+     * <p>It is not one of {@link RenderScene}'s interaction modes — a band selects, it does not
+     * manipulate — so the scene has no state to read it from. It is the 3D widget's state, and
+     * {@link #setMarqueeToggle(Consumer)} hands the button the widget it is allowed to talk to.</p>
+     */
+    private Button marqueeButton;
+    private Consumer<Boolean> marqueeSink;
+    /** Whether box select is on as far as this panel knows. */
+    private boolean marqueeSelected;
+    /** True while the toggle is being set from the view, so the two do not chase each other. */
+    private boolean applyingMarquee;
+    /** What the box-select toggle is called, in its caption and to a screen reader. */
+    private static final String MARQUEE_LABEL = "Box";
+
+    /**
+     * The words for the two answers to "what did the band pick", in the order {@link MarqueeScope}
+     * lists them.
+     */
+    private static final String[] SCOPE_LABELS = {"Parts only", "Parts and groups"};
+
+    /** The combo in the settings panel that says what a band picks. */
+    private Combo marqueeScopeCombo;
+    /** The scope the panel is showing, which is the view's answer rather than the scene's. */
+    private MarqueeScope marqueeScopeValue = MarqueeScope.LEAVES;
+    /** True while the combo is being set from the view, so the two do not chase each other. */
+    private boolean applyingMarqueeScope;
+    /** Where a change of scope is sent, which is the 3D widget rather than the scene. */
+    private Consumer<MarqueeScope> marqueeScopeSink;
+    /**
+     * The captioned push buttons of the group being built, so they can be made the same size as each
+     * other once the group is finished.
+     */
+    private List<CaptionedButton> captioned = new ArrayList<>();
+    /** The captioned buttons of every group, one list per group, in the order the groups were built. */
+    private final List<List<CaptionedButton>> captionedGroups = new ArrayList<>();
+    /**
+     * The size every mode button was painted at, so the active one can be repainted with its highlight
+     * without changing the row's shape.
+     */
+    private GroupedFlowLayout.Fixed modeButtonSize;
+    /** Which {@link #captionedGroups} entry holds the mode buttons, the group {@link #modeButtonSize} belongs to. */
+    private int modeGroup;
+
+    /** A push button and the picture it was asked for, kept until the sizes are settled. */
+    private record CaptionedButton(Button button, Glyph glyph, String name) {
+    }
+
+    /**
+     * A yes/no control drawn as a captioned button, kept so its picture can be repainted whenever the
+     * answer changes.
+     *
+     * <p>The size is filled in by {@link #equaliseButtons()} once the group's width is known; until then
+     * there is no picture of the right shape to hand the button.</p>
+     */
+    private static final class Tick {
+        final Button button;
+        final Glyph glyph;
+        final String name;
+        int width;
+        int height;
+
+        Tick(Button button, Glyph glyph, String name) {
+            this.button = button;
+            this.glyph = glyph;
+            this.name = name;
+        }
+    }
+
+    /** The yes/no controls, so their faces can be repainted when their answer changes. */
+    private final List<Tick> ticks = new ArrayList<>();
 
     /** The pictures on this panel's buttons: made once, shared, freed with the panel. */
     private final ViewerIcons icons;
-    private Slider spread;
+    private Button spreadButton;
     private Label spreadValue;
     private Button spreadAll;
+
+    /**
+     * The menu the Spread button opens. A slider on the toolbar cannot answer the two questions that
+     * matter about a spread — "how far", with no ceiling, and "exactly how much" — so they move into a
+     * menu of their own, the same way the picture settings did.
+     */
+    private Shell spreadPopup;
+    private boolean spreadOpen;
+
+    /**
+     * The slider of the spread menu. Its position is a logarithmic step rather than the factor itself,
+     * which is what lets it reach from a hair's width to a hundred times the model without the middle
+     * of the track becoming useless.
+     */
+    private Slider spreadSlider;
+
+    /**
+     * The field of the spread menu, where a number is typed rather than dragged. It is the only way to
+     * ask for a spread further than the track reaches.
+     */
+    private Text spreadField;
     private Label colourSwatch;
     private Button colourSubtree;
+
+    /**
+     * The button that opens the material list. A material is a colour <i>and</i> a reflection, so it is
+     * not the same question the colour swatch answers, and it gets a control of its own.
+     */
+    private Button materialButton;
+    /** The popup behind the material button, filled in each time it opens. */
+    private Shell materialPopup;
+    /** The names on offer, one row each. Qualified because {@code java.util.List} is already in scope. */
+    private org.eclipse.swt.widgets.List materialRows;
+    /** True while the material panel is open, so opening and closing it are each done once. */
+    private boolean materialOpen;
+    /**
+     * What a material choice applies to: the host's library when it handed one over, otherwise a few
+     * built-in presets so the control is never empty.
+     */
+    private MaterialLibrary materialLibrary;
 
     /** True while the slider is being set from the scene, so the two do not chase each other. */
     private boolean applyingSpread;
@@ -129,19 +282,22 @@ public final class SceneControlsPanel extends Composite {
         this.scene = java.util.Objects.requireNonNull(scene, "scene");
         this.icons = new ViewerIcons(getDisplay());
 
-        RowLayout rows = new RowLayout(SWT.HORIZONTAL);
-        rows.wrap = true;
-        rows.pack = true;
-        rows.center = true;
-        rows.spacing = 4;
-        rows.marginWidth = 4;
-        rows.marginHeight = 4;
-        setLayout(rows);
+        setLayout(new GroupedFlowLayout(6, 6, 6, MAX_WIDTH));
 
-        createActions();
+        // The order is the order the toolbar reads, and it is also the order the layout packs: rows are
+        // cut between whole groups, so arranging the groups to about the same width is what keeps the
+        // rows even. The settings of the file live behind one gear rather than in a row of their own,
+        // which is what leaves room for the rest of the groups in the first two rows.
         createModeRow();
+        createSelectionActions();
+        createCameraActions();
+        createFileSettingsGroup();
+        createViewTogglesRow();
         createSpreadRow();
         createColourRow();
+        // Every captioned button is handed a picture of the same size, which is the only way to make
+        // their faces match: SWT sizes a push button around its picture and offers no width to set.
+        equaliseButtons();
 
         addListener(SWT.Dispose, this::onDispose);
         // A drag in Move mode announces a change per mouse-move event; the controls only have to agree
@@ -192,7 +348,9 @@ public final class SceneControlsPanel extends Composite {
 
     // ---------------------------------------------------------------- the rows
 
-    private void createActions() {
+    /** What the user does to the selection itself. */
+    private void createSelectionActions() {
+        separator();
         Button visibility = push(Glyph.EYE, "Show or hide the selected elements (H)", "Visible");
         visibility.addListener(SWT.Selection, event -> scene.toggleSelectedVisibility());
 
@@ -201,21 +359,23 @@ public final class SceneControlsPanel extends Composite {
         resetNode.addListener(SWT.Selection, event -> scene.resetSelected());
 
         Button resetAll = push(Glyph.DISCARD, "Undo every edit made to the whole scene",
-                "Discard all");
+                "Discard");
         resetAll.addListener(SWT.Selection, event -> scene.discardAllEdits());
+    }
 
+    /** How the user looks at the part. */
+    private void createCameraActions() {
         separator();
-
         Button resetCamera = push(Glyph.CAMERA,
                 "Look straight at the part from the front, at the distance it was framed at",
-                "Reset camera");
+                "Camera");
         resetCamera.addListener(SWT.Selection, event -> {
             if (cameraReset != null) {
                 cameraReset.run();
             }
         });
 
-        Button fitAll = push(Glyph.FIT_ALL, "Move in until the whole part fills the view (F)",
+        Button fitAll = push(Glyph.FIT_ALL, "Move in until the part you can see fills the view (F)",
                 "Fit all");
         fitAll.addListener(SWT.Selection, event -> {
             if (cameraFit != null) {
@@ -224,25 +384,63 @@ public final class SceneControlsPanel extends Composite {
         });
 
         Button fitSelection = push(Glyph.FIT_SELECTION,
-                "Move in until the selected node fills the view (T)", "Fit selection");
+                "Move in until the selected node fills the view (T)", "Selection");
         fitSelection.addListener(SWT.Selection, event -> {
             if (cameraFitSelection != null) {
                 cameraFitSelection.run();
             }
         });
+    }
 
+    /**
+     * What the user has to say about the file, because the file does not say it itself.
+     *
+     * <p>These settings are asked rarely, they read as a block, and they are the only controls on the
+     * toolbar that need a word in front of them to be understood at all: a combo showing nothing but a
+     * down arrow says nothing. Left in the row, they were three labels and two wide dropdowns, which
+     * made the file's housekeeping the widest thing on the toolbar and pushed the buttons the user
+     * actually presses off the edge. So they live behind one button, in a small panel that opens under
+     * it, where each can be given a proper label and a comfortable width.</p>
+     */
+    private void createFileSettingsGroup() {
         separator();
+        settingsButton = toggle(Glyph.SETTINGS,
+                "How the file is being read: which way up it stands, what its numbers mean, and how "
+                        + "smooth its edges are drawn",
+                "Settings");
+        settingsButton.addListener(SWT.Selection, event -> {
+            if (settingsButton.getSelection()) {
+                openSettingsPopup();
+            } else {
+                closeSettingsPopup();
+            }
+        });
+        buildSettingsPopup();
+    }
 
+    /**
+     * Builds the contents of the settings panel once, and leaves it hidden.
+     *
+     * <p>Built eagerly rather than on first open so the three combos always exist and {@link #refresh()}
+     * can keep them in step with the scene from the start. A setting changed by the host, or by a saved
+     * view being restored, has to be showing the moment the panel opens; a panel that only syncs the
+     * controls it has already built would open on a value from before.</p>
+     */
+    private void buildSettingsPopup() {
+        settingsPopup = new Shell(getShell(), SWT.TOOL | SWT.ON_TOP);
+        settingsPopup.setLayout(new GridLayout(2, false));
+        settingsPopup.setBackground(getDisplay().getSystemColor(SWT.COLOR_INFO_BACKGROUND));
         // A file says how its parts sit relative to each other, not which way the thing being modelled
         // stands, so the viewer has to be told. Both controls turn the scene rather than the camera, so
         // the 3D view, any other view of the scene, and the camera framing all follow along.
-        new Label(this, SWT.NONE).setText("Up axis");
-        upAxis = new Combo(this, SWT.READ_ONLY);
+        settingLabel(settingsPopup, "Up axis");
+        upAxis = new Combo(settingsPopup, SWT.READ_ONLY);
         String[] axisLabels = new String[RenderScene.UpAxis.values().length];
         for (int i = 0; i < axisLabels.length; i++) {
             axisLabels[i] = RenderScene.UpAxis.values()[i].label();
         }
         upAxis.setItems(axisLabels);
+        upAxis.setLayoutData(settingWidth());
         upAxis.setToolTipText("Which axis of the file points up in the world it was modelled in");
         selectUpAxis();
         upAxis.addListener(SWT.Selection, event -> {
@@ -255,7 +453,13 @@ public final class SceneControlsPanel extends Composite {
             }
         });
 
-        Button flip = push(Glyph.FLIP, "Turn the model over, whichever way up it was set", "Flip");
+        // "Flip" sits with the up axis rather than out on the toolbar: it is the same question asked the
+        // other way round, and it is the only one of the four that is a single press rather than a choice.
+        settingLabel(settingsPopup, "Turn it over");
+        Button flip = new Button(settingsPopup, SWT.PUSH);
+        flip.setText("Flip");
+        flip.setLayoutData(settingWidth());
+        flip.setToolTipText("Turn the model over, whichever way up it was set");
         flip.addListener(SWT.Selection, event -> {
             scene.flipUpsideDown();
             selectUpAxis();
@@ -266,8 +470,8 @@ public final class SceneControlsPanel extends Composite {
 
         // A file carries bare numbers and does not reliably say what they mean, so the viewer has to be
         // told. The scale is a display setting only: what the file said, and any export, stay as they are.
-        new Label(this, SWT.NONE).setText("File unit");
-        fileUnit = new Combo(this, SWT.READ_ONLY);
+        settingLabel(settingsPopup, "File unit");
+        fileUnit = new Combo(settingsPopup, SWT.READ_ONLY);
         String[] unitLabels = new String[UNITS.length];
         for (int i = 0; i < unitLabels.length; i++) {
             unitLabels[i] = UNITS[i].label();
@@ -287,14 +491,15 @@ public final class SceneControlsPanel extends Composite {
 
         // The stair-steps along a part's silhouette are the first thing a person reads as poor quality.
         // The count is scene state, so a host with its own toolbar can set it too and this combo follows.
-        new Label(this, SWT.NONE).setText("Anti-aliasing");
-        antiAliasing = new Combo(this, SWT.READ_ONLY);
+        settingLabel(settingsPopup, "Anti-aliasing");
+        antiAliasing = new Combo(settingsPopup, SWT.READ_ONLY);
         int[] counts = AntiAliasing.SUPPORTED_SAMPLE_COUNTS;
         String[] countLabels = new String[counts.length];
         for (int i = 0; i < counts.length; i++) {
             countLabels[i] = AntiAliasing.label(counts[i]);
         }
         antiAliasing.setItems(countLabels);
+        antiAliasing.setLayoutData(settingWidth());
         antiAliasing.setToolTipText("Samples per pixel along an edge. A machine without multisampling "
                 + "draws fewer than asked for");
         selectSampleCount();
@@ -305,123 +510,390 @@ public final class SceneControlsPanel extends Composite {
             }
         });
 
+        // A band drawn round a pile of parts can be read two ways: it picked the individual parts it
+        // touched, or it picked the group they sit in. The first is what people want nine times out of
+        // ten, because the second lights up half the assembly, so it is the default and the second is
+        // what has to be asked for.
+        settingLabel(settingsPopup, "Box select");
+        marqueeScopeCombo = new Combo(settingsPopup, SWT.READ_ONLY);
+        marqueeScopeCombo.setItems(SCOPE_LABELS);
+        marqueeScopeCombo.setLayoutData(settingWidth());
+        marqueeScopeCombo.setToolTipText("What a band round parts picks: the parts it touched, or the "
+                + "group they sit in as well");
+        selectMarqueeScope();
+        marqueeScopeCombo.addListener(SWT.Selection, event -> {
+            if (applyingMarqueeScope) {
+                return;
+            }
+            int chosen = marqueeScopeCombo.getSelectionIndex();
+            if (chosen >= 0) {
+                marqueeScopeValue = MarqueeScope.values()[chosen];
+                if (marqueeScopeSink != null) {
+                    marqueeScopeSink.accept(marqueeScopeValue);
+                }
+            }
+        });
+
+        // A panel the user cannot get rid of is a window they are stuck with. Escape and a click
+        // anywhere outside it are the two ways people reach for, and both have to work.
+        settingsPopup.addListener(SWT.Traverse, event -> {
+            if (event.detail == SWT.TRAVERSE_ESCAPE) {
+                event.doit = false;
+                closeSettingsPopup();
+            }
+        });
+        settingsPopup.addListener(SWT.Deactivate, event -> closeSettingsPopup());
+    }
+
+    /** A word in front of one of a popup's controls. */
+    private void settingLabel(Shell popup, String text) {
+        Label label = new Label(popup, SWT.NONE);
+        label.setText(text);
+        label.setLayoutData(new GridData(SWT.BEGINNING, SWT.CENTER, false, false));
+    }
+
+    /**
+     * How wide a control of the settings panel is.
+     *
+     * <p>Fixed rather than left to the widget, because a combo sizes itself to its longest row and the
+     * three of them would then sit at three different widths, which reads as a pile rather than as a
+     * list of settings.</p>
+     */
+    private static GridData settingWidth() {
+        GridData data = new GridData(SWT.BEGINNING, SWT.CENTER, false, false);
+        data.widthHint = 150;
+        return data;
+    }
+
+    /** Opens the settings panel under its button, and keeps the button's face lit while it is open. */
+    private void openSettingsPopup() {
+        if (settingsOpen || settingsPopup == null || settingsPopup.isDisposed()) {
+            return;
+        }
+        settingsOpen = true;
+        settingsPopup.pack();
+        Point at = settingsButton.getLocation();
+        Rectangle button = settingsButton.getBounds();
+        Point mapped = settingsPopup.getDisplay().map(getShell(), null, at.x, at.y + button.height + 2);
+        settingsPopup.setLocation(mapped);
+        settingsPopup.setVisible(true);
+        // Registered only while it is open: a listener that is always on would be consulted for every
+        // click in the application for the sake of a panel that is almost always shut.
+        getDisplay().addListener(SWT.MouseDown, outsideClick);
+    }
+
+    /** Hides the settings panel again, and the lit face of the button with it. */
+    private void closeSettingsPopup() {
+        if (!settingsOpen) {
+            return;
+        }
+        settingsOpen = false;
+        getDisplay().removeListener(SWT.MouseDown, outsideClick);
+        if (settingsPopup != null && !settingsPopup.isDisposed() && settingsPopup.getVisible()) {
+            settingsPopup.setVisible(false);
+        }
+        if (settingsButton != null && !settingsButton.isDisposed() && settingsButton.getSelection()) {
+            settingsButton.setSelection(false);
+            Tick tick = tickFor(settingsButton);
+            if (tick != null) {
+                paintTick(tick);
+            }
+        }
+    }
+
+    /**
+     * Closes the panel when the mouse is pressed anywhere outside it.
+     *
+     * <p>{@code SWT.Deactivate} covers the case where the panel had the keyboard and lost it, but a
+     * panel the user only points at never becomes the active window, so a click on the 3D view would
+     * otherwise leave it standing there. The button that opens the panel is left to its own listener,
+     * which is what decides whether a click there opens or closes it.</p>
+     */
+    private final Listener outsideClick = event -> {
+        if (!(event.widget instanceof Control widget)) {
+            return;
+        }
+        // Each panel is left alone when the press landed on the button that owns it — that button's own
+        // listener decides whether the panel opens or closes — or anywhere inside the panel itself.
+        boolean onSettings = widget == settingsButton
+                || (settingsPopup != null && widget.getShell() == settingsPopup);
+        boolean onMaterial = widget == materialButton
+                || (materialPopup != null && widget.getShell() == materialPopup);
+        boolean onSpread = widget == spreadButton
+                || (spreadPopup != null && widget.getShell() == spreadPopup);
+        if (!onSettings) {
+            closeSettingsPopup();
+        }
+        if (!onMaterial) {
+            closeMaterialPopup();
+        }
+        if (!onSpread) {
+            closeSpreadPopup();
+        }
+    };
+
+    /** Ticks about the picture rather than about the part. */
+    private void createViewTogglesRow() {
+        separator();
         // The grid belongs to the view rather than to the scene: it says how the part is being shown,
         // not what the part is, so a host with its own toolbar drives it through the 3D widget and this
         // tick only mirrors that.
-        groundGrid = new Button(this, SWT.CHECK);
-        groundGrid.setText("Ground grid");
-        groundGrid.setImage(icons.image(Glyph.GRID));
-        groundGrid.setToolTipText("The measuring grid on the floor under the part");
+        groundGrid = toggle(Glyph.GRID,
+                "The measuring grid on the floor under the part", "Grid");
         groundGrid.addListener(SWT.Selection, event -> {
             if (groundGridSink != null && !applyingGrid) {
                 groundGridSink.accept(groundGrid.getSelection());
             }
         });
-
-        // The camera hold is the other property of the view rather than of the scene. It sits next to
-        // the grid because both answer "how am I looking at this?" rather than "what is in here?".
-        cameraHold = new Button(this, SWT.CHECK);
-        cameraHold.setText("Hold camera");
-        cameraHold.setImage(icons.image(Glyph.CAMERA_HOLD));
-        cameraHold.setToolTipText("Keep the view exactly as it is while a part is moved or resized, so "
-                + "it stays under the cursor; switched off, the view follows the middle of the scene");
-        // Checked because that is how the 3D widget behaves until a host says otherwise; a tick that
-        // opens disagreeing with the picture is a lie the user has no way to check.
-        cameraHold.setSelection(true);
-        cameraHold.addListener(SWT.Selection, event -> {
-            if (cameraHoldSink != null && !applyingHold) {
-                cameraHoldSink.accept(cameraHold.getSelection());
-            }
-        });
-
-        separator();
     }
 
     /**
-     * The three interaction modes as a radio group.
+     * The three interaction modes, one toggle button each, painted like every other button here.
      *
      * <p>Select is the plain behaviour: a click highlights parts and the mouse only ever moves the
      * camera. Move and Scale draw a gizmo over the selection whose handles the mouse can grab, which
      * is why they are offered as a choice rather than always on — a gizmo in the way of a pick is
      * worse than no gizmo when all the user wanted was to select something.</p>
+     *
+     * <p>A radio group was the obvious widget and was tried: on Windows it draws a small grey dot with
+     * the glyph beside it, which neither lines up with the buttons either side of it nor says which
+     * mode a drag on the canvas would honour. So the modes are toggles like the rest of the toolbar,
+     * and the scene is what keeps them mutually exclusive — see {@link #selectMode()}.</p>
      */
     private void createModeRow() {
-        new Label(this, SWT.NONE).setText("Mode");
+        separator();
         RenderScene.InteractionMode[] modes = RenderScene.InteractionMode.values();
         modeButtons = new Button[modes.length];
+        modeGlyphs = new Glyph[modes.length];
         for (int i = 0; i < modes.length; i++) {
             RenderScene.InteractionMode mode = modes[i];
-            Button radio = new Button(this, SWT.RADIO);
-            radio.setText(mode.label());
-            radio.setImage(icons.image(switch (mode) {
+            Glyph glyph = switch (mode) {
                 case SELECT -> Glyph.CURSOR;
                 case TRANSLATE -> Glyph.MOVE;
                 case SCALE -> Glyph.SCALE;
-            }));
-            radio.setToolTipText(switch (mode) {
+            };
+            Button toggle = new Button(this, SWT.TOGGLE);
+            toggle.setToolTipText(switch (mode) {
                 case SELECT -> "Click selects parts; the mouse only moves the camera.";
                 case TRANSLATE -> "Drag an arrow to move the selection along that axis.";
                 case SCALE -> "Drag a staff to stretch the selection along that axis.";
             });
-            radio.addListener(SWT.Selection, event -> {
-                if (radio.getSelection()) {
+            named(toggle, mode.label());
+            captioned.add(new CaptionedButton(toggle, glyph, mode.label()));
+            toggle.addListener(SWT.Selection, event -> {
+                if (toggle.getSelection()) {
                     scene.setInteractionMode(mode);
                 }
+                // Clicking the mode that is already on turns its face off, which is not a mode the
+                // scene can be in. The row is put back the way the scene says before the next paint.
+                selectMode();
             });
-            modeButtons[i] = radio;
+            modeButtons[i] = toggle;
+            modeGlyphs[i] = glyph;
         }
+        // Box select belongs with the modes rather than with the view ticks: it decides what a left
+        // drag on the canvas does, which is the same question the three modes answer, and it is painted
+        // the same way so the four read as one choice.
+        marqueeButton = new Button(this, SWT.TOGGLE);
+        marqueeButton.setToolTipText("Drag a band around parts to select them (b). Off: a left drag orbits.");
+        named(marqueeButton, MARQUEE_LABEL);
+        captioned.add(new CaptionedButton(marqueeButton, Glyph.MARQUEE, MARQUEE_LABEL));
+        marqueeButton.addListener(SWT.Selection, event -> {
+            if (applyingMarquee) {
+                return;
+            }
+            marqueeSelected = marqueeButton.getSelection();
+            if (marqueeSink != null) {
+                marqueeSink.accept(marqueeSelected);
+            }
+            selectMode();
+        });
+        // The next separator closes this group, so it is the next entry equaliseButtons will walk.
+        modeGroup = captionedGroups.size();
     }
 
+    /**
+     * The spread group: one button that opens a small menu, and the two controls that act on a spread
+     * without needing a number.
+     *
+     * <p>A slider bolted into the toolbar was what this used to be, and it answered neither of the two
+     * questions people actually ask. "How far apart" wants a track with room at both ends — a few
+     * percent for a stack of plates, several thousand for a car — and a fixed track spends most of its
+     * length on the middle. "Exactly this much" wants a number typed in, which a slider cannot take at
+     * all. So the number moves into a menu of its own, the same way the file settings did, and the
+     * toolbar keeps a single button plus the current value.</p>
+     */
     private void createSpreadRow() {
-        new Label(this, SWT.NONE).setText("Spread");
-        spread = new Slider(this, SWT.HORIZONTAL);
-        spread.setMinimum(0);
-        spread.setMaximum(SPREAD_STEPS);
-        spread.setIncrement(SPREAD_STEPS / 20);
-        spread.setPageIncrement(SPREAD_STEPS / 4);
-        spread.setLayoutData(new RowData(SPREAD_SLIDER_WIDTH, SWT.DEFAULT));
-        spread.addListener(SWT.Selection, event -> {
-            if (!applyingSpread) {
-                applySpread(spreadFactor());
+        separator();
+        spreadButton = toggle(Glyph.EXPLODE,
+                "Open the selected parts apart from each other", "Spread");
+        spreadButton.addListener(SWT.Selection, event -> {
+            if (spreadButton.getSelection()) {
+                openSpreadPopup();
+            } else {
+                closeSpreadPopup();
             }
         });
         spreadValue = new Label(this, SWT.NONE);
 
         Button spreadReset = push(Glyph.COLLAPSE, "Undo the spread", "Collapse");
-        spreadReset.addListener(SWT.Selection, event -> {
-            spread.setSelection(0);
-            applySpread(0.0f);
-        });
-        spreadAll = new Button(this, SWT.CHECK);
-        spreadAll.setText("Whole assembly");
+        spreadReset.addListener(SWT.Selection, event -> applySpread(0.0f));
+        spreadAll = toggle(Glyph.STACK,
+                "Spread every element in the file, not just the ones selected", "Assembly");
         spreadAll.addListener(SWT.Selection, event -> {
-            applySpread(spreadFactor());
-            // Ticking the box is what makes a group available, and at 0% the scene has nothing to
-            // announce, so the slider has to be re-enabled straight from here.
+            applySpread(scene.explosionFactor());
+            // Switching the box on is what makes a group available, and at 0% the scene has nothing to
+            // announce, so the menu has to be re-enabled straight from here.
             syncSpread();
         });
+        buildSpreadPopup();
+    }
+
+    /**
+     * Builds the menu the Spread button opens, and leaves it hidden.
+     *
+     * <p>Built eagerly rather than on first open, so {@link #syncSpread()} can keep the slider and the
+     * number in step with the scene from the start — a spread opened by a host, or restored with a saved
+     * view, has to be showing the moment the menu opens.</p>
+     */
+    private void buildSpreadPopup() {
+        spreadPopup = new Shell(getShell(), SWT.TOOL | SWT.ON_TOP);
+        spreadPopup.setLayout(new GridLayout(2, false));
+        spreadPopup.setBackground(getDisplay().getSystemColor(SWT.COLOR_INFO_BACKGROUND));
+
+        settingLabel(spreadPopup, "Distance");
+        spreadSlider = new Slider(spreadPopup, SWT.HORIZONTAL);
+        spreadSlider.setMinimum(0);
+        spreadSlider.setMaximum(SPREAD_SLIDER_STEPS);
+        spreadSlider.setIncrement(1);
+        spreadSlider.setPageIncrement(SPREAD_SLIDER_STEPS / 10);
+        GridData track = new GridData(SWT.FILL, SWT.CENTER, false, false);
+        track.widthHint = 200;
+        spreadSlider.setLayoutData(track);
+        spreadSlider.setToolTipText("How far apart. The track is finer at the near end, where most "
+                + "spreads live, and runs out to " + SPREAD_TRACK_PERCENT + "% at the far end.");
+        spreadSlider.addListener(SWT.Selection, event -> {
+            if (!applyingSpread) {
+                applySpread(factorAt(spreadSlider.getSelection()));
+            }
+        });
+
+        // A track is no use at all once a person knows the number they want, and a track can never reach
+        // past its own end. The field takes any number, so a spread can be opened further than the
+        // slider would ever go.
+        settingLabel(spreadPopup, "Percent");
+        spreadField = new Text(spreadPopup, SWT.SINGLE | SWT.BORDER);
+        GridData field = new GridData(SWT.FILL, SWT.CENTER, false, false);
+        field.widthHint = SPREAD_FIELD_WIDTH;
+        spreadField.setLayoutData(field);
+        spreadField.setToolTipText("Type a distance as a percentage of the model's own size and press "
+                + "Enter. Any number is accepted, however far past the end of the track");
+        spreadField.addListener(SWT.Traverse, event -> {
+            if (event.detail == SWT.TRAVERSE_RETURN) {
+                event.doit = false;
+                applyTypedPercent();
+            }
+        });
+        spreadField.addListener(SWT.FocusOut, event -> applyTypedPercent());
+
+        spreadPopup.addListener(SWT.Traverse, event -> {
+            if (event.detail == SWT.TRAVERSE_ESCAPE) {
+                event.doit = false;
+                closeSpreadPopup();
+            }
+        });
+        spreadPopup.addListener(SWT.Deactivate, event -> closeSpreadPopup());
+    }
+
+    /**
+     * The spread a slider position stands for.
+     *
+     * <p>Square-law rather than linear: the useful range of a spread is a handful of percent to a few
+     * times the model, and a linear track spends three quarters of its length on values nobody asks
+     * for. Squaring puts the fine control at the near end and still leaves room at the far one.</p>
+     */
+    private static float factorAt(int position) {
+        if (position <= 0) {
+            return 0.0f;
+        }
+        float share = position / (float) SPREAD_SLIDER_STEPS;
+        return SPREAD_TRACK_PERCENT / 100.0f * share * share;
+    }
+
+    /** The slider position that shows {@code factor}, pinned to the ends of the track. */
+    private static int positionFor(float factor) {
+        if (factor <= 0.0f) {
+            return 0;
+        }
+        float share = (float) Math.sqrt(factor * 100.0f / SPREAD_TRACK_PERCENT);
+        return Math.round(Math.min(1.0f, share) * SPREAD_SLIDER_STEPS);
+    }
+
+    /** Reads the typed number and applies it, ignoring anything that is not a number. */
+    private void applyTypedPercent() {
+        float factor = parsePercent(spreadField.getText());
+        if (Float.isNaN(factor)) {
+            syncSpread();
+            return;
+        }
+        applySpread(factor);
+    }
+
+    /**
+     * The number in {@code text} as a spread factor, or NaN when it is not a number.
+     *
+     * <p>A percent sign and a decimal comma are both accepted, because the field says "percent" and
+     * this application runs in locales where a comma is the decimal mark. A factor has to be finite:
+     * the scene refuses an infinite one outright, and "Infinity" typed into a field would otherwise
+     * look like a value the control had lost.</p>
+     */
+    private static float parsePercent(String text) {
+        String trimmed = text.trim();
+        if (trimmed.endsWith("%")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1).trim();
+        }
+        if (trimmed.isEmpty()) {
+            return Float.NaN;
+        }
+        try {
+            float percent = Float.parseFloat(trimmed.replace(',', '.'));
+            return Float.isFinite(percent) ? percent / 100.0f : Float.NaN;
+        } catch (NumberFormatException notANumber) {
+            return Float.NaN;
+        }
     }
 
     private void createColourRow() {
-        new Label(this, SWT.NONE).setText("Colour");
-        colourSwatch = new Label(this, SWT.NONE);
-        RowData swatchData = new RowData();
-        swatchData.width = 46;
-        swatchData.height = 16;
-        colourSwatch.setLayoutData(swatchData);
+        separator();
+        // The swatch is the group's name: it shows the colour the buttons are about to apply, and the
+        // button under it is captioned "Colour" already, so a text label in front would only repeat it.
+        colourSwatch = new Label(this, SWT.BORDER);
+        colourSwatch.setLayoutData(new GroupedFlowLayout.Fixed(24, 24));
 
         Button pickColour = push(Glyph.DROPLET,
                 "Repaint the selected elements; the file's own colour comes back with reset",
                 "Colour");
         pickColour.addListener(SWT.Selection, event -> chooseColour());
 
-        Button clearColour = push(Glyph.RESET,
-                "Let the colour the file carries show through again", "Reset colour");
+        Button clearColour = push(Glyph.COLOUR_RESET,
+                "Let the colour the file carries show through again", "Reset");
         clearColour.addListener(SWT.Selection, event -> resetColour());
 
-        colourSubtree = new Button(this, SWT.CHECK);
-        colourSubtree.setText("Whole subtree");
-        colourSubtree.setToolTipText("Repaint everything under the selection as well");
+        colourSubtree = toggle(Glyph.TREE,
+                "Repaint everything under the selection as well", "Subtree");
+
+        materialButton = toggle(Glyph.MATERIAL,
+                "Give the selected elements a material from the file's library: its colour and the way "
+                        + "its surface answers the light",
+                "Material");
+        materialButton.addListener(SWT.Selection, event -> {
+            if (materialButton.getSelection()) {
+                openMaterialPopup();
+            } else {
+                closeMaterialPopup();
+            }
+        });
+        buildMaterialPopup();
     }
 
     // ---------------------------------------------------------------- colours
@@ -466,6 +938,7 @@ public final class SceneControlsPanel extends Composite {
     private void resetColour() {
         for (RenderSceneNode node : colourTargets()) {
             scene.clearMaterial(node);
+            scene.clearShading(node);
         }
     }
 
@@ -530,17 +1003,193 @@ public final class SceneControlsPanel extends Composite {
                 material.equals(first.material()) ? "from the file" : "set by you"));
     }
 
-    // ---------------------------------------------------------------- the spread
+    // ---------------------------------------------------------------- materials
 
-    private float spreadFactor() {
-        return spread.getSelection() / (SPREAD_STEPS / 2.0f);
+    /**
+     * Builds the material panel once and leaves it hidden.
+     *
+     * <p>A list rather than a combo in the row, for the same reason the file settings went behind the
+     * gear: a library holds dozens of names, and a control wide enough to show one of them would be the
+     * widest thing on the toolbar. A list also lets a person see several names at once, which is how a
+     * material is recognised — "Farbig_Blau_Material Matt" next to "PhantomMAT" tells you something that
+     * one of them in a closed box does not.</p>
+     */
+    private void buildMaterialPopup() {
+        materialPopup = new Shell(getShell(), SWT.TOOL | SWT.ON_TOP);
+        materialPopup.setLayout(new GridLayout(1, false));
+        materialPopup.setBackground(getDisplay().getSystemColor(SWT.COLOR_INFO_BACKGROUND));
+        Label heading = new Label(materialPopup, SWT.NONE);
+        heading.setText("Material");
+        heading.setLayoutData(new GridData(SWT.BEGINNING, SWT.CENTER, false, false));
+        materialRows = new org.eclipse.swt.widgets.List(materialPopup, SWT.V_SCROLL | SWT.BORDER);
+        GridData rows = new GridData(SWT.FILL, SWT.FILL, false, false);
+        rows.widthHint = 230;
+        rows.heightHint = 190;
+        materialRows.setLayoutData(rows);
+        materialRows.setToolTipText("The materials the file's library offers. A material carries a colour "
+                + "and the way the surface answers the light");
+        materialRows.addListener(SWT.Selection, event -> applyMaterialFromList());
+
+        Button clear = new Button(materialPopup, SWT.PUSH);
+        clear.setText("Let the file's own material show");
+        clear.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, false, false));
+        clear.addListener(SWT.Selection, event -> {
+            for (RenderSceneNode node : colourTargets()) {
+                scene.clearMaterial(node);
+                scene.clearShading(node);
+            }
+        });
+
+        materialPopup.addListener(SWT.Traverse, event -> {
+            if (event.detail == SWT.TRAVERSE_ESCAPE) {
+                event.doit = false;
+                closeMaterialPopup();
+            }
+        });
+        materialPopup.addListener(SWT.Deactivate, event -> closeMaterialPopup());
     }
+
+    /** Opens the spread menu under its button, and keeps the button's face lit while it is open. */
+    private void openSpreadPopup() {
+        if (spreadOpen || spreadPopup == null || spreadPopup.isDisposed()) {
+            return;
+        }
+        syncSpread();
+        spreadOpen = true;
+        spreadPopup.pack();
+        Point at = spreadButton.getLocation();
+        Rectangle button = spreadButton.getBounds();
+        Point mapped = spreadPopup.getDisplay().map(getShell(), null, at.x, at.y + button.height + 2);
+        spreadPopup.setLocation(mapped);
+        spreadPopup.setVisible(true);
+        getDisplay().addListener(SWT.MouseDown, outsideClick);
+    }
+
+    /** Hides the spread menu again, and the lit face of the button with it. */
+    private void closeSpreadPopup() {
+        if (!spreadOpen) {
+            return;
+        }
+        spreadOpen = false;
+        getDisplay().removeListener(SWT.MouseDown, outsideClick);
+        if (spreadPopup != null && !spreadPopup.isDisposed() && spreadPopup.getVisible()) {
+            spreadPopup.setVisible(false);
+        }
+        if (spreadButton != null && !spreadButton.isDisposed() && spreadButton.getSelection()) {
+            spreadButton.setSelection(false);
+            Tick tick = tickFor(spreadButton);
+            if (tick != null) {
+                paintTick(tick);
+            }
+        }
+    }
+
+    /**
+     * Puts the names of the current library into the list, and remembers the entries beside them.
+     *
+     * <p>Filled on open rather than once at build time: a host hands over its library when the file is
+     * opened, which is after this panel was built, and a library read from disk can fail and be retried.
+     * With nothing configured, the built-in presets are offered, so the control always has something to
+     * answer with rather than sitting there empty.</p>
+     */
+    private void fillMaterialList() {
+        MaterialLibrary library = materialLibrary;
+        List<MaterialLibrary.Entry> entries = library == null
+                ? MaterialPresets.entries()
+                : library.entries();
+        String[] names = new String[entries.size()];
+        for (int i = 0; i < names.length; i++) {
+            MaterialLibrary.Entry entry = entries.get(i);
+            names[i] = entry.name().isEmpty() ? "(nameless " + (i + 1) + ")" : entry.name();
+        }
+        materialRows.setItems(names);
+        materialRows.setData(entries);
+    }
+
+    /** Applies the row the person picked to everything the colour buttons would paint. */
+    private void applyMaterialFromList() {
+        int chosen = materialRows.getSelectionIndex();
+        if (!(materialRows.getData() instanceof List<?> entries) || chosen < 0
+                || chosen >= entries.size()) {
+            return;
+        }
+        Collection<RenderSceneNode> targets = colourTargets();
+        if (targets.isEmpty()) {
+            return;
+        }
+        MaterialLibrary.Entry entry = (MaterialLibrary.Entry) entries.get(chosen);
+        scene.setMaterial(targets, entry.material());
+        // A library that states only a colour has nothing to say about gloss; the honest answer then is
+        // to drop any reflection override, so the file's own shows through rather than a stale one.
+        if (entry.hasShading()) {
+            scene.setShading(targets, entry.shading());
+        } else {
+            for (RenderSceneNode node : targets) {
+                scene.clearShading(node);
+            }
+        }
+    }
+
+    /** Opens the material panel under its button, and keeps the button's face lit while it is open. */
+    private void openMaterialPopup() {
+        if (materialOpen || materialPopup == null || materialPopup.isDisposed()) {
+            return;
+        }
+        fillMaterialList();
+        materialOpen = true;
+        materialPopup.pack();
+        Point at = materialButton.getLocation();
+        Rectangle button = materialButton.getBounds();
+        Point mapped = materialPopup.getDisplay().map(getShell(), null, at.x, at.y + button.height + 2);
+        materialPopup.setLocation(mapped);
+        materialPopup.setVisible(true);
+        getDisplay().addListener(SWT.MouseDown, outsideClick);
+    }
+
+    /** Hides the material panel again, and the lit face of the button with it. */
+    private void closeMaterialPopup() {
+        if (!materialOpen) {
+            return;
+        }
+        materialOpen = false;
+        getDisplay().removeListener(SWT.MouseDown, outsideClick);
+        if (materialPopup != null && !materialPopup.isDisposed() && materialPopup.getVisible()) {
+            materialPopup.setVisible(false);
+        }
+        if (materialButton != null && !materialButton.isDisposed() && materialButton.getSelection()) {
+            materialButton.setSelection(false);
+            Tick tick = tickFor(materialButton);
+            if (tick != null) {
+                paintTick(tick);
+            }
+        }
+    }
+
+    /**
+     * The materials the button offers.
+     *
+     * <p>Voyager knows nothing about where a host's materials come from, so a host that has a library
+     * hands it over here, and the toolbar then offers the names the authoring system used. Until then the
+     * authoring system used. Until then the built-in presets are offered.</p>
+     *
+     * @param library the materials to offer, or null to fall back to the presets
+     */
+    public void setMaterialLibrary(MaterialLibrary library) {
+        materialLibrary = library;
+    }
+
+    /** The library currently offered, null while the built-in presets are being used. */
+    public MaterialLibrary materialLibrary() {
+        return materialLibrary;
+    }
+
+    // ---------------------------------------------------------------- the spread
 
     /**
      * Opens the spread the person asked for: the whole assembly when ticked, otherwise the group that
      * is already open, otherwise the current selection. Nothing happens with an empty selection and the
      * tick off, because then there is no group to open and guessing one would move parts nobody picked;
-     * {@link #syncSpread()} keeps the slider greyed out in that case rather than swallowing the drag.
+     * {@link #syncSpread()} keeps the menu greyed out in that case rather than swallowing the drag.
      */
     private void applySpread(float factor) {
         Collection<RenderSceneNode> group = spreadGroup(factor);
@@ -562,26 +1211,39 @@ public final class SceneControlsPanel extends Composite {
         return scene.selection().isEmpty() ? null : scene.selection();
     }
 
-    /** Puts the slider and its label in step with the scene. */
+    /** Puts the button, the track and the typed number in step with the scene. */
     private void syncSpread() {
         float factor = scene.explosionFactor();
         applyingSpread = true;
         try {
-            int position = Math.round(factor * (SPREAD_STEPS / 2.0f));
-            spread.setSelection(Math.max(spread.getMinimum(), Math.min(spread.getMaximum(), position)));
             spreadValue.setText(Math.round(factor * 100.0f) + "%");
             boolean canSpread = spreadAll.getSelection() || !scene.selection().isEmpty()
                     || !scene.explosionTargets().isEmpty();
-            if (spread.isEnabled() != canSpread) {
-                spread.setEnabled(canSpread);
+            String hilfe = !canSpread
+                    ? "Select something to spread apart, or switch on \"Assembly\""
+                    : spreadAll.getSelection()
+                            ? "Spread the whole assembly"
+                            : "Spread the selected elements";
+            if (spreadButton.isEnabled() != canSpread) {
+                spreadButton.setEnabled(canSpread);
             }
-            if (!canSpread) {
-                spread.setToolTipText("Select something to spread apart, or tick \"Whole assembly\"");
-            } else if (spreadAll.getSelection()) {
-                spread.setToolTipText("Spread the whole assembly");
-            } else {
-                spread.setToolTipText("Spread the selected elements");
+            spreadButton.setToolTipText(hilfe);
+            if (spreadPopup == null || spreadPopup.isDisposed()) {
+                return;
             }
+            // A number being typed is the person's, not the scene's. Writing the scene's value into the
+            // field mid-typing would replace "1" with "0" the moment a change landed, which makes the
+            // field impossible to use.
+            boolean typing = spreadField.isFocusControl();
+            spreadSlider.setEnabled(canSpread);
+            spreadField.setEnabled(canSpread);
+            if (!typing) {
+                spreadSlider.setSelection(positionFor(factor));
+                spreadField.setText(Math.round(factor * 100.0f) + "");
+            }
+            spreadSlider.setToolTipText(hilfe);
+            spreadField.setToolTipText("Type a distance as a percentage of the model's own size and "
+                    + "press Enter. Any number is accepted, however far past the end of the track");
         } finally {
             applyingSpread = false;
         }
@@ -680,6 +1342,7 @@ public final class SceneControlsPanel extends Composite {
         applyingGrid = true;
         groundGrid.setSelection(enabled);
         applyingGrid = false;
+        syncTicks();
     }
 
     /** Whether the grid tick is showing itself checked. */
@@ -688,36 +1351,70 @@ public final class SceneControlsPanel extends Composite {
     }
 
     /**
-     * Lets the panel change whether the 3D view it was paired with keeps its camera still while a part
-     * is manipulated.
+     * Lets the panel switch box select on the 3D view it was paired with.
      *
-     * <p>Like the grid, this is a property of the view rather than of the scene, so the sink is the
-     * widget it belongs to. {@link VoyagerView} wires this up; a host that builds the parts itself can
-     * pass the same thing through
-     * {@link Viewer3DPanel#setCameraHoldsWhileManipulating(boolean)}.</p>
+     * <p>Box select is a property of the view rather than of the scene, so like the ground grid it has
+     * no scene state to read or write; the sink is the widget it belongs to. {@link VoyagerView} wires
+     * this up; a host that builds the parts itself can pass the same thing through
+     * {@link Viewer3DPanel#setMarqueeSelecting(boolean)}.</p>
      */
-    public void setCameraHoldToggle(Consumer<Boolean> sink) {
-        this.cameraHoldSink = sink;
+    public void setMarqueeToggle(Consumer<Boolean> sink) {
+        this.marqueeSink = sink;
     }
 
     /**
-     * Shows the camera-hold tick as checked or unchecked, without acting on anything.
+     * Shows the box-select toggle lit or unlit, without acting on anything.
      *
-     * <p>For a host that owns the mode — its own toolbar, the viewer's context menu, or a saved
-     * setting — so the tick reads the truth instead of contradicting the picture.</p>
+     * <p>For a host that owns box select — its own toolbar, or the {@code b} key in the 3D view — so the
+     * button reads the truth instead of contradicting what the mouse would do.</p>
      */
-    public void setCameraHoldSelected(boolean hold) {
-        if (cameraHold == null || cameraHold.getSelection() == hold) {
+    public void setMarqueeSelected(boolean enabled) {
+        if (marqueeButton == null || marqueeSelected == enabled) {
             return;
         }
-        applyingHold = true;
-        cameraHold.setSelection(hold);
-        applyingHold = false;
+        marqueeSelected = enabled;
+        selectMode();
     }
 
-    /** Whether the camera-hold tick is showing itself checked. */
-    public boolean cameraHoldSelected() {
-        return cameraHold != null && cameraHold.getSelection();
+    /** Whether the box-select toggle is showing itself lit. */
+    public boolean marqueeSelected() {
+        return marqueeButton != null && marqueeButton.getSelection();
+    }
+
+    /**
+     * Lets the panel change what a box-select band picks.
+     *
+     * <p>The scope belongs to the 3D view, which is where the band is measured, not to the scene, so
+     * there is no scene state to write. {@link VoyagerView} wires this up.</p>
+     */
+    public void setMarqueeScopeSink(Consumer<MarqueeScope> sink) {
+        this.marqueeScopeSink = sink;
+    }
+
+    /**
+     * Shows one of the two box-select scopes in the settings panel, without acting on anything.
+     *
+     * <p>For a host that sets the scope itself — a saved preference, or its own toolbar — so the combo
+     * reads the truth the moment the panel is opened.</p>
+     */
+    public void setMarqueeScopeSelected(MarqueeScope scope) {
+        marqueeScopeValue = scope == null ? MarqueeScope.LEAVES : scope;
+        selectMarqueeScope();
+    }
+
+    /** The scope the panel is showing. */
+    public MarqueeScope marqueeScopeSelected() {
+        return marqueeScopeValue;
+    }
+
+    /** Puts the combo in step with the scope the view is using. */
+    private void selectMarqueeScope() {
+        applyingMarqueeScope = true;
+        try {
+            marqueeScopeCombo.select(marqueeScopeValue.ordinal());
+        } finally {
+            applyingMarqueeScope = false;
+        }
     }
 
     // ---------------------------------------------------------------- keeping in step
@@ -736,22 +1433,57 @@ public final class SceneControlsPanel extends Composite {
     }
 
     /**
-     * Marks the radio for the mode the scene is in.
+     * Marks the button for the mode the scene is in.
      *
      * <p>The scene is the one that knows, so a host calling {@link RenderScene#setInteractionMode} —
-     * or a shortcut key added later — moves the selection here rather than leaving the two out of step.
+     * or a shortcut key added later — moves the highlight here rather than leaving the two out of step.
      * {@link Button#setSelection} does not notify listeners, so this cannot bounce back into the scene.</p>
+     *
+     * <p>The buttons are toggles rather than a radio group, so nothing stops two of them being on at
+     * once; this is what makes that impossible, and it is also the only place the highlight is painted.
+     * A push button's face comes from the widget theme and cannot be tinted, so the "this one is on"
+     * colour is painted into the picture — see {@link ViewerIcons#activeImage}.</p>
      */
     private void selectMode() {
         RenderScene.InteractionMode current = scene.interactionMode();
         RenderScene.InteractionMode[] modes = RenderScene.InteractionMode.values();
         for (int i = 0; i < modeButtons.length; i++) {
-            modeButtons[i].setSelection(modes[i] == current);
+            boolean active = modes[i] == current;
+            modeButtons[i].setSelection(active);
+            modeButtons[i].setImage(active
+                    ? icons.activeImage(modeGlyphs[i], modes[i].label(),
+                            modeButtonSize.width(), modeButtonSize.height())
+                    : icons.image(modeGlyphs[i], modes[i].label(),
+                            modeButtonSize.width(), modeButtonSize.height()));
         }
+        if (marqueeButton == null || modeButtonSize == null) {
+            return;
+        }
+        // The band is not a scene mode, so the scene cannot say whether it is on; the panel remembers
+        // what the widget last answered. It is lit the same way the modes are, because a row of four
+        // controls where one uses a different "on" colour is worse than no colour at all.
+        applyingMarquee = true;
+        marqueeButton.setSelection(marqueeSelected);
+        applyingMarquee = false;
+        marqueeButton.setImage(marqueeSelected
+                ? icons.activeImage(Glyph.MARQUEE, MARQUEE_LABEL, modeButtonSize.width(), modeButtonSize.height())
+                : icons.image(Glyph.MARQUEE, MARQUEE_LABEL, modeButtonSize.width(), modeButtonSize.height()));
     }
 
     private void onDispose(Event event) {
         scene.removeListener(changeListener);
+        getDisplay().removeListener(SWT.MouseDown, outsideClick);
+        // The panel is a window of its own rather than a child of this composite, so it is not swept
+        // away with it and would be left on screen over whatever replaced the view.
+        if (settingsPopup != null && !settingsPopup.isDisposed()) {
+            settingsPopup.dispose();
+        }
+        if (materialPopup != null && !materialPopup.isDisposed()) {
+            materialPopup.dispose();
+        }
+        if (spreadPopup != null && !spreadPopup.isDisposed()) {
+            spreadPopup.dispose();
+        }
         icons.dispose();
         swatchColor = null;
     }
@@ -772,7 +1504,113 @@ public final class SceneControlsPanel extends Composite {
         button.setImage(icons.image(glyph, name));
         button.setToolTipText(hilfe);
         named(button, name);
+        captioned.add(new CaptionedButton(button, glyph, name));
         return button;
+    }
+
+    /**
+     * A yes/no control drawn exactly like the buttons around it: the glyph, the word under it, and a
+     * tick in the corner of the face while the answer is yes.
+     *
+     * <p>A {@code SWT.CHECK} box was the obvious widget and is what this panel used to use. It was
+     * replaced because it draws a small square with the word beside it: it is neither the same shape as
+     * its neighbours nor the same height, so a row of them reads as a row of buttons with a few
+     * unrelated marks dropped in. The word is also the longest thing in the group — "Whole assembly" —
+     * which drags the whole row wider than it needs to be.</p>
+     *
+     * <p>What is kept is the meaning: {@link Button#getSelection()} still answers the question, so a
+     * host driving these through the 3D widget sees no difference.</p>
+     */
+    private Button toggle(Glyph glyph, String hilfe, String name) {
+        Button button = new Button(this, SWT.TOGGLE);
+        button.setToolTipText(hilfe);
+        named(button, name);
+        Tick tick = new Tick(button, glyph, name);
+        ticks.add(tick);
+        captioned.add(new CaptionedButton(button, glyph, name));
+        button.addListener(SWT.Selection, event -> paintTick(tick));
+        return button;
+    }
+
+    /**
+     * Repaints every yes/no control with the face that matches its answer.
+     *
+     * <p>SWT only draws a toggle's "pressed" state as a slightly darker grey, which next to the lit
+     * mode buttons would be impossible to read. The face and the tick are therefore painted into the
+     * picture — see {@link ViewerIcons#onImage}.</p>
+     */
+    private void syncTicks() {
+        for (Tick tick : ticks) {
+            if (tick.width != 0) {
+                paintTick(tick);
+            }
+        }
+    }
+
+    /**
+     * Makes the captioned buttons of each group the same size as each other.
+     *
+     * <p>A push button's face is only ever as big as the picture it is handed, and the pictures differ
+     * as wide as their captions do — "Flip" against "Whole assembly". So the panel measures what each
+     * button in a group would want, and hands all of them a picture of that group's largest size, glyph
+     * and word centred in the extra room. Buttons that sit side by side at different widths read as a
+     * pile; buttons of one width with a rule between the clusters read as a row of controls.</p>
+     *
+     * <p>The size is settled per group rather than for the whole panel on purpose. One width everywhere
+     * would make every button as wide as the widest caption on the panel, and the panel would then need
+     * a row more than it does.</p>
+     */
+    private void equaliseButtons() {
+        closeGroup();
+        int height = icons.buttonHeight();
+        for (int group = 0; group < captionedGroups.size(); group++) {
+            List<CaptionedButton> buttons = captionedGroups.get(group);
+            int width = 0;
+            for (CaptionedButton entry : buttons) {
+                width = Math.max(width, icons.buttonWidth(entry.name));
+            }
+            for (CaptionedButton entry : buttons) {
+                Tick tick = tickFor(entry.button);
+                if (tick == null) {
+                    entry.button.setImage(icons.image(entry.glyph, entry.name, width, height));
+                } else {
+                    tick.width = width;
+                    tick.height = height;
+                    paintTick(tick);
+                }
+            }
+            if (group == modeGroup) {
+                modeButtonSize = new GroupedFlowLayout.Fixed(width, height);
+            }
+        }
+    }
+
+    /** The yes/no control behind {@code button}, or {@code null} if it is an ordinary push button. */
+    private Tick tickFor(Button button) {
+        for (Tick tick : ticks) {
+            if (tick.button == button) {
+                return tick;
+            }
+        }
+        return null;
+    }
+
+    /** Hands a yes/no control the face that matches its answer. */
+    private void paintTick(Tick tick) {
+        tick.button.setImage(tick.button.getSelection()
+                ? icons.onImage(tick.glyph, tick.name, tick.width, tick.height)
+                : icons.image(tick.glyph, tick.name, tick.width, tick.height));
+    }
+
+    /**
+     * Ends the group being built, so the buttons gathered so far are sized among themselves and not
+     * against the buttons that come after the rule.
+     */
+    private void closeGroup() {
+        if (!captioned.isEmpty()) {
+            captionedGroups.add(List.copyOf(captioned));
+            captioned = new ArrayList<>();
+        }
     }
 
     /**
@@ -783,6 +1621,7 @@ public final class SceneControlsPanel extends Composite {
      * listener rather than a setter.</p>
      */
     private static void named(Button button, String name) {
+        button.setData(NAME_KEY, name);
         button.getAccessible().addAccessibleListener(AccessibleListener.getNameAdapter(event -> {
             if (event.result == null || event.result.isEmpty()) {
                 event.result = name;
@@ -790,14 +1629,29 @@ public final class SceneControlsPanel extends Composite {
         }));
     }
 
+    /** The key a control's spoken name is filed under, see {@link #named(Button, String)}. */
+    private static final String NAME_KEY = "voyager.name";
+
+    /**
+     * The name {@code control} was given, or the empty string.
+     *
+     * <p>The words on this panel are painted into the pictures, so {@link Button#getText()} is empty
+     * and cannot say which control is which — neither to a screen reader nor to a test. The name is
+     * filed on the control instead, and this is how anything outside the panel asks for it.</p>
+     */
+    static String nameOf(Control control) {
+        Object name = control.getData(NAME_KEY);
+        return name == null ? "" : name.toString();
+    }
+
     /**
      * A vertical rule between the groups of controls, so the eye sorts them before the
-     * brain has read a word.
+     * brain has read a word. It asks for the height of a row of buttons; the layout then
+     * stretches it to the row it actually lands on.
      */
     private void separator() {
+        closeGroup();
         Label rule = new Label(this, SWT.SEPARATOR);
-        RowData data = new RowData();
-        data.height = icons.captionedHeight() + 10;
-        rule.setLayoutData(data);
+        rule.setLayoutData(new GroupedFlowLayout.Fixed(SWT.DEFAULT, icons.captionedHeight() + 10));
     }
 }

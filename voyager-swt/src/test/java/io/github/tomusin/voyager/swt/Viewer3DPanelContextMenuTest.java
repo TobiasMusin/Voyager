@@ -374,10 +374,10 @@ class Viewer3DPanelContextMenuTest {
 
     /**
      * "Fit all" is the way out of a view the user has flown into a single part, so it works with no
-     * selection at all.
+     * selection at all, and it frames what is switched on rather than everything the file carried.
      */
     @Test
-    void fitAllFramesTheWholeScene() throws IOException {
+    void fitAllFramesTheVisibleScene() throws IOException {
         try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
             RenderScene scene = openFixture();
             RecordingFactory factory = new RecordingFactory();
@@ -390,7 +390,7 @@ class Viewer3DPanelContextMenuTest {
             factory.handle.calls.clear();
             choose(item(menu, "Fit all"));
 
-            assertEquals(List.of("draw", "fitAll"), factory.handle.calls);
+            assertEquals(List.of("draw", "fitVisible"), factory.handle.calls);
         }
     }
 
