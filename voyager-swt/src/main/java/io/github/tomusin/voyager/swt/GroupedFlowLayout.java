@@ -205,8 +205,16 @@ final class GroupedFlowLayout extends Layout {
         return shown;
     }
 
+    /**
+     * True only for the vertical rules.
+     *
+     * <p>The style bit cannot answer this on its own: {@code SWT.TOGGLE} <em>is</em>
+     * {@code SWT.SEPARATOR} — SWT defines one as the other — so reading the bit alone calls every
+     * yes/no button a rule. A rule at the head of a row is given no room to draw in, so that
+     * mistake made the first yes/no button of a row vanish from the toolbar.</p>
+     */
     private static boolean isRule(Control control) {
-        return (control.getStyle() & SWT.SEPARATOR) != 0;
+        return control instanceof Label && (control.getStyle() & SWT.SEPARATOR) != 0;
     }
 
     /** True for the plain text labels and separators that belong with what follows. */

@@ -120,6 +120,33 @@ class VoyagerViewLayoutTest {
     }
 
     /**
+     * Every control the user can act on has to be given room to draw in.
+     *
+     * <p>A rule at the head of a row is deliberately given no room — there is nothing left of it to
+     * divide — which is the one case the layout may produce a zero-sized control for. It happened to be
+     * the only case for a while, and hid the settings button entirely: {@code SWT.TOGGLE} is defined as
+     * {@code SWT.SEPARATOR}, so the layout read the yes/no buttons as rules and gave the first one of a
+     * row no bounds at all. The button was there, measurable, and invisible.</p>
+     */
+    @Test
+    void everyNamedControlIsGivenRoomToDrawIn() {
+        VoyagerView view = new VoyagerView(shell, RenderScene.fromSessions(List.of()));
+        shell.open();
+        shell.setSize(1400, 700);
+        shell.layout(true, true);
+
+        for (Control control : view.controls().getChildren()) {
+            String name = SceneControlsPanel.nameOf(control);
+            if (name.isEmpty()) {
+                continue;
+            }
+            Rectangle bounds = control.getBounds();
+            assertTrue(bounds.width > 0 && bounds.height > 0,
+                    name + " has no room to draw in: " + bounds);
+        }
+    }
+
+    /**
      * The settings of the file live in a panel of their own rather than in the row, so the panel has to
      * exist even before it is opened: the combos are kept in step with the scene from the start, and a
      * host that changes a setting has to see the new value the moment the panel opens.
