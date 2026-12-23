@@ -301,12 +301,11 @@ dialog — build the three panels over the same scene:
 SceneGraphPanel graph = new SceneGraphPanel(treeSite, SWT.NONE, scene);
 Viewer3DPanel viewer = new Viewer3DPanel(editorSite, SWT.NONE, scene);
 SceneControlsPanel controls = new SceneControlsPanel(controlSite, SWT.NONE, scene);
-controls.setCameraReset(viewer::resetView);
 controls.setCameraFit(viewer::fitAll);
 controls.setCameraFitSelection(viewer::fitSelection);
 ```
 
-the scene is what keeps them in step, not the widgets, so only the three camera calls have to be wired
+the scene is what keeps them in step, not the widgets, so only the two camera calls have to be wired
 by hand. a host that changes the scene itself is heard by all three parts automatically; if it edits the
 `SceneSession` directly instead of going through `RenderScene`, it announces that with
 `scene.announce(new RenderScene.Change(...))`.

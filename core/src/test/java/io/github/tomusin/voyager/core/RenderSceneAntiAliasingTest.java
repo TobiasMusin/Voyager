@@ -53,9 +53,10 @@ class RenderSceneAntiAliasingTest {
     @Test
     void changingTheSampleCountTellsTheListenersOnce() {
         Fixture fixture = fixture();
-        fixture.scene.setSampleCount(8);
+        int anders = RenderScene.DEFAULT_SAMPLE_COUNT == 16 ? 8 : 16;
+        fixture.scene.setSampleCount(anders);
 
-        assertEquals(8, fixture.scene.sampleCount());
+        assertEquals(anders, fixture.scene.sampleCount());
         assertEquals(1, fixture.changes.size());
         assertEquals(Change.Kind.ANTI_ALIASING, fixture.changes.get(0).kind());
     }

@@ -327,7 +327,6 @@ public final class SceneControlsPanel extends Composite {
     /** The material the colour button's drop currently shows, so a refresh that changes nothing makes nothing. */
     private NodeMaterial swatchMaterial;
 
-    private Runnable cameraReset;
     private Runnable cameraFit;
     private Runnable cameraFitSelection;
 
@@ -433,15 +432,6 @@ public final class SceneControlsPanel extends Composite {
     private void createCameraActions() {
         separator();
         title("Camera");
-        Button resetCamera = push(Glyph.CAMERA,
-                "Look straight at the part from the front, at the distance it was framed at",
-                "Front");
-        resetCamera.addListener(SWT.Selection, event -> {
-            if (cameraReset != null) {
-                cameraReset.run();
-            }
-        });
-
         Button fitAll = push(Glyph.FIT_ALL, "Move in until the part you can see fills the view (F)",
                 "Fit all");
         fitAll.addListener(SWT.Selection, event -> {
@@ -1444,15 +1434,6 @@ public final class SceneControlsPanel extends Composite {
     }
 
     // ---------------------------------------------------------------- the camera
-
-    /**
-     * Lets the panel reset the camera of a 3D view it was paired with. {@link VoyagerView} wires this
-     * up; a host that builds the parts itself can pass the same thing through
-     * {@link Viewer3DPanel#resetView()}.
-     */
-    public void setCameraReset(Runnable reset) {
-        this.cameraReset = reset;
-    }
 
     /**
      * Lets the panel fit a 3D view it was paired with to its scene. {@link VoyagerView} wires this

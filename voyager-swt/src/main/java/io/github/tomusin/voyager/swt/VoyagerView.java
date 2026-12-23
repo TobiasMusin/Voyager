@@ -90,7 +90,6 @@ public final class VoyagerView extends Composite {
         // control on top of all its siblings.
         controls.moveAbove(null);
 
-        controls.setCameraReset(viewer::resetView);
         controls.setCameraFit(viewer::fitAll);
         controls.setCameraFitSelection(viewer::fitSelection);
         controls.setGroundGridToggle(viewer::setGroundGrid);

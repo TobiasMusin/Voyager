@@ -53,8 +53,6 @@ final class ViewerIcons {
         RESET,
         /** A circle with a cross: throw the edits away. */
         DISCARD,
-        /** A camera: the camera-only actions. */
-        CAMERA,
         /** Four corner brackets: frame the whole part. */
         FIT_ALL,
         /** Corner brackets around a dot: frame what is selected. */
@@ -131,6 +129,15 @@ final class ViewerIcons {
 
     /** How round the corner of that highlight is, in pixels. */
     private static final int ECKUNG = 6;
+
+    /**
+     * The hue the material ball is filled with when the host has not picked one.
+     *
+     * <p>A material is a surface with a colour, so a grey ball would hide the very thing the button is
+     * for. This soft blue is pale enough that the ink outline, the equator and the glint still stand out
+     * against it, and it is the same family as {@link #AKTIV} so a switched-on button does not clash.</p>
+     */
+    private static final RGB MATERIAL_PASTELL = new RGB(190, 215, 240);
 
     /**
      * How much smaller the word under a glyph is than the panel's own text, as a share.
@@ -402,6 +409,10 @@ final class ViewerIcons {
     private Image paint(Glyph glyph, String caption, int width, int height, boolean aktiv, boolean haerkchen,
             RGB farbe) {
         Point extent = caption == null ? null : measure(captionFont, caption);
+        // The colour a glyph is drawn in: what the user picked for the colour button, and a standing
+        // pastel for the material ball, whose whole point is that a surface has a hue. A glyph with a
+        // colour is outlined in the ink layer so that the colour reaches its inside.
+        RGB ton = farbe != null ? farbe : (glyph == Glyph.MATERIAL ? MATERIAL_PASTELL : null);
         int band = extent == null ? 0 : Math.max(fontHeight, extent.y);
         int needed = size + CAPTION_GAP * (caption == null ? 0 : 1) + band;
         int w = Math.max(width, Math.max(size, extent == null ? size : extent.x));
@@ -414,7 +425,7 @@ final class ViewerIcons {
             Pen pen = new Pen(gc, size, device, links, top);
             // A glyph that carries a colour is outlined in the ink layer, so that the colour underneath
             // reaches the inside of the shape instead of being buried under it.
-            draw(glyph, pen, farbe != null);
+            draw(glyph, pen, ton != null);
             if (haerkchen) {
                 // The tick belongs to the face rather than to the glyph, so it is painted in the corner
                 // of the picture instead of in the glyph's centred unit square. That keeps it clear of
@@ -433,7 +444,7 @@ final class ViewerIcons {
         // The colour a glyph carries is a layer of its own, painted from the same shapes: the drop of
         // the colour button is filled with what the user picked while its outline stays the ink colour
         // every other glyph is drawn in.
-        byte[] farbeEbene = farbe == null ? null
+        byte[] farbeEbene = ton == null ? null
                 : layer(w, h, gc -> draw(glyph, new Pen(gc, size, device, links, top), false));
         byte[] face = aktiv ? layer(w, h, gc -> {
             int arc = 2 * ECKUNG;
@@ -442,7 +453,7 @@ final class ViewerIcons {
 
         PaletteData palette = new PaletteData(0xFF0000, 0xFF00, 0xFF);
         RGB inkRgb = device.getSystemColor(SWT.COLOR_WIDGET_FOREGROUND).getRGB();
-        RGB farbeRgb = farbe == null ? inkRgb : farbe;
+        RGB farbeRgb = ton == null ? inkRgb : ton;
         ImageData out = filled(palette, w, h);
         // The three layers are stacked bottom up - the lit face, then the colour of the glyph, then the
         // ink - and each one only covers what the layers above it left free. The pixel is the weighted
@@ -488,14 +499,13 @@ final class ViewerIcons {
             case EYE -> eye(pen);
             case RESET -> reset(pen);
             case DISCARD -> discard(pen);
-            case CAMERA -> camera(pen);
             case FIT_ALL -> brackets(pen, false);
             case FIT_SELECTION -> brackets(pen, true);
             case FLIP -> flip(pen);
             case GRID -> grid(pen);
             case SETTINGS -> settings(pen);
             case COLOUR_RESET -> colourReset(pen, kontur);
-            case MATERIAL -> material(pen);
+            case MATERIAL -> material(pen, kontur);
             case CURSOR -> cursor(pen);
             case MOVE -> move(pen);
             case SCALE -> scale(pen);
@@ -532,6 +542,12 @@ final class ViewerIcons {
             gc.setForeground(device.getSystemColor(SWT.COLOR_WHITE));
             gc.setAntialias(SWT.ON);
             gc.setTextAntialias(SWT.ON);
+            // Round caps and joins: a stroke that ends flat leaves a square butt that, at this size,
+            // reads as a step in the line, and two strokes meeting at a sharp corner stick out past
+            // each other. Rounded ends make the whole set look like one drawing instead of a set of
+            // boxes.
+            gc.setLineCap(SWT.CAP_ROUND);
+            gc.setLineJoin(SWT.JOIN_ROUND);
             gc.setLineWidth(Math.max(1, Math.round(size / 16f)));
             layer.paint(gc);
         } finally {
@@ -598,6 +614,51 @@ final class ViewerIcons {
                     Math.round((x2 - x1) * u), Math.round((y2 - y1) * u));
         }
 
+        /** A rectangle drawn in dots: a boundary that is being suggested rather than drawn. */
+        void dottedRect(float x1, float y1, float x2, float y2) {
+            int vorher = gc.getLineStyle();
+            gc.setLineStyle(SWT.LINE_DASH);
+            rect(x1, y1, x2, y2);
+            gc.setLineStyle(vorher);
+        }
+
+        /**
+         * Part of a circle, in the degrees SWT uses: nought at 3 o'clock, growing counter-clockwise,
+         * which on the screen means upwards.
+         */
+        void arc(float cx, float cy, float r, int anfang, int span) {
+            Path bogen = path();
+            try {
+                bogen.addArc(dx + u * (cx - r), dy + u * (cy - r), Math.round(2 * r * u),
+                        Math.round(2 * r * u), anfang, span);
+                gc.drawPath(bogen);
+            } finally {
+                bogen.dispose();
+            }
+        }
+
+        /**
+         * The almond two cubic curves make when they share both ends: the outline of an eye. Straight
+         * edges meeting at corners give a hexagon, which at this size shows flat spots where the
+         * curve should be.
+         */
+        void lens(float cx, float cy, float halbeBreite, float hoeheOben, float hoeheUnten) {
+            Path form = path();
+            try {
+                float links = dx + u * (cx - halbeBreite);
+                float rechts = dx + u * (cx + halbeBreite);
+                float mitte = dy + u * cy;
+                form.moveTo(links, mitte);
+                form.cubicTo(dx + u * (cx - halbeBreite * 0.42f), dy + u * (cy - hoeheOben),
+                        dx + u * (cx + halbeBreite * 0.42f), dy + u * (cy - hoeheOben), rechts, mitte);
+                form.cubicTo(dx + u * (cx + halbeBreite * 0.42f), dy + u * (cy + hoeheUnten),
+                        dx + u * (cx - halbeBreite * 0.42f), dy + u * (cy + hoeheUnten), links, mitte);
+                gc.drawPath(form);
+            } finally {
+                form.dispose();
+            }
+        }
+
         void outline(float... points) {
             polygon(points, false);
         }
@@ -624,6 +685,34 @@ final class ViewerIcons {
             }
         }
 
+        /**
+         * An arrow head straddling the end of a stroke: its point reaches {@link #KOPF_SPITZE} past the
+         * spot it is given, its base sits {@code KOPF_LAENGE} back along the direction of travel, and it
+         * is twice {@code KOPF_BREITE} across. Because the base is behind the given point rather than at
+         * it, the head overlaps the stroke and cannot read as a triangle that fell off the line.
+         *
+         * @param richtungX the direction the stroke is travelling in screen coordinates, as a unit vector
+         * @param richtungY ditto
+         */
+        void head(float x, float y, float richtungX, float richtungY) {
+            float querX = -richtungY;
+            float querY = richtungX;
+            filled(x + richtungX * KOPF_SPITZE, y + richtungY * KOPF_SPITZE,
+                    x - richtungX * KOPF_LAENGE + querX * KOPF_BREITE,
+                    y - richtungY * KOPF_LAENGE + querY * KOPF_BREITE,
+                    x - richtungX * KOPF_LAENGE - querX * KOPF_BREITE,
+                    y - richtungY * KOPF_LAENGE - querY * KOPF_BREITE);
+        }
+
+        /** The pixel column a point of the unit square lands on, for drawing a {@link Path} by hand. */
+        float px(float x) {
+            return dx + x * u;
+        }
+
+        float py(float y) {
+            return dy + y * u;
+        }
+
         /** The point on a circle at {@code grade} degrees, for parking an arrow head. */
         float headX(float cx, float r, double grade) {
             return cx + (float) (r * Math.cos(Math.toRadians(grade)));
@@ -634,8 +723,15 @@ final class ViewerIcons {
         }
     }
 
+    /**
+     * The eye: two curves that meet at the corners rather than a polygon, with the pupil filling the
+     * middle. The lids are drawn as cubics because a straight-sided almond has visible flat spots at
+     * this size, which is exactly what makes a glyph look cut out rather than drawn.
+     */
     private static void eye(Pen pen) {
-        pen.outline(0.06f, 0.5f, 0.3f, 0.18f, 0.7f, 0.18f, 0.94f, 0.5f, 0.7f, 0.82f, 0.3f, 0.82f);
+        // The lids reach three quarters of the way to their control points, so 0.42 of lift is what
+        // leaves an almond about as tall against its neighbours as it is wide across.
+        pen.lens(0.5f, 0.5f, 0.44f, 0.42f, 0.42f);
         pen.disc(0.5f, 0.5f, 0.16f);
     }
 
@@ -651,45 +747,24 @@ final class ViewerIcons {
         // One open ring with the gap on the right and an arrow head at the end of the stroke,
         // pointing the way the ring closes again: the counter-clockwise turn that stands for
         // "back the way it was". SWT measures angles from 3 o'clock counter-clockwise, so the
-        // stroke runs from 30 to 310 degrees.
+        // stroke runs from 30 to 310 degrees and travels towards the lower right at its end.
         float mittelpunkt = 0.5f;
-        float radius = 0.32f;
-        int anfang = 30;
+        float radius = 0.36f;
         int ende = 310;
-        Path bogen = pen.path();
-        try {
-            bogen.addArc(pen.u * (mittelpunkt - radius), pen.u * (mittelpunkt - radius),
-                    pen.u * 2 * radius, pen.u * 2 * radius, anfang, ende - anfang);
-            pen.gc.drawPath(bogen);
-        } finally {
-            bogen.dispose();
-        }
-        float x = pen.headX(mittelpunkt, radius, ende);
-        float y = pen.headY(mittelpunkt, radius, ende);
-        // The direction of travel and the outward radius at that point, both unit vectors in screen
-        // coordinates, where y grows down and so the sine terms swap sign.
+        pen.arc(mittelpunkt, mittelpunkt, radius, 30, ende - 30);
         double rad = Math.toRadians(ende);
-        float richtungX = (float) -Math.sin(rad);
-        float richtungY = (float) -Math.cos(rad);
-        float aussenX = (float) Math.cos(rad);
-        float aussenY = (float) -Math.sin(rad);
-        pen.filled(x + richtungX * KOPF_SPITZE, y + richtungY * KOPF_SPITZE,
-                x - richtungX * KOPF_LAENGE + aussenX * KOPF_BREITE,
-                y - richtungY * KOPF_LAENGE + aussenY * KOPF_BREITE,
-                x - richtungX * KOPF_LAENGE - aussenX * KOPF_BREITE,
-                y - richtungY * KOPF_LAENGE - aussenY * KOPF_BREITE);
+        pen.head(pen.headX(mittelpunkt, radius, ende), pen.headY(mittelpunkt, radius, ende),
+                (float) -Math.sin(rad), (float) -Math.cos(rad));
     }
 
+    /**
+     * A crossed-out ring, drawn as large as the ring of the gear beside it: the one action on the row
+     * that undoes everything deserves to be the biggest thing in its group rather than the smallest.
+     */
     private static void discard(Pen pen) {
-        pen.ring(0.5f, 0.5f, 0.34f);
-        pen.line(0.28f, 0.28f, 0.72f, 0.72f);
-        pen.line(0.72f, 0.28f, 0.28f, 0.72f);
-    }
-
-    private static void camera(Pen pen) {
-        pen.rect(0.08f, 0.34f, 0.62f, 0.74f);
-        pen.outline(0.62f, 0.44f, 0.92f, 0.3f, 0.92f, 0.78f, 0.62f, 0.64f);
-        pen.ring(0.35f, 0.54f, 0.13f);
+        pen.ring(0.5f, 0.5f, 0.4f);
+        pen.line(0.29f, 0.29f, 0.71f, 0.71f);
+        pen.line(0.71f, 0.29f, 0.29f, 0.71f);
     }
 
     /**
@@ -706,9 +781,14 @@ final class ViewerIcons {
         }
     }
 
-    /** The drop of paint with a line across it: the colour is not the user's to keep. */
+    /**
+     * The drop of paint with a line across it: the colour is not the user's to keep.
+     *
+     * <p>The drop is always an outline here. Filled, the line across it would be ink on ink and vanish,
+     * which is what made this button look like a second, identical colour button.</p>
+     */
     private static void colourReset(Pen pen, boolean kontur) {
-        droplet(pen, kontur);
+        droplet(pen, true);
         pen.line(0.16f, 0.86f, 0.86f, 0.16f);
     }
 
@@ -718,13 +798,22 @@ final class ViewerIcons {
      * <p>A sphere and not a cube, because the thing being chosen is how a surface answers the light —
      * the round silhouette is what shows a highlight, and a cube at sixteen pixels shows only flat
      * faces. The equator is an ellipse rather than a full ring so the ball reads as a solid volume, and
-     * the small disc up and to the left is the specular highlight, which is what separates a shiny
-     * material from a matt one in the first place.</p>
+     * the short arc up and to the left is the specular highlight, which is what separates a shiny
+     * material from a matt one in the first place. The ball is filled with a standing pastel, so the
+     * glyph says "a surface has a colour" even before one has been picked.</p>
      */
-    private static void material(Pen pen) {
+    private static void material(Pen pen, boolean kontur) {
+        if (!kontur) {
+            // The colour layer of this glyph is the ball itself: filled, so the pastel underneath the
+            // outline reaches the inside of the sphere instead of being hidden by it.
+            pen.disc(0.5f, 0.52f, 0.36f);
+            return;
+        }
         pen.ring(0.5f, 0.52f, 0.36f);
         pen.ellipse(0.5f, 0.62f, 0.36f, 0.13f);
-        pen.disc(0.36f, 0.34f, 0.09f);
+        // A short arc along the upper left rather than a filled dot: the mark a drawing uses for the
+        // place the light lands, and it stays legible when the ball is a dozen pixels across.
+        pen.arc(0.4f, 0.4f, 0.19f, 115, 60);
     }
 
     private static void brackets(Pen pen, boolean centre) {
@@ -743,22 +832,22 @@ final class ViewerIcons {
     }
 
     private static void flip(Pen pen) {
-        pen.filled(0.5f, 0.08f, 0.2f, 0.44f, 0.8f, 0.44f);
-        pen.filled(0.2f, 0.56f, 0.8f, 0.56f, 0.5f, 0.92f);
+        pen.filled(0.5f, 0.08f, 0.13f, 0.44f, 0.87f, 0.44f);
+        pen.filled(0.13f, 0.56f, 0.87f, 0.56f, 0.5f, 0.92f);
     }
 
     private static void grid(Pen pen) {
         // The floor as the camera sees it: the far edge shorter than the near one, and
         // the lines of the mesh converging towards it. Kept flat on purpose — a tall
         // trapezoid reads as a pyramid at sixteen pixels.
-        pen.outline(0.04f, 0.88f, 0.28f, 0.34f, 0.72f, 0.34f, 0.96f, 0.88f);
-        pen.line(0.42f, 0.34f, 0.33f, 0.88f);
-        pen.line(0.58f, 0.34f, 0.67f, 0.88f);
-        pen.line(0.16f, 0.61f, 0.84f, 0.61f);
+        pen.outline(0.04f, 0.84f, 0.28f, 0.24f, 0.72f, 0.24f, 0.96f, 0.84f);
+        pen.line(0.42f, 0.24f, 0.33f, 0.84f);
+        pen.line(0.58f, 0.24f, 0.67f, 0.84f);
+        pen.line(0.16f, 0.54f, 0.84f, 0.54f);
     }
 
     private static void cursor(Pen pen) {
-        pen.filled(0.2f, 0.08f, 0.2f, 0.78f, 0.4f, 0.6f, 0.56f, 0.9f, 0.68f, 0.84f, 0.52f, 0.55f, 0.78f, 0.55f);
+        pen.filled(0.15f, 0.08f, 0.15f, 0.78f, 0.38f, 0.6f, 0.55f, 0.9f, 0.68f, 0.84f, 0.51f, 0.55f, 0.79f, 0.55f);
     }
 
     private static void move(Pen pen) {
@@ -770,11 +859,20 @@ final class ViewerIcons {
         pen.filled(0.94f, 0.5f, 0.7f, 0.32f, 0.7f, 0.68f);
     }
 
+    /**
+     * Scaling: the dotted outline a part has now, and the double-headed arrow along the diagonal it
+     * grows along. The box is drawn in dots because it is the shape before the edit rather than a
+     * shape in the scene, and the arrow points both ways because a scale can go down as well as up.
+     */
     private static void scale(Pen pen) {
-        pen.rect(0.08f, 0.4f, 0.6f, 0.92f);
-        pen.line(0.34f, 0.66f, 0.86f, 0.14f);
-        pen.filled(0.94f, 0.06f, 0.6f, 0.14f, 0.86f, 0.4f);
+        pen.dottedRect(0.14f, 0.44f, 0.62f, 0.92f);
+        pen.line(0.46f, 0.6f, 0.88f, 0.18f);
+        pen.head(0.88f, 0.18f, KOPF_SCHRAEG, (float) -KOPF_SCHRAEG);
+        pen.head(0.46f, 0.6f, (float) -KOPF_SCHRAEG, KOPF_SCHRAEG);
     }
+
+    /** The unit vector of a 45 degree diagonal, which is the only direction the scale arrow uses. */
+    private static final float KOPF_SCHRAEG = 0.7071f;
 
     /**
      * The rubber band: a rectangle whose edges are dashes rather than lines, with the pointer
@@ -830,18 +928,35 @@ final class ViewerIcons {
      *               the user picked.
      */
     private static void droplet(Pen pen, boolean kontur) {
-        Path path = pen.path();
+        Path form = pen.path();
         try {
-            path.addArc(pen.u * 0.2f, pen.u * 0.42f, pen.u * 0.6f, pen.u * 0.6f, 200, 140);
-            path.lineTo(pen.u * 0.5f, pen.u * 0.08f);
-            path.close();
+            // Cubic curves throughout: two for the shoulders and two quarter circles for the belly.
+            // The shape used to be one arc with two straight lines to a point, and its arc box ran to
+            // y = 1.02: the drop sat low in the button and its own picture clipped the bottom off it.
+            // SWT's Path has no arcTo, so the round bottom is built from the usual approximation of a
+            // quarter circle - controls one kappa-radius out along the tangents.
+            float r = 0.31f;
+            float k = r * 0.5523f;
+            float bauch = 0.58f;
+            float spitze = 0.11f;
+            float schulter = bauch - 0.09f;
+            form.moveTo(pen.px(0.5f), pen.py(spitze));
+            form.cubicTo(pen.px(0.5f + 0.76f * r), pen.py(spitze + 0.68f * (schulter - spitze)),
+                    pen.px(0.5f + r), pen.py(schulter), pen.px(0.5f + r), pen.py(bauch));
+            form.cubicTo(pen.px(0.5f + r), pen.py(bauch + k), pen.px(0.5f + k), pen.py(bauch + r),
+                    pen.px(0.5f), pen.py(bauch + r));
+            form.cubicTo(pen.px(0.5f - k), pen.py(bauch + r), pen.px(0.5f - r), pen.py(bauch + k),
+                    pen.px(0.5f - r), pen.py(bauch));
+            form.cubicTo(pen.px(0.5f - r), pen.py(schulter), pen.px(0.5f - 0.76f * r),
+                    pen.py(spitze + 0.68f * (schulter - spitze)), pen.px(0.5f), pen.py(spitze));
+            form.close();
             if (kontur) {
-                pen.gc.drawPath(path);
+                pen.gc.drawPath(form);
             } else {
-                pen.gc.fillPath(path);
+                pen.gc.fillPath(form);
             }
         } finally {
-            path.dispose();
+            form.dispose();
         }
     }
 

@@ -182,12 +182,18 @@ public final class RenderScene {
     /**
      * Samples per pixel a scene asks for until a host says otherwise.
      *
-     * <p>Four rather than none: the stair-stepping along a part's silhouette is the first thing a
-     * person reads as poor quality, and 4x is a count every GL 3.3 implementation offers at a cost a
-     * desktop GPU hides. A driver with no multisampling still gets a picture — each surface lowers the
-     * request to what it can build, and 0 is always buildable.</p>
+     * <p>Eight rather than none: the stair-stepping along a part's silhouette is the first thing a
+     * person reads as poor quality. Four was the first default and it is not enough — a nearly
+     * horizontal edge is the case multisampling handles worst, because the samples of one pixel
+     * straddle the edge at only a few different heights, so the edge still lands on one colour or the
+     * other. Eight halves that error again, and a desktop GPU hides the cost at the sizes a viewer is
+     * opened at. A driver with no multisampling still gets a picture — each surface lowers the request
+     * to what it can build, and 0 is always buildable.</p>
+     *
+     * <p>A host that would rather trade edges for frame rate says so with
+     * {@link #setSampleCount(int)}; the value is a starting point, not a promise.</p>
      */
-    public static final int DEFAULT_SAMPLE_COUNT = 4;
+    public static final int DEFAULT_SAMPLE_COUNT = 8;
 
     /**
      * Which way the thing a file models stands in the world it was modelled in.

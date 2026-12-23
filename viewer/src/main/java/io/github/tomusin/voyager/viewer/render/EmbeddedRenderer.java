@@ -85,8 +85,13 @@ final class EmbeddedRenderer implements RendererHandle {
      * to. Turning multisampling off in the window is a frame-rate decision, and a host that exports a
      * picture while the user has done that would otherwise get jagged edges in the export and
      * wonder why the PNG does not match the picture they were looking at.</p>
+     *
+     * <p>Eight rather than four: an offscreen framebuffer is paid for once per picture instead of once
+     * per frame, so the count a window would have to ration is cheap here, and four is the count whose
+     * error on a nearly horizontal edge is still visible after the picture has been scaled down onto
+     * the page.</p>
      */
-    private static final int MINDESTENS_CAPTURE_SAMPLES = 4;
+    private static final int MINDESTENS_CAPTURE_SAMPLES = 8;
     /**
      * The sample count {@link #captureSurface} was built with.
      *
