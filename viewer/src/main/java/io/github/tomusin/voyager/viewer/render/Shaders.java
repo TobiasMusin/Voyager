@@ -208,24 +208,39 @@ public record Shaders(String vertex, String fragment, Background background, Giz
     public static final Shaders DEFAULT = new Shaders("""
             #version 330 core
             layout(location = 0) in vec3 aPos;
+            // The normal the file authored for this corner, when it authored any. Attribute 1 is
+            // disabled rather than fed zeros for a mesh without them; see uHasAuthoredNormal.
+            layout(location = 1) in vec3 aNormal;
             uniform mat4 uMVP;
             uniform mat4 uModel;
+            // Normals do not transform like points: a part stretched along one axis has to have its
+            // normals stretched the other way, or a scaled fillet stops being lit where it curves.
+            uniform mat3 uNormalMatrix;
             out vec3 vWorldPos;
+            out vec3 vAuthoredNormal;
             void main() {
                 vec4 world = uModel * vec4(aPos, 1.0);
                 gl_Position = uMVP * world;
                 vWorldPos = world.xyz;
+                vAuthoredNormal = uNormalMatrix * aNormal;
                 gl_PointSize = max(2.0, %EXT% * 0.01);
             }
             """, """
             #version 330 core
             in vec3 vWorldPos;
+            in vec3 vAuthoredNormal;
             uniform vec3 uCameraPosition;
             uniform vec3 uViewDirection;
             uniform int uParallelView;
             uniform int uCoordinateColorMode;
             uniform int uSelected;
             uniform vec4 uBaseColor;
+            // 0 interpolates the normals the file authored per triangle corner, 1 uses the plane of
+            // each triangle. Which one a host asks for is a look; whether it is possible at all is
+            // decided by uHasAuthoredNormal, because a mesh with no authored normals has nothing to
+            // interpolate and inventing them would round off every crease in the part.
+            uniform int uShadingMode;
+            uniform int uHasAuthoredNormal;
             // The reflection the file authored: ambient floor, specular colour, self-lit colour and
             // the specular exponent. Uploading them rather than hardcoding a plastic response is
             // what makes two differently authored parts look different.
@@ -260,12 +275,33 @@ public record Shaders(String vertex, String fragment, Background background, Giz
                     return;
                 }
 
-                vec3 normal = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
-                if (!gl_FrontFacing) normal = -normal;
                 // A parallel projection has no eye, so a view vector measured from the surface is
                 // meaningless; every ray runs along the view axis instead.
                 vec3 viewDirection = uParallelView != 0 ? uViewDirection
                     : normalize(uCameraPosition - vWorldPos);
+
+                vec3 normal;
+                if (uShadingMode == 0 && uHasAuthoredNormal != 0) {
+                    // The surface the tessellation came from, interpolated across the triangle. A file
+                    // that stores one normal per corner rather than one per face is stating that
+                    // surface, which is why a coarse patch of triangles can read as a smooth solid.
+                    //
+                    // The normal is then made to face the viewer rather than taken from the winding:
+                    // a tessellation whose triangles are wound inconsistently - which a JT file can
+                    // carry, because the shading never needed the winding - would otherwise light half
+                    // the part from behind.
+                    normal = normalize(vAuthoredNormal);
+                    if (dot(normal, viewDirection) < 0.0) {
+                        normal = -normal;
+                    }
+                } else {
+                    // The plane of the triangle itself, read off how it landed on the screen. This is
+                    // the only normal a mesh without authored normals has, and it is the honest answer
+                    // when a host wants to see where the tessellation actually put its triangles.
+                    normal = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
+                    if (!gl_FrontFacing) normal = -normal;
+                }
+
                 vec3 baseColor = uBaseColor.rgb;
                 vec3 color;
 

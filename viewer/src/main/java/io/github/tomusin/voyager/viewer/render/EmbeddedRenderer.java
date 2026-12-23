@@ -14,6 +14,7 @@ import io.github.tomusin.voyager.core.render.OrbitPose;
 import io.github.tomusin.voyager.core.render.Projection;
 import io.github.tomusin.voyager.core.render.RenderCapture;
 import io.github.tomusin.voyager.core.render.RendererHandle;
+import io.github.tomusin.voyager.core.render.ShadingMode;
 import io.github.tomusin.voyager.core.render.Viewport;
 import io.github.tomusin.voyager.core.render.gizmo.GizmoHandle;
 import io.github.tomusin.voyager.core.render.gizmo.GizmoLayout;
@@ -408,6 +409,16 @@ final class EmbeddedRenderer implements RendererHandle {
     @Override
     public void setCoordinateColors(boolean enabled) {
         options = options.withCoordinateColor(enabled);
+    }
+
+    @Override
+    public ShadingMode shadingMode() {
+        return options.shading();
+    }
+
+    @Override
+    public void setShadingMode(ShadingMode mode) {
+        options = options.withShading(mode);
     }
 
     /**

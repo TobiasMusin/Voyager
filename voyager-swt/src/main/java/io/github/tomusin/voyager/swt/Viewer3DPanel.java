@@ -31,6 +31,7 @@ import io.github.tomusin.voyager.core.render.Projection;
 import io.github.tomusin.voyager.core.render.RenderCapture;
 import io.github.tomusin.voyager.core.render.RendererFactory;
 import io.github.tomusin.voyager.core.render.RendererHandle;
+import io.github.tomusin.voyager.core.render.ShadingMode;
 import io.github.tomusin.voyager.core.render.Viewport;
 import io.github.tomusin.voyager.core.render.gizmo.GizmoHandle;
 
@@ -161,6 +162,12 @@ public final class Viewer3DPanel extends Canvas
     private boolean edges;
     private boolean vertices;
     private boolean coordinateColors;
+    /**
+     * How the faces are shaded, mirrored here for the same reason the draw options are: the widget can
+     * be configured before it has a GL context, and a scene swap builds a new handle that knows nothing
+     * about the view.
+     */
+    private ShadingMode shading = ShadingMode.defaultMode();
     /**
      * Whether the measuring grid on the ground is showing.
      *
@@ -586,6 +593,26 @@ public final class Viewer3DPanel extends Canvas
             renderer.setCoordinateColors(enabled);
             requestRedraw();
         }
+    }
+
+    /**
+     * Choose between smooth and flat shading of the faces.
+     *
+     * <p>See {@link RendererHandle#setShadingMode(ShadingMode)} for what the two modes mean; the panel
+     * only remembers the wish so a renderer created later — the first one, or one after a context loss
+     * — starts out drawing the way the user asked.</p>
+     */
+    public void setShadingMode(ShadingMode mode) {
+        this.shading = mode == null ? ShadingMode.defaultMode() : mode;
+        if (renderer != null) {
+            renderer.setShadingMode(this.shading);
+            requestRedraw();
+        }
+    }
+
+    /** How the faces are being shaded. */
+    public ShadingMode shadingMode() {
+        return shading;
     }
 
     /**
@@ -1157,6 +1184,7 @@ public final class Viewer3DPanel extends Canvas
         renderer.setEdges(edges);
         renderer.setVertices(vertices);
         renderer.setCoordinateColors(coordinateColors);
+        renderer.setShadingMode(shading);
         renderer.setGroundGrid(groundGrid);
         renderer.setCameraHoldsWhileManipulating(cameraHolds);
         if (background != null) {

@@ -2676,6 +2676,11 @@ public final class RenderScene {
     /**
      * Copies one hub {@link MeshView} into the interleaved layout the driver wants, rejecting a
      * mesh whose stored positions or indices are unusable rather than drawing garbage.
+     *
+     * <p>A mesh that authored a normal per triangle corner is laid out corner by corner instead of
+     * vertex by vertex, because the normals of a crease belong to the corner, not to the position it
+     * shares. {@link #decodeAuthoredNormals} un-welds it; the path here keeps the file's own welding
+     * and such a mesh is shaded from the planes of its triangles.</p>
      */
     private static RenderMesh decodeMesh(SceneNode sourceNode) {
         if (!sourceNode.hasGeometry()) {
@@ -2691,6 +2696,10 @@ public final class RenderScene {
             return null;
         }
         try {
+            RenderMesh authored = decodeAuthoredNormals(mesh, indexCount);
+            if (authored != null) {
+                return authored;
+            }
             float[] positions = new float[vertexCount * 3];
             for (int vertex = 0; vertex < vertexCount; vertex++) {
                 float x = mesh.x(vertex);
@@ -2714,6 +2723,133 @@ public final class RenderScene {
             return new RenderMesh(positions, triangleIndices);
         } catch (RuntimeException exception) {
             return null;
+        }
+    }
+
+    /**
+     * Lays out a mesh that authored a normal per triangle corner, one output vertex per distinct
+     * (position, normal) pair, or returns {@code null} when the mesh authored none or what it
+     * authored cannot be used.
+     *
+     * <p>The corner stream is read rather than the triangle stream, because a corner is where a JT
+     * file can state a normal: it names the position it shares and the normal it wants, so the two
+     * streams never have to agree about ordering. Interning on the pair is what keeps a crease sharp
+     * without inflating the mesh the way one slot per corner would — a cylinder's side shares each
+     * position between two triangles that want the same normal, so it stays welded, while a
+     * cylinder's rim wants two normals at one position and is split.</p>
+     *
+     * <p>Refusing the whole mesh over one unusable normal is deliberate: a half-normal mesh would
+     * shade some corners from the authored surface and others from the triangle's plane, which reads
+     * as a lighting artefact rather than as the fallback it is.</p>
+     */
+    private static RenderMesh decodeAuthoredNormals(MeshView mesh, int triangleIndexCount) {
+        int cornerCount = mesh.cornerCount();
+        if (cornerCount == 0 || cornerCount % 3 != 0 || !mesh.hasNormals() || cornerCount != triangleIndexCount) {
+            // The corner stream describes the same triangles the index stream walks; the two
+            // disagreeing means the file's topology is not what both decoders assume.
+            return null;
+        }
+        int vertexCount = mesh.vertexCount();
+        int normalCount = mesh.normalCount();
+        PairInterner pairs = new PairInterner(cornerCount);
+        for (int corner = 0; corner < cornerCount; corner++) {
+            int vertex = mesh.corner(corner);
+            int normal = mesh.cornerNormal(corner);
+            if (vertex < 0 || vertex >= vertexCount || normal < 0 || normal >= normalCount) {
+                return null;
+            }
+            pairs.intern(vertex, normal);
+        }
+        int outputVertexCount = pairs.count();
+        float[] positions = new float[outputVertexCount * 3];
+        float[] normals = new float[outputVertexCount * 3];
+        boolean[] written = new boolean[outputVertexCount];
+        int[] triangleIndices = new int[cornerCount];
+        for (int corner = 0; corner < cornerCount; corner++) {
+            int vertex = mesh.corner(corner);
+            int normal = mesh.cornerNormal(corner);
+            int slot = pairs.intern(vertex, normal);
+            triangleIndices[corner] = slot;
+            if (written[slot]) {
+                continue;
+            }
+            written[slot] = true;
+            float x = mesh.x(vertex);
+            float y = mesh.y(vertex);
+            float z = mesh.z(vertex);
+            float nx = mesh.normalComponent(normal, 0);
+            float ny = mesh.normalComponent(normal, 1);
+            float nz = mesh.normalComponent(normal, 2);
+            if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)
+                    || !Float.isFinite(nx) || !Float.isFinite(ny) || !Float.isFinite(nz)) {
+                return null;
+            }
+            double length = Math.sqrt((double) nx * nx + (double) ny * ny + (double) nz * nz);
+            if (length < 1e-6) {
+                return null;
+            }
+            float inverse = (float) (1.0 / length);
+            positions[slot * 3] = x;
+            positions[slot * 3 + 1] = y;
+            positions[slot * 3 + 2] = z;
+            normals[slot * 3] = nx * inverse;
+            normals[slot * 3 + 1] = ny * inverse;
+            normals[slot * 3 + 2] = nz * inverse;
+        }
+        if (triangleIndexCount != cornerCount) {
+            // The corner stream describes the same triangles the index stream walks, and the two
+            // disagreeing means the file's topology is not what both decoders assume.
+            return null;
+        }
+        return new RenderMesh(positions, triangleIndices, normals);
+    }
+
+    /**
+     * Numbers distinct {@code (vertex, normal)} pairs, in order of first appearance.
+     *
+     * <p>Open addressing over two parallel arrays rather than a {@code HashMap<Long, Integer>}: a
+     * tessellation interns one entry per corner, and boxing a key and a value per corner of a
+     * quarter-million-triangle part costs more than the decode it is part of.</p>
+     */
+    private static final class PairInterner {
+        private final long[] keys;
+        private final int[] slots;
+        private int count;
+
+        PairInterner(int expectedPairs) {
+            int capacity = 16;
+            while (capacity < expectedPairs * 2 && capacity < (1 << 28)) {
+                capacity <<= 1;
+            }
+            keys = new long[capacity];
+            slots = new int[capacity];
+            Arrays.fill(slots, -1);
+        }
+
+        /** The number of this pair, appending it when it has not been seen. */
+        int intern(int vertex, int normal) {
+            long key = ((long) vertex << 32) | (normal & 0xffffffffL);
+            int mask = keys.length - 1;
+            int index = mix(key) & mask;
+            while (slots[index] != -1) {
+                if (keys[index] == key) {
+                    return slots[index];
+                }
+                index = (index + 1) & mask;
+            }
+            keys[index] = key;
+            slots[index] = count;
+            return count++;
+        }
+
+        int count() {
+            return count;
+        }
+
+        /** Spreads the low bits of a key whose two halves are small counters. */
+        private static int mix(long key) {
+            long hashed = key * 0x9E3779B97F4A7C15L;
+            return (int) (hashed ^ (hashed >>> 32));
         }
     }
 

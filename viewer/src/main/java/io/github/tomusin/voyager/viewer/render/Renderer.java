@@ -1,5 +1,6 @@
 package io.github.tomusin.voyager.viewer.render;
 
+import org.joml.Matrix3f;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.joml.Vector3f;
@@ -16,6 +17,7 @@ import io.github.tomusin.voyager.core.LightKind;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.render.GraphicsSurface;
+import io.github.tomusin.voyager.core.render.ShadingMode;
 import io.github.tomusin.voyager.core.render.Projection;
 import io.github.tomusin.voyager.core.render.Viewport;
 import io.github.tomusin.voyager.core.render.gizmo.GizmoHandle;
@@ -81,6 +83,7 @@ import static org.lwjgl.opengl.GL20.glUniform2fv;
 import static org.lwjgl.opengl.GL20.glUniform3f;
 import static org.lwjgl.opengl.GL20.glUniform3fv;
 import static org.lwjgl.opengl.GL20.glUniform4f;
+import static org.lwjgl.opengl.GL20.glUniformMatrix3fv;
 import static org.lwjgl.opengl.GL20.glUniformMatrix4fv;
 import static org.lwjgl.opengl.GL20.glUseProgram;
 import static org.lwjgl.opengl.GL20.glEnableVertexAttribArray;
@@ -140,6 +143,13 @@ public final class Renderer implements AutoCloseable {
     private final Matrix4f projection = new Matrix4f();
     private final Matrix4f modelViewProjection = new Matrix4f();
     private final Matrix4f model = new Matrix4f();
+    /**
+     * The inverse transpose of an entry's model matrix, which is what turns an authored normal into
+     * world space. A model matrix scales a mesh, and normals are not points: scaling a normal by the
+     * model matrix itself tilts it off the surface whenever the scale is non-uniform.
+     */
+    private final Matrix3f normalMatrix = new Matrix3f();
+    private final FloatBuffer normalMatrixBuffer = MemoryUtil.memAllocFloat(9);
     private final Vector3f eye = new Vector3f();
     private final Vector3f viewDirection = new Vector3f();
     /** Scratch for turning a head-mounted light direction into world space, once per light per frame. */
@@ -195,6 +205,9 @@ public final class Renderer implements AutoCloseable {
     private int uViewDirection;
     private int uParallelView;
     private int uCoordinateColorMode;
+    private int uNormalMatrix;
+    private int uShadingMode;
+    private int uHasAuthoredNormal;
     private int uSelected;
     private int uBaseColor;
     private int uAmbientColor;
@@ -590,6 +603,7 @@ public final class Renderer implements AutoCloseable {
         glUniform3f(uViewDirection, viewDirection.x, viewDirection.y, viewDirection.z);
         glUniform1i(uParallelView, parallel ? 1 : 0);
         glUniform1i(uCoordinateColorMode, options.coordinateColor() ? 1 : 0);
+        glUniform1i(uShadingMode, options.shading() == ShadingMode.FLAT ? 1 : 0);
         glUniform1f(uGlobalAmbient, draw.globalAmbient());
         uploadLights(draw.lights(), view);
 
@@ -965,6 +979,17 @@ public final class Renderer implements AutoCloseable {
         }
         model.set(entry.modelMatrix());
         glUniformMatrix4fv(uModel, false, upload(model));
+        // Authored normals live in the mesh's own space, so each entry needs its own normal matrix;
+        // a scaled or sheared edit transform would otherwise light the part as if it were untouched.
+        // joml's normal() is the inverse transpose, and returns null for a singular matrix — a part
+        // scaled flat to zero has no meaningful surface orientation, so it keeps the identity.
+        if (model.normal(normalMatrix) == null) {
+            normalMatrix.identity();
+        }
+        normalMatrixBuffer.clear();
+        normalMatrix.get(normalMatrixBuffer);
+        glUniformMatrix3fv(uNormalMatrix, false, normalMatrixBuffer);
+        glUniform1i(uHasAuthoredNormal, mesh.normalVbo() != 0 ? 1 : 0);
         float[] rgba = entry.rgba();
         glUniform4f(uBaseColor, rgba[0], rgba[1], rgba[2], rgba[3]);
         // The reflection travels with the entry, so a part authored glossy next to one authored matte
@@ -1314,6 +1339,9 @@ public final class Renderer implements AutoCloseable {
         uViewDirection = glGetUniformLocation(program, "uViewDirection");
         uParallelView = glGetUniformLocation(program, "uParallelView");
         uCoordinateColorMode = glGetUniformLocation(program, "uCoordinateColorMode");
+        uNormalMatrix = glGetUniformLocation(program, "uNormalMatrix");
+        uShadingMode = glGetUniformLocation(program, "uShadingMode");
+        uHasAuthoredNormal = glGetUniformLocation(program, "uHasAuthoredNormal");
         uSelected = glGetUniformLocation(program, "uSelected");
         uBaseColor = glGetUniformLocation(program, "uBaseColor");
         uAmbientColor = glGetUniformLocation(program, "uAmbientColor");
@@ -1409,6 +1437,7 @@ public final class Renderer implements AutoCloseable {
             overlayBuffer = 0;
         }
         MemoryUtil.memFree(matrixBuffer);
+        MemoryUtil.memFree(normalMatrixBuffer);
         MemoryUtil.memFree(lightTypeBuffer);
         MemoryUtil.memFree(lightDirBuffer);
         MemoryUtil.memFree(lightColorBuffer);

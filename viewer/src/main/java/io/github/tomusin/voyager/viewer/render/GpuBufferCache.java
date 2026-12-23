@@ -82,6 +82,9 @@ final class GpuBufferCache {
         for (GpuMesh mesh : meshes.values()) {
             glDeleteVertexArrays(mesh.vao());
             glDeleteBuffers(mesh.vbo());
+            if (mesh.normalVbo() != 0) {
+                glDeleteBuffers(mesh.normalVbo());
+            }
             if (mesh.ibo() != 0) {
                 glDeleteBuffers(mesh.ibo());
             }
@@ -95,6 +98,7 @@ final class GpuBufferCache {
 
     private GpuMesh upload(RenderMesh mesh) {
         float[] positions = mesh.positions();
+        float[] normals = mesh.normals();
         int[] indices = mesh.triangleIndices();
         stage(Math.max(positions.length * Float.BYTES, indices.length * Integer.BYTES));
 
@@ -107,6 +111,17 @@ final class GpuBufferCache {
         glVertexAttribPointer(0, 3, GL_FLOAT, false, 0, 0);
         glEnableVertexAttribArray(0);
 
+        // Attribute 1 is left disabled rather than fed zeros when the file authored no normals: the
+        // shader is told which meshes carry them, so a missing stream never reaches the lighting.
+        int normalVbo = 0;
+        if (normals.length > 0) {
+            normalVbo = glGenBuffers();
+            glBindBuffer(GL_ARRAY_BUFFER, normalVbo);
+            glBufferData(GL_ARRAY_BUFFER, staged(normals), GL_STATIC_DRAW);
+            glVertexAttribPointer(1, 3, GL_FLOAT, false, 0, 0);
+            glEnableVertexAttribArray(1);
+        }
+
         int ibo = 0;
         if (indices.length > 0) {
             ibo = glGenBuffers();
@@ -115,7 +130,7 @@ final class GpuBufferCache {
         }
 
         glBindVertexArray(0);
-        return new GpuMesh(vao, vbo, ibo, mesh.vertexCount(), indices.length);
+        return new GpuMesh(vao, vbo, normalVbo, ibo, mesh.vertexCount(), indices.length);
     }
 
     /**
@@ -159,11 +174,12 @@ final class GpuBufferCache {
     /**
      * @param vao              vertex array to bind before drawing
      * @param vbo              position buffer, kept so it can be released
+     * @param normalVbo        authored normal buffer, 0 when the mesh carries none
      * @param ibo              index buffer, 0 when the node has no topology
      * @param vertexCount      how many positions were uploaded
      * @param triangleIndexCount how many indices were uploaded
      */
-    record GpuMesh(int vao, int vbo, int ibo, int vertexCount, int triangleIndexCount) {
+    record GpuMesh(int vao, int vbo, int normalVbo, int ibo, int vertexCount, int triangleIndexCount) {
 
         boolean hasTopology() {
             return triangleIndexCount > 0;

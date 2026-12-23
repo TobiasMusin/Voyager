@@ -27,7 +27,8 @@ class ShadersTest {
 
     /** Every uniform {@link Renderer} looks up by name. */
     private static final List<String> UNIFORMS = List.of("uMVP", "uModel", "uCameraPosition",
-            "uViewDirection", "uParallelView", "uCoordinateColorMode", "uSelected", "uBaseColor",
+            "uViewDirection", "uParallelView", "uCoordinateColorMode", "uNormalMatrix",
+            "uShadingMode", "uHasAuthoredNormal", "uSelected", "uBaseColor",
             "uAmbientColor", "uSpecularColor", "uEmissionColor", "uShininess",
             "uLightCount", "uLightType", "uLightDir", "uLightColor", "uLightPos", "uLightSpot",
             "uLightRange", "uGlobalAmbient");
@@ -224,6 +225,20 @@ class ShadersTest {
                 "the grid's colour attribute is no longer the vec4 after it");
         assertEquals(GroundGrid.FLOATS_PER_VERTEX, 7,
                 "the packed vertex and the shader's attributes have to move together");
+    }
+
+    /**
+     * The mesh shader reads authored normals from attribute 1, which is the second buffer
+     * {@link GpuBufferCache} binds. If the two disagree about the layout, smooth shading lights every
+     * part from whatever the driver finds at that offset, and the picture only looks a little odd.
+     */
+    @Test
+    void theMeshShaderReadsAuthoredNormalsFromTheAttributeTheCacheUploads() {
+        String vertex = Shaders.DEFAULT.vertex();
+        assertTrue(vertex.contains("layout(location = 0) in vec3"),
+                "the mesh's position attribute is no longer the vec3 at offset 0");
+        assertTrue(vertex.contains("layout(location = 1) in vec3 aNormal"),
+                "the mesh shader no longer reads authored normals at attribute 1");
     }
 
     /**

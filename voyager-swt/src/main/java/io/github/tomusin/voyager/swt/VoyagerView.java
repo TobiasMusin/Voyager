@@ -104,6 +104,10 @@ public final class VoyagerView extends Composite {
         // settings menu and travels to the 3D widget, which is the one that asks the renderer.
         controls.setMarqueeScopeSink(viewer::setMarqueeScope);
         controls.setMarqueeScopeSelected(viewer.marqueeScope());
+        // How the faces are lit is a setting too, and it belongs to the 3D widget: the panel only shows
+        // which of the two modes is in force.
+        controls.setShadingSink(viewer::setShadingMode);
+        controls.setShadingSelected(viewer.shadingMode());
         // How the scene is flattened belongs to the 3D widget too, and the panel asks for the flip rather
         // than handing over a projection: the new projection has to be sized from the one in force, or the
         // part jumps in size at the moment of the switch.

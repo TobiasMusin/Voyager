@@ -39,6 +39,7 @@ import io.github.tomusin.voyager.core.plmxml.MaterialPresets;
 import io.github.tomusin.voyager.core.render.AntiAliasing;
 import io.github.tomusin.voyager.core.render.MarqueeScope;
 import io.github.tomusin.voyager.core.render.Projection;
+import io.github.tomusin.voyager.core.render.ShadingMode;
 import io.github.tomusin.voyager.swt.ViewerIcons.Glyph;
 
 /**
@@ -175,6 +176,24 @@ public final class SceneControlsPanel extends Composite {
     private boolean applyingMarqueeScope;
     /** Where a change of scope is sent, which is the 3D widget rather than the scene. */
     private Consumer<MarqueeScope> marqueeScopeSink;
+
+    /**
+     * The words for the two ways a face can be lit, in the order {@link ShadingMode} lists them.
+     *
+     * <p>"Smooth" and "Flat" are the words every CAD and modelling tool uses, and both are ordinary
+     * English, so nothing has to be explained. The order follows the enum so the combo index is the
+     * enum ordinal.</p>
+     */
+    private static final String[] SHADING_LABELS = {"Smooth", "Flat"};
+
+    /** The combo in the settings panel that says how the faces are lit. */
+    private Combo shadingCombo;
+    /** How the faces are lit as far as this panel knows, which is the 3D widget's answer. */
+    private ShadingMode shadingValue = ShadingMode.defaultMode();
+    /** True while the combo is being set from the view, so the two do not chase each other. */
+    private boolean applyingShading;
+    /** Where a change of shading goes, which is the 3D widget rather than the scene. */
+    private Consumer<ShadingMode> shadingSink;
 
     /**
      * The words for the two ways of flattening the scene, in the order the combo lists them.
@@ -592,12 +611,36 @@ public final class SceneControlsPanel extends Composite {
             }
         });
 
+        // How a face is lit is the difference between a part that looks like machined metal and one that
+        // looks like folded cardboard: flat shading paints each triangle one colour and shows the
+        // tessellation, smooth shading interpolates the normals the file authored and keeps the creases.
+        // It is the view's state, not the scene's, so it travels to the 3D widget like the box scope does.
+        settingLabel(settingsPopup, "Shading");
+        shadingCombo = new Combo(settingsPopup, SWT.READ_ONLY);
+        shadingCombo.setItems(SHADING_LABELS);
+        shadingCombo.setLayoutData(settingWidth());
+        shadingCombo.setToolTipText("Smooth: curved surfaces read as curved, using the normals the file "
+                + "authored. Flat: every triangle one colour. Geometry without authored normals is "
+                + "always drawn flat");
+        selectShadingMode();
+        shadingCombo.addListener(SWT.Selection, event -> {
+            if (applyingShading) {
+                return;
+            }
+            int chosen = shadingCombo.getSelectionIndex();
+            if (chosen >= 0) {
+                shadingValue = ShadingMode.values()[chosen];
+                if (shadingSink != null) {
+                    shadingSink.accept(shadingValue);
+                }
+            }
+        });
+
         // Whether the eye is a point or the rays are parallel decides how the drawing reads, and people
         // want it both ways: a perspective view to judge what a part looks like, a parallel one to judge
         // proportions and to work from a technical drawing. The switch keeps the part the same size, so
         // pressing it is not something that has to be undone with a zoom.
-        settingLabel(settingsPopup, "Projection");
-        projectionCombo = new Combo(settingsPopup, SWT.READ_ONLY);
+        settingLabel(settingsPopup, "Projection");        projectionCombo = new Combo(settingsPopup, SWT.READ_ONLY);
         projectionCombo.setItems(PROJECTION_LABELS);
         projectionCombo.setLayoutData(settingWidth());
         projectionCombo.setToolTipText("Perspective: distant parts are smaller, as a camera sees them. "
@@ -1552,6 +1595,46 @@ public final class SceneControlsPanel extends Composite {
             marqueeScopeCombo.select(marqueeScopeValue.ordinal());
         } finally {
             applyingMarqueeScope = false;
+        }
+    }
+
+    /**
+     * Lets the panel change how the faces are lit.
+     *
+     * <p>Shading belongs to the 3D view rather than to the scene: it says how the picture is produced,
+     * not what the model is, so two views of one scene can be shaded differently. {@link VoyagerView}
+     * wires this up.</p>
+     */
+    public void setShadingSink(Consumer<ShadingMode> sink) {
+        this.shadingSink = sink;
+    }
+
+    /**
+     * Shows one of the two shading modes in the settings panel, without acting on anything.
+     *
+     * <p>For a host that chooses the shading itself — a saved preference, or its own toolbar — so the
+     * combo reads the truth the moment the panel is opened.</p>
+     */
+    public void setShadingSelected(ShadingMode mode) {
+        shadingValue = mode == null ? ShadingMode.defaultMode() : mode;
+        selectShadingMode();
+    }
+
+    /** The shading mode the panel is showing. */
+    public ShadingMode shadingSelected() {
+        return shadingValue;
+    }
+
+    /** Puts the combo in step with the shading the view is using. */
+    private void selectShadingMode() {
+        if (shadingCombo == null || shadingCombo.isDisposed()) {
+            return;
+        }
+        applyingShading = true;
+        try {
+            shadingCombo.select(shadingValue.ordinal());
+        } finally {
+            applyingShading = false;
         }
     }
 

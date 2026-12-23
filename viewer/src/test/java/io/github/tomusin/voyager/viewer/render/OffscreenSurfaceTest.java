@@ -26,8 +26,10 @@ import io.github.tomusin.voyager.core.JtFile;
 import io.github.tomusin.voyager.core.Light;
 import io.github.tomusin.voyager.core.JtSnapshot;
 import io.github.tomusin.voyager.core.NodeMaterial;
+import io.github.tomusin.voyager.core.hub.RenderMesh;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.SceneSession;
+import io.github.tomusin.voyager.core.render.ShadingMode;
 
 /**
  * The offscreen path: a frame drawn into a framebuffer with no window anywhere, read back and written
@@ -647,6 +649,178 @@ class OffscreenSurfaceTest {
             }
         }
         return partial;
+    }
+
+    /**
+     * The two shading modes have to reach the pixels, and smooth shading has to be the one that hides
+     * the tessellation. A coarse quarter sphere is the smallest honest case: its authored normals say
+     * "curved", the plane of each triangle says "faceted", and the two answers disagree most where the
+     * surface turns away.
+     */
+    @Test
+    void authoredNormalsAreInterpolatedWhenSmoothShadingIsAskedFor() throws Exception {
+        assumeTrue(haveContext());
+        DrawList dome = new DrawList(List.of(new DrawList.Entry(null, quarterSphere(), false,
+                identity())), 0.5f, 0.5f, 0.5f, 1.0f);
+
+        int size = 96;
+        try (OffscreenSurface surface = new OffscreenSurface(0);
+                RenderFrame smooth = new RenderFrame();
+                RenderFrame flat = new RenderFrame()) {
+            surface.resize(size, size);
+            try (Renderer renderer = new Renderer(Shaders.DEFAULT)) {
+                renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 1.0f);
+                renderer.render(dome, new Camera(), DrawOptions.DEFAULT, surface);
+            }
+            surface.readInto(smooth);
+            try (Renderer renderer = new Renderer(Shaders.DEFAULT)) {
+                renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 1.0f);
+                renderer.render(dome, new Camera(),
+                        DrawOptions.DEFAULT.withShading(ShadingMode.FLAT), surface);
+            }
+            surface.readInto(flat);
+
+            int differing = 0;
+            for (int y = 0; y < size; y++) {
+                for (int x = 0; x < size; x++) {
+                    if (smooth.rgbaAt(x, y) != flat.rgbaAt(x, y)) {
+                        differing++;
+                    }
+                }
+            }
+            int smoothSteps = countHardSteps(smooth, size);
+            int flatSteps = countHardSteps(flat, size);
+
+            assertTrue(differing > 200, "the shading mode changed " + differing + " of " + (size * size)
+                    + " pixels; smooth and flat are the same picture");
+            assertTrue(flatSteps > smoothSteps, "smooth shading left " + smoothSteps
+                    + " hard steps between neighbouring pixels, flat left " + flatSteps
+                    + ": the interpolated normals are not reaching the shader");
+            assertTrue(smoothSteps * 3 < flatSteps, "smooth shading still shows the triangle seams: "
+                    + smoothSteps + " steps against flat's " + flatSteps);
+        }
+    }
+
+    /**
+     * A mesh that carries no normals has nothing to interpolate, so asking for smooth shading must
+     * change nothing rather than invent normals — and the unused second vertex attribute, which is
+     * left disabled, must not disturb the draw.
+     */
+    @Test
+    void aMeshWithoutAuthoredNormalsShadesTheSameEitherWay() throws Exception {
+        assumeTrue(haveContext());
+        RenderMesh bare = new RenderMesh(quarterSpherePositions(), quarterSphereIndices());
+        DrawList dome = new DrawList(List.of(new DrawList.Entry(null, bare, false, identity())),
+                0.5f, 0.5f, 0.5f, 1.0f);
+
+        int size = 64;
+        try (OffscreenSurface surface = new OffscreenSurface(0);
+                RenderFrame smooth = new RenderFrame();
+                RenderFrame flat = new RenderFrame()) {
+            surface.resize(size, size);
+            try (Renderer renderer = new Renderer(Shaders.DEFAULT)) {
+                renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 1.0f);
+                renderer.render(dome, new Camera(), DrawOptions.DEFAULT, surface);
+                surface.readInto(smooth);
+                renderer.render(dome, new Camera(),
+                        DrawOptions.DEFAULT.withShading(ShadingMode.FLAT), surface);
+                surface.readInto(flat);
+            }
+
+            for (int y = 0; y < size; y++) {
+                for (int x = 0; x < size; x++) {
+                    assertEquals(smooth.rgbaAt(x, y), flat.rgbaAt(x, y),
+                            "smooth shading changed a mesh that has no normals at (" + x + "," + y + ")");
+                }
+            }
+        }
+    }
+
+    /** The mesh sits where it was built, so the model matrix has nothing to do. */
+    private static float[] identity() {
+        return new float[] {
+                1.0f, 0.0f, 0.0f, 0.0f,
+                0.0f, 1.0f, 0.0f, 0.0f,
+                0.0f, 0.0f, 1.0f, 0.0f,
+                0.0f, 0.0f, 0.0f, 1.0f,
+        };
+    }
+
+    /**
+     * A coarse quarter sphere of eight triangles with the normals its surface would have had: every
+     * corner normal points away from the centre, which is exactly what a tessellated curved surface
+     * stores. Coarse on purpose — the two shading modes differ most when the triangles are few.
+     */
+    private static RenderMesh quarterSphere() {
+        return new RenderMesh(quarterSpherePositions(), quarterSphereIndices(),
+                quarterSpherePositions());
+    }
+
+    /** Nine points on the unit sphere over the octant where x, y and z are all positive. */
+    private static float[] quarterSpherePositions() {
+        float[] positions = new float[27];
+        int slot = 0;
+        for (int band = 0; band <= 2; band++) {
+            double latitude = Math.toRadians(90.0 - band * 45.0);
+            for (int wedge = 0; wedge <= 2; wedge++) {
+                double longitude = Math.toRadians(wedge * 45.0);
+                positions[slot++] = (float) (Math.cos(latitude) * Math.cos(longitude));
+                positions[slot++] = (float) (Math.cos(latitude) * Math.sin(longitude));
+                positions[slot++] = (float) Math.sin(latitude);
+            }
+        }
+        return positions;
+    }
+
+    /** Two triangles per cell of that 3x3 grid, wound so their faces point away from the centre. */
+    private static int[] quarterSphereIndices() {
+        List<Integer> indices = new ArrayList<>();
+        for (int band = 0; band < 2; band++) {
+            for (int wedge = 0; wedge < 2; wedge++) {
+                int near = band * 3 + wedge;
+                int far = near + 1;
+                int below = near + 3;
+                int belowFar = below + 1;
+                indices.add(near);
+                indices.add(belowFar);
+                indices.add(far);
+                indices.add(near);
+                indices.add(below);
+                indices.add(belowFar);
+            }
+        }
+        int[] triangleIndices = new int[indices.size()];
+        for (int i = 0; i < triangleIndices.length; i++) {
+            triangleIndices[i] = indices.get(i);
+        }
+        return triangleIndices;
+    }
+
+    /**
+     * Neighbouring lit pixels whose brightness jumps by a whole step: the seam one flat-shaded
+     * triangle leaves beside its neighbour. Pixels at or near the black background are skipped, so a
+     * silhouette edge never counts as a seam.
+     */
+    private static int countHardSteps(RenderFrame frame, int size) {
+        int steps = 0;
+        for (int y = 0; y < size; y++) {
+            int previous = -1;
+            for (int x = 0; x < size; x++) {
+                int brightness = brightness(frame.rgbaAt(x, y));
+                if (previous >= 0 && brightness >= 0 && Math.abs(brightness - previous) >= 12) {
+                    steps++;
+                }
+                previous = brightness;
+            }
+        }
+        return steps;
+    }
+
+    /** The brightest channel of a pixel, or -1 when the pixel is the black background. */
+    private static int brightness(int rgba) {
+        int brightest = Math.max((rgba >>> 24) & 0xFF,
+                Math.max((rgba >>> 16) & 0xFF, (rgba >>> 8) & 0xFF));
+        return brightest <= 8 ? -1 : brightest;
     }
 
     /**

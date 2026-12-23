@@ -860,16 +860,23 @@ final class ViewerIcons {
     }
 
     /**
-     * Scaling: the dotted outline a part has now, and the double-headed arrow along the diagonal it
-     * grows along. The box is drawn in dots because it is the shape before the edit rather than a
-     * shape in the scene, and the arrow points both ways because a scale can go down as well as up.
+     * Scaling: a small solid box in the lower left corner and a dashed box that fills the whole
+     * icon, sharing that corner. The arrow runs from the outer corner of one to the outer corner of
+     * the other, so the two boxes are the before and after of the same edit and the arrow is the
+     * growth itself. The dashed box is drawn in dashes because it is a boundary being suggested
+     * rather than an object in the scene.
      */
     private static void scale(Pen pen) {
-        pen.dottedRect(0.14f, 0.44f, 0.62f, 0.92f);
-        pen.line(0.46f, 0.6f, 0.88f, 0.18f);
-        pen.head(0.88f, 0.18f, KOPF_SCHRAEG, (float) -KOPF_SCHRAEG);
-        pen.head(0.46f, 0.6f, (float) -KOPF_SCHRAEG, KOPF_SCHRAEG);
+        pen.dottedRect(RAND, RAND, GRENZE, GRENZE);
+        pen.rect(KLEIN_X1, KLEIN_Y1, KLEIN_X2, GRENZE);
+        pen.line(KLEIN_X2, KLEIN_Y1, PFEIL_X, PFEIL_Y);
+        pen.head(PFEIL_X, PFEIL_Y, KOPF_SCHRAEG, -KOPF_SCHRAEG);
     }
+
+    /** The dashed box of the scale glyph spans the icon, and the solid box shares its corner. */
+    private static final float RAND = 0.04f, GRENZE = 0.96f;
+    private static final float KLEIN_X1 = RAND, KLEIN_Y1 = 0.56f, KLEIN_X2 = 0.44f;
+    private static final float PFEIL_X = 0.88f, PFEIL_Y = 0.12f;
 
     /** The unit vector of a 45 degree diagonal, which is the only direction the scale arrow uses. */
     private static final float KOPF_SCHRAEG = 0.7071f;

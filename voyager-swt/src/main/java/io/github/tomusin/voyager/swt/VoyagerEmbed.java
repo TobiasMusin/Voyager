@@ -26,6 +26,7 @@ import io.github.tomusin.voyager.core.render.Projection;
 import io.github.tomusin.voyager.core.render.RenderCapture;
 import io.github.tomusin.voyager.core.render.RendererFactory;
 import io.github.tomusin.voyager.core.render.RendererHandle;
+import io.github.tomusin.voyager.core.render.ShadingMode;
 import io.github.tomusin.voyager.core.render.Viewport;
 
 /**
@@ -861,6 +862,31 @@ public final class VoyagerEmbed implements AutoCloseable {
      */
     public boolean groundGrid() {
         return view.viewer().groundGrid();
+    }
+
+    /**
+     * Chooses how the faces of the part are lit.
+     *
+     * <p>Smooth — the default — interpolates the normals the file authored, so a milled or turned
+     * surface reads as curved. Flat paints each triangle one colour, which shows the tessellation and
+     * is what one wants when judging the mesh itself. Geometry that carries no normals is drawn flat
+     * either way; nothing is averaged or welded to invent them, which would round off the creases
+     * between the flat faces of a machined part.</p>
+     *
+     * @param mode {@code SMOOTH} or {@code FLAT}; {@code null} asks for the default
+     * @see io.github.tomusin.voyager.core.render.RendererHandle#setShadingMode(ShadingMode)
+     */
+    public void setShadingMode(ShadingMode mode) {
+        view.viewer().setShadingMode(mode);
+    }
+
+    /**
+     * Says how the faces of the part are lit.
+     *
+     * @return the shading mode in force
+     */
+    public ShadingMode shadingMode() {
+        return view.viewer().shadingMode();
     }
 
     /**

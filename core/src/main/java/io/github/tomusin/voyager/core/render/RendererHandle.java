@@ -362,6 +362,37 @@ public interface RendererHandle extends AutoCloseable {
     void setCoordinateColors(boolean enabled);
 
     /**
+     * How the faces of a part are lit: interpolated per-corner normals, or one flat plane per triangle.
+     *
+     * <p>The difference the eye notices immediately. Flat shading paints every triangle one colour, so
+     * a machined or cast part shows the individual facets of its tessellation — the part looks like a
+     * model made of cardboard rather than like metal. Smooth shading interpolates the normals the file
+     * authored for each corner across the triangle, which is what makes a curved surface read as
+     * curved while the creases between faces stay sharp, because the file authored different normals
+     * on either side of a crease.</p>
+     *
+     * <p>Smooth shading needs something to interpolate, so it only applies to geometry that carries
+     * authored normals; a mesh without them is drawn flat whatever was asked for. Nothing is averaged
+     * or recomputed to supply them: welding a mesh and averaging the result rounds the creases of a
+     * prismatic part, which is worse than the facets it was meant to hide.</p>
+     *
+     * <p>{@link ShadingMode#SMOOTH} by default, because the tessellations a CAD file carries are fine
+     * enough that flat shading reads as an artefact rather than as a style.</p>
+     */
+    default ShadingMode shadingMode() {
+        return ShadingMode.defaultMode();
+    }
+
+    /**
+     * Choose between smooth and flat shading. See {@link #shadingMode()}.
+     *
+     * <p>Does nothing by default, so a widget can offer the choice without knowing which renderers act
+     * on it; a renderer that acts on it answers with what it actually draws.</p>
+     */
+    default void setShadingMode(ShadingMode mode) {
+    }
+
+    /**
      * Say what each frame is cleared to, alpha included.
      *
      * <p>Components are in [0,1]. The alpha is only visible offscreen: a host rendering into an
