@@ -598,6 +598,44 @@ class RenderSceneSelectionTest {
         assertTrue(parts.get(0).visible() && parts.get(1).visible() && parts.get(2).visible());
     }
 
+    @Test
+    void togglingTheSelectionSwitchesEveryPartOfIt() throws IOException {
+        // The band picks six parts, the key is pressed once, and all six have to go: answering with
+        // only the anchor leaves five lit and reads as a control that does not work.
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene();
+        List<RenderSceneNode> parts = geometryOf(scene);
+        scene.setSelection(List.of(parts.get(0), parts.get(1), parts.get(2)));
+
+        scene.toggleSelectedVisibility();
+
+        assertFalse(parts.get(0).visible());
+        assertFalse(parts.get(1).visible());
+        assertFalse(parts.get(2).visible());
+        scene.toggleSelectedVisibility();
+        assertTrue(parts.get(0).visible() && parts.get(1).visible() && parts.get(2).visible());
+    }
+
+    @Test
+    void aMixedSelectionMovesWithTheAnchor() throws IOException {
+        // One part is already out of the way, so the anchor decides the direction and the whole
+        // selection still moves together: the press closes the gap instead of leaving one part lit,
+        // and the press after that shows everything again.
+        Fixture fixture = fixture();
+        RenderScene scene = fixture.scene();
+        List<RenderSceneNode> parts = geometryOf(scene);
+        parts.get(1).setVisible(false);
+        scene.setSelection(List.of(parts.get(0), parts.get(1), parts.get(2)));
+
+        scene.toggleSelectedVisibility();
+
+        assertFalse(parts.get(0).visible());
+        assertFalse(parts.get(1).visible());
+        assertFalse(parts.get(2).visible());
+        scene.toggleSelectedVisibility();
+        assertTrue(parts.get(0).visible() && parts.get(1).visible() && parts.get(2).visible());
+    }
+
     /**
      * "Hide all others" is the gesture that makes a two-thousand-part assembly readable in one click.
      * The kept part has to stay drawable, which means every assembly above it has to stay switched on:

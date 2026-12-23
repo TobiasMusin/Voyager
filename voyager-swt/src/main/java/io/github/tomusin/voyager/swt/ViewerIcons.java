@@ -523,21 +523,45 @@ final class ViewerIcons {
         pen.disc(0.5f, 0.5f, 0.16f);
     }
 
+    /** How far an arrow head sticks out from the stroke it caps, and how wide it is. */
+    private static final float KOPF_LAENGE = 0.17f;
+    private static final float KOPF_BREITE = 0.105f;
+
     private static void reset(Pen pen) {
         // One open ring with the gap on the right and an arrow head at the end of the stroke,
         // pointing the way the ring closes again: the counter-clockwise turn that stands for
         // "back the way it was". SWT measures angles from 3 o'clock counter-clockwise, so the
-        // stroke runs from 30 to 310 degrees and the head sits at 310.
+        // stroke runs from 30 to 310 degrees.
+        //
+        // The head is built from the tangent at the end of the stroke rather than from fixed
+        // offsets off that point. Fixed offsets put the triangle wherever the arithmetic happened
+        // to leave it, which at sixteen pixels reads as an arrowhead that fell off the ring: the
+        // base of the triangle now sits on the last point of the arc and its point aims along the
+        // direction the stroke was travelling, so the two are one shape at every size.
+        float mittelpunkt = 0.5f;
+        float radius = 0.32f;
+        int anfang = 30;
+        int ende = 310;
         Path bogen = pen.path();
         try {
-            bogen.addArc(pen.u * 0.18f, pen.u * 0.18f, pen.u * 0.64f, pen.u * 0.64f, 30, 280);
+            bogen.addArc(pen.u * (mittelpunkt - radius), pen.u * (mittelpunkt - radius),
+                    pen.u * 2 * radius, pen.u * 2 * radius, anfang, ende - anfang);
             pen.gc.drawPath(bogen);
         } finally {
             bogen.dispose();
         }
-        float x = pen.headX(0.5f, 0.32f, 310);
-        float y = pen.headY(0.5f, 0.32f, 310);
-        pen.filled(x + 0.153f, y - 0.129f, x + 0.071f, y + 0.084f, x - 0.071f, y - 0.084f);
+        float x = pen.headX(mittelpunkt, radius, ende);
+        float y = pen.headY(mittelpunkt, radius, ende);
+        // The direction of travel and the outward radius at that point, both unit vectors in screen
+        // coordinates, where y grows down and so the sine terms swap sign.
+        double rad = Math.toRadians(ende);
+        float richtungX = (float) -Math.sin(rad);
+        float richtungY = (float) -Math.cos(rad);
+        float aussenX = (float) Math.cos(rad);
+        float aussenY = (float) -Math.sin(rad);
+        pen.filled(x + richtungX * KOPF_LAENGE, y + richtungY * KOPF_LAENGE,
+                x + aussenX * KOPF_BREITE, y + aussenY * KOPF_BREITE,
+                x - aussenX * KOPF_BREITE, y - aussenY * KOPF_BREITE);
     }
 
     private static void discard(Pen pen) {

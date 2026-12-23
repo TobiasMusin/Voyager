@@ -844,6 +844,60 @@ public final class Viewer3DPanel extends Canvas
         }
     }
 
+    /**
+     * The vertical field of view in degrees, whichever projection is in use, or the default when no
+     * renderer exists yet to answer.
+     *
+     * <p>A parallel projection has no angle, so what comes back is the angle the current picture would
+     * need from the current eye distance. That is what lets one angle field stay meaningful in both
+     * projections.</p>
+     */
+    public float fieldOfViewDegrees() {
+        return renderer != null ? renderer.fieldOfViewDegrees()
+                : Projection.DEFAULT_FIELD_OF_VIEW_DEGREES;
+    }
+
+    /**
+     * Flips between a perspective and a parallel view of the scene, keeping the part the same size on
+     * screen.
+     *
+     * <p>Like {@link #setProjection(Projection)} this is not an act of ownership: the camera keeps its
+     * framing. Unlike it, the new projection is sized from the old one rather than handed over, which is
+     * what stops the part jumping in size at the moment of the switch.</p>
+     */
+    public void toggleProjection() {
+        if (renderer != null) {
+            renderer.toggleProjectionKeepingScale();
+            projection = renderer.projection();
+            requestRedraw();
+            return;
+        }
+        projection = projection instanceof Projection.Orthographic
+                ? new Projection.Perspective(Projection.DEFAULT_FIELD_OF_VIEW_DEGREES)
+                : new Projection.Orthographic(Projection.DEFAULT_FIELD_OF_VIEW_DEGREES);
+    }
+
+    /**
+     * Sets the vertical field of view, keeping the framed part the same size on screen.
+     *
+     * <p>Under a parallel projection the angle is translated into the visible height it implies, so the
+     * same number means the same picture in either projection.</p>
+     *
+     * @throws IllegalArgumentException if outside {@link Projection#MINIMUM_FIELD_OF_VIEW_DEGREES} ..
+     *     {@link Projection#MAXIMUM_FIELD_OF_VIEW_DEGREES}
+     */
+    public void setFieldOfViewDegrees(float degrees) {
+        if (renderer != null) {
+            renderer.setFieldOfViewDegrees(degrees);
+            projection = renderer.projection();
+            requestRedraw();
+            return;
+        }
+        projection = projection instanceof Projection.Orthographic
+                ? projection
+                : new Projection.Perspective(degrees);
+    }
+
     /** Frames the whole scene again, undoing every orbit and zoom. */
     public void resetView() {
         this.camera = null;

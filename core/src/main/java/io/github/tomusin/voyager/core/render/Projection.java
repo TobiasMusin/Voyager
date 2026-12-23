@@ -12,6 +12,28 @@ package io.github.tomusin.voyager.core.render;
  */
 public sealed interface Projection {
 
+    /** The angle a view starts with, and the one a reset returns to. */
+    float DEFAULT_FIELD_OF_VIEW_DEGREES = 45.0f;
+
+    /**
+     * The narrowest field of view worth offering.
+     *
+     * <p>The maths works down to a hair's width, but a view that narrow is indistinguishable from a
+     * parallel one while still costing the depth distortion of a pinhole camera, and the distance needed
+     * to frame a part grows without limit as the angle closes. Both limits are therefore about what a
+     * person can use, not about what the projection can compute.</p>
+     */
+    float MINIMUM_FIELD_OF_VIEW_DEGREES = 10.0f;
+
+    /**
+     * The widest field of view worth offering.
+     *
+     * <p>Past about this the edges of a part bow, which a person reads as a defect in the picture rather
+     * than as a wide view. The record itself accepts anything under 180 degrees; this is the limit of
+     * what a control should slide to.</p>
+     */
+    float MAXIMUM_FIELD_OF_VIEW_DEGREES = 120.0f;
+
     /** A pinhole camera: parallel lines meet at a vanishing point. */
     record Perspective(float fovDegrees) implements Projection {
         public Perspective {

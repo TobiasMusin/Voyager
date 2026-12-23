@@ -867,12 +867,22 @@ public final class RenderScene {
     }
 
     /**
-     * Hides or shows the selected node. The edit lands on the session, so the draw list, the scene
-     * tree and a later export all see it.
+     * Hides or shows every selected node at once. The edit lands on the session, so the draw list, the
+     * scene tree and a later export all see it.
+     *
+     * <p>The whole selection is the subject, not the anchor: a band drawn round six parts and the key
+     * pressed once is expected to switch those six off, and switching off only the last one picked
+     * leaves five lit and reads as a broken control. A selection whose members disagree about
+     * visibility is resolved by the anchor, exactly as {@link #setSelectedVisibility(boolean)} resolves
+     * it, so pressing the key again always ends with everything shown.</p>
      */
     public synchronized void toggleSelectedVisibility() {
-        if (selectedNode != null) {
-            selectedNode.setVisible(!selectedNode.visible());
+        if (selection.isEmpty()) {
+            return;
+        }
+        RenderSceneNode subject = selectedNode != null ? selectedNode : lastOf(selection);
+        if (subject != null) {
+            setSelectedVisibility(!subject.visible());
         }
     }
 

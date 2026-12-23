@@ -1,6 +1,7 @@
 package io.github.tomusin.voyager.viewer.render;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.joml.Matrix4f;
@@ -499,6 +500,172 @@ class CameraTest {
         assertEquals(-2.0f / (far - near), ortho.m22(), 1e-4f, "the ortho depth range is not the camera's");
         assertEquals(-(far + near) / (far - near), ortho.m32(), 1e-4f, "the ortho depth range is not the camera's");
         assertTrue(perspective.m22() < 0.0f, "a perspective depth mapping has to increase with distance");
+    }
+
+    /**
+     * The angle reads back as the angle that was set, under either projection.
+     *
+     * <p>A control panel keeps one angle field for both projections, so the number it reads has to be the
+     * number it last wrote — and under a parallel projection it has to be the angle the current picture
+     * implies, which is the only thing that makes the field mean the same thing in both modes.</p>
+     */
+    @Test
+    void theAngleReadsBackWhatWasSetUnderEitherProjection() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 10.0f);
+        assertEquals(Camera.FIELD_OF_VIEW_DEGREES, camera.fieldOfViewDegrees(), 1e-4f,
+                "the angle a camera starts with is not the default");
+
+        camera.setFieldOfViewDegrees(70.0f);
+        assertEquals(70.0f, camera.fieldOfViewDegrees(), 1e-4f, "the angle did not read back");
+
+        camera.useOrthographicKeepingScale();
+        float distance = camera.distance();
+        float implied = 2.0f * (float) Math.toDegrees(Math.atan(
+                ((Projection.Orthographic) camera.projection()).viewHeight() / (2.0f * distance)));
+        assertEquals(implied, camera.fieldOfViewDegrees(), 1e-3f,
+                "a parallel view reports an angle that is not the one its own picture implies");
+    }
+
+    /**
+     * Changing the angle keeps the framed part the same size on screen.
+     *
+     * <p>The eye moves along its own view ray instead: widening the angle brings it closer by exactly the
+     * ratio the tangents demand, so the part keeps its size and only the perspective distortion changes.
+     * Without that, a lens control would double as a zoom control and the two would be impossible to tell
+     * apart on screen.</p>
+     */
+    @Test
+    void changingTheAngleMovesTheEyeInsteadOfResizingThePart() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 10.0f);
+        float before = camera.worldUnitsPerPixel(600.0f);
+        float distance = camera.distance();
+
+        camera.setFieldOfViewDegrees(90.0f);
+
+        assertEquals(before, camera.worldUnitsPerPixel(600.0f), 1e-3f,
+                "the angle change resized the picture instead of moving the eye");
+        assertTrue(camera.distance() < distance, "widening the angle did not bring the eye closer");
+    }
+
+    /**
+     * A fit asked for after an angle change keeps the distance that change chose.
+     *
+     * <p>{@link Camera#frame} re-derives the zoom from the distance it holds whenever it learns a scene's
+     * size, so an angle change that only adjusted the zoom would be undone by the next frame of a scene
+     * that has not been measured yet — the part would jump back to its old size.</p>
+     */
+    @Test
+    void aFitAfterAnAngleChangeKeepsTheDistanceTheAngleChose() {
+        Camera camera = new Camera();
+        camera.setFramingMode(FramingMode.MANUAL);
+        camera.frame(0.0f, 0.0f, 0.0f, 10.0f);
+        camera.setFieldOfViewDegrees(20.0f);
+        float distance = camera.distance();
+
+        camera.frame(1.0f, 2.0f, 3.0f, 40.0f);
+
+        assertEquals(distance, camera.distance(), 1e-3f, "learning a new scene size undid the angle change");
+    }
+
+    /**
+     * Telling a parallel view an angle sets the height that angle implies at the current distance.
+     *
+     * <p>Otherwise the angle field would do nothing at all the moment the user switched projections, and
+     * the same number would mean two different pictures depending on a setting they cannot see from the
+     * field.</p>
+     */
+    @Test
+    void aParallelViewToldAnAngleShowsTheHeightThatAngleImplies() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 10.0f);
+        camera.useOrthographicKeepingScale();
+
+        camera.setFieldOfViewDegrees(60.0f);
+
+        if (!(camera.projection() instanceof Projection.Orthographic(float viewHeight))) {
+            throw new AssertionError("an angle given to a parallel projection changed its kind");
+        }
+        float implied = 2.0f * camera.distance() * (float) Math.tan(Math.toRadians(60.0f) * 0.5);
+        assertEquals(implied, viewHeight, 1e-3f, "the height is not the one the angle implies");
+        assertEquals(60.0f, camera.fieldOfViewDegrees(), 1e-3f, "the angle did not read back");
+    }
+
+    /**
+     * A parallel view's height stays inside the range the camera can draw.
+     *
+     * <p>A parallel projection's matrix is built straight from the height, so a height of zero — or one
+     * far larger than the scene — produces a matrix that maps everything to a line or to nothing, and the
+     * viewport goes black with no gesture that brings it back.</p>
+     */
+    @Test
+    void aParallelViewNeverGetsAHeightItCannotDraw() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 10.0f);
+        camera.useOrthographicKeepingScale();
+
+        for (float degrees : new float[] {Projection.MINIMUM_FIELD_OF_VIEW_DEGREES,
+                Projection.MAXIMUM_FIELD_OF_VIEW_DEGREES}) {
+            camera.setFieldOfViewDegrees(degrees);
+            if (!(camera.projection() instanceof Projection.Orthographic(float viewHeight))) {
+                throw new AssertionError("the projection changed kind");
+            }
+            assertTrue(viewHeight > 0.0f && Float.isFinite(viewHeight),
+                    "the height at " + degrees + " degrees cannot be drawn");
+            assertTrue(Float.isFinite(camera.projectionMatrix(new Matrix4f(), 1.6f).m00()),
+                    "the projection matrix at " + degrees + " degrees is not usable");
+        }
+    }
+
+    /**
+     * An angle the camera would not draw is refused rather than quietly accepted.
+     *
+     * <p>A zero or negative angle produces a degenerate matrix, and a control panel that clamps to the
+     * documented range needs something to clamp against.</p>
+     */
+    @Test
+    void anAngleOutsideTheRangeIsRefused() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 10.0f);
+        for (float degrees : new float[] {0.0f, -5.0f, Projection.MAXIMUM_FIELD_OF_VIEW_DEGREES + 1.0f}) {
+            assertThrows(IllegalArgumentException.class, () -> camera.setFieldOfViewDegrees(degrees),
+                    "the camera accepted " + degrees + " degrees");
+        }
+        assertEquals(Camera.FIELD_OF_VIEW_DEGREES, camera.fieldOfViewDegrees(), 1e-4f,
+                "a refused angle still changed the camera");
+    }
+
+    /**
+     * Going back to a perspective view keeps the picture the size the parallel one had.
+     *
+     * <p>The angle is derived from the height in force, so the eye does not move and the same height is
+     * framed by construction. Asking twice must not repeat the conversion: it is a one-off, and replaying
+     * it would grow or shrink the part every time the host restated its choice.</p>
+     */
+    @Test
+    void goingBackToAPerspectiveViewKeepsThePictureTheSameSize() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 10.0f);
+        camera.useOrthographicKeepingScale();
+        float height = ((Projection.Orthographic) camera.projection()).viewHeight();
+        float distance = camera.distance();
+
+        camera.usePerspectiveKeepingScale();
+
+        if (camera.projection() instanceof Projection.Orthographic) {
+            throw new AssertionError("the switch back to perspective did not happen");
+        }
+        assertEquals(distance, camera.distance(), 1e-3f, "the switch moved the eye");
+        float framed = 2.0f * camera.distance()
+                * (float) Math.tan(Math.toRadians(camera.fieldOfViewDegrees()) * 0.5);
+        assertEquals(height, framed, 1e-2f, "the switch resized the picture");
+
+        camera.setFieldOfViewDegrees(Projection.MAXIMUM_FIELD_OF_VIEW_DEGREES);
+        float after = camera.worldUnitsPerPixel(600.0f);
+        camera.usePerspectiveKeepingScale();
+        assertEquals(after, camera.worldUnitsPerPixel(600.0f), 1e-3f,
+                "asking for perspective again changed the picture");
     }
 
     /**

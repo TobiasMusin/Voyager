@@ -68,8 +68,20 @@ public final class Camera {
     public static final float DEFAULT_ROTATION_Y = CameraPose.DEFAULT_ROTATION_Y;
     public static final float DEFAULT_ZOOM = OrbitPose.DEFAULT_ZOOM;
 
-    /** The vertical field of view, shared by {@link #projectionMatrix} and {@link #fitAll(float)}. */
-    public static final float FIELD_OF_VIEW_DEGREES = 45.0f;
+    /**
+     * The vertical field of view a camera starts with, shared by {@link #projectionMatrix} and
+     * {@link #fitAll(float)}.
+     *
+     * <p>Named here as well as in {@link Projection} because this module's tests and callers have always
+     * read it off the camera; the value itself belongs to the projection so that a control panel, which
+     * sees only core, can offer the same range.</p>
+     */
+    public static final float FIELD_OF_VIEW_DEGREES = Projection.DEFAULT_FIELD_OF_VIEW_DEGREES;
+
+    /** The narrowest field of view worth offering a perspective camera. */
+    public static final float MINIMUM_FIELD_OF_VIEW_DEGREES = Projection.MINIMUM_FIELD_OF_VIEW_DEGREES;
+    /** The widest field of view worth offering a perspective camera. */
+    public static final float MAXIMUM_FIELD_OF_VIEW_DEGREES = Projection.MAXIMUM_FIELD_OF_VIEW_DEGREES;
 
     /**
      * The slack {@link #fitAll(float)} leaves around the part.
@@ -401,9 +413,7 @@ public final class Camera {
      */
     public void zoomBy(float factor) {
         if (projection instanceof Projection.Orthographic(float viewHeight)) {
-            float smallest = Math.max(extent * OrbitPose.MINIMUM_ZOOM, DrawList.MINIMUM_EXTENT);
-            float largest = Math.max(extent * OrbitPose.MAXIMUM_ZOOM, smallest * 100.0f);
-            projection = new Projection.Orthographic(Math.min(largest, Math.max(smallest, viewHeight * factor)));
+            projection = new Projection.Orthographic(clampViewHeight(viewHeight * factor));
             return;
         }
         zoom = clampZoom(zoom * factor);
@@ -417,6 +427,17 @@ public final class Camera {
 
     private static float clampZoom(float value) {
         return Math.min(OrbitPose.MAXIMUM_ZOOM, Math.max(OrbitPose.MINIMUM_ZOOM, value));
+    }
+
+    /**
+     * Keeps a parallel projection's visible height within the same reach the perspective zoom clamps
+     * allow, so that switching between the two cannot park the picture somewhere the wheel then refuses
+     * to move. A height of zero would collapse the matrix, hence the floor.
+     */
+    private float clampViewHeight(float viewHeight) {
+        float smallest = Math.max(extent * OrbitPose.MINIMUM_ZOOM, DrawList.MINIMUM_EXTENT);
+        float largest = Math.max(extent * OrbitPose.MAXIMUM_ZOOM, smallest * 100.0f);
+        return Math.min(largest, Math.max(smallest, viewHeight));
     }
 
     /**
@@ -642,10 +663,104 @@ public final class Camera {
                 2.0f * distance() * (float) Math.tan(fieldOfViewRadians() * 0.5));
     }
 
+    /**
+     * Switch to a perspective projection sized so that nothing on screen jumps.
+     *
+     * <p>The angle is the one the current parallel height needs from where the eye sits, so the eye does
+     * not move and the same height is framed by construction. Asking twice changes nothing the second
+     * time, for the same reason as {@link #useOrthographicKeepingScale()}: the conversion is a one-off.</p>
+     *
+     * <p>An angle outside the documented range cannot be drawn, so a height that extreme is met by
+     * moving the eye instead: the angle goes to the nearest allowed value and the distance takes the
+     * rest, which keeps the picture the same size either way.</p>
+     */
+    public void usePerspectiveKeepingScale() {
+        if (!(projection instanceof Projection.Orthographic ortho)) {
+            return;
+        }
+        float halfHeight = Math.max(ortho.viewHeight(), DrawList.MINIMUM_EXTENT) * 0.5f;
+        float wanted = (float) Math.toDegrees(2.0f * Math.atan2(halfHeight,
+                Math.max(distance(), DrawList.MINIMUM_EXTENT)));
+        float degrees = Math.min(Math.max(wanted, Projection.MINIMUM_FIELD_OF_VIEW_DEGREES),
+                Projection.MAXIMUM_FIELD_OF_VIEW_DEGREES);
+        projection = new Projection.Perspective(degrees);
+        if (wanted != degrees && extent > 0.0f) {
+            float tanHalf = (float) Math.tan(Math.toRadians(degrees) * 0.5);
+            zoom = clampZoom(halfHeight / (tanHalf * extent));
+            requestedDistance = zoom * extent;
+        }
+    }
+
+    /**
+     * The vertical field of view in degrees, whichever projection is in use.
+     *
+     * <p>A parallel projection has no angle: what it shows is a height in scene units. Reported here it
+     * is the angle the same picture would need from where the eye currently sits, which is what lets a
+     * control panel keep one angle field meaningful in both modes and switch modes without the part
+     * changing size.</p>
+     */
+    public float fieldOfViewDegrees() {
+        return (float) Math.toDegrees(fieldOfViewRadians());
+    }
+
+    /**
+     * Sets the vertical field of view, keeping the part the same size on screen.
+     *
+     * <p>Perspective: the eye moves along its own view ray until the old angle at the old distance
+     * frames the same height as the new angle at the new one. Widening the angle therefore pulls the eye
+     * in rather than zooming out, which is what makes the change readable as a lens change and not as a
+     * zoom. Because the eye distance is what {@code zoom} encodes, the zoom is rescaled by the same ratio
+     * and a later fit-to-scene still derives the right distance.</p>
+     *
+     * <p>Parallel: the angle is translated into the visible height implied at the current eye distance,
+     * so the same number means the same picture in both modes.</p>
+     *
+     * @throws IllegalArgumentException if outside {@link #MINIMUM_FIELD_OF_VIEW_DEGREES} .. {@link
+     *     #MAXIMUM_FIELD_OF_VIEW_DEGREES}
+     */
+    public void setFieldOfViewDegrees(float degrees) {
+        if (!(Projection.MINIMUM_FIELD_OF_VIEW_DEGREES <= degrees
+                && degrees <= Projection.MAXIMUM_FIELD_OF_VIEW_DEGREES)) {
+            throw new IllegalArgumentException("field of view " + degrees + " degrees is outside "
+                    + Projection.MINIMUM_FIELD_OF_VIEW_DEGREES + " .. "
+                    + Projection.MAXIMUM_FIELD_OF_VIEW_DEGREES + " degrees");
+        }
+        if (projection instanceof Projection.Orthographic) {
+            float radians = (float) Math.toRadians(degrees);
+            projection = new Projection.Orthographic(clampViewHeight(
+                    2.0f * distance() * (float) Math.tan(radians * 0.5)));
+            return;
+        }
+        Projection.Perspective current = (Projection.Perspective) projection;
+        float oldHalf = (float) Math.tan(Math.toRadians(current.fovDegrees()) * 0.5);
+        float newHalf = (float) Math.tan(Math.toRadians(degrees) * 0.5);
+        projection = new Projection.Perspective(degrees);
+        if (oldHalf <= 0.0f || newHalf <= 0.0f) {
+            return;
+        }
+        // Same framed height: distance * tan(angle/2) must not change, so distance follows the inverse
+        // ratio. Clamped by the same limits the wheel uses, so a wide angle can never park the camera
+        // somewhere the gestures then refuse to move it away from.
+        float scaled = distance() * (oldHalf / newHalf);
+        if (extent > 0.0f) {
+            zoom = clampZoom(scaled / extent);
+            requestedDistance = zoom * extent;
+        } else {
+            // Nothing has been measured yet, so the distance is what distance() answers with directly.
+            requestedDistance = clampZoom(scaled);
+        }
+    }
+
     /** The vertical field of view of the current perspective projection, in radians. */
     private float fieldOfViewRadians() {
-        float degrees = projection instanceof Projection.Perspective(float fov) ? fov : FIELD_OF_VIEW_DEGREES;
-        return (float) Math.toRadians(degrees);
+        if (projection instanceof Projection.Orthographic(float viewHeight)) {
+            // A parallel projection has no angle of its own; this is the one the picture it shows would
+            // need from where the eye sits. Nothing that builds a matrix asks for it under a parallel
+            // projection, so it exists for the read-back alone.
+            return 2.0f * (float) Math.atan2(Math.max(viewHeight, DrawList.MINIMUM_EXTENT) * 0.5f,
+                    Math.max(distance(), DrawList.MINIMUM_EXTENT));
+        }
+        return (float) Math.toRadians(((Projection.Perspective) projection).fovDegrees());
     }
 
     public float rotationX() {

@@ -347,11 +347,32 @@ final class EmbeddedRenderer implements RendererHandle {
         return camera.projection();
     }
 
+    /** The angle the current picture implies, in degrees, under either projection. */
+    @Override
+    public float fieldOfViewDegrees() {
+        return camera.fieldOfViewDegrees();
+    }
+
     @Override
     public void setProjection(Projection projection) {
         // Deliberately not setCamera: switching how the scene is flattened is not an act of ownership,
         // and there is no distance here to pin. The camera keeps whatever framing it had.
         camera.setProjection(java.util.Objects.requireNonNull(projection, "projection"));
+    }
+
+    @Override
+    public void toggleProjectionKeepingScale() {
+        if (camera.projection() instanceof Projection.Orthographic) {
+            camera.usePerspectiveKeepingScale();
+        } else {
+            camera.useOrthographicKeepingScale();
+        }
+    }
+
+    /** Sets the angle, moving the eye so that the framed part keeps the size it had. */
+    @Override
+    public void setFieldOfViewDegrees(float degrees) {
+        camera.setFieldOfViewDegrees(degrees);
     }
 
     @Override

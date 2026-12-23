@@ -105,6 +105,14 @@ public final class VoyagerView extends Composite {
         // settings menu and travels to the 3D widget, which is the one that asks the renderer.
         controls.setMarqueeScopeSink(viewer::setMarqueeScope);
         controls.setMarqueeScopeSelected(viewer.marqueeScope());
+        // How the scene is flattened belongs to the 3D widget too, and the panel asks for the flip rather
+        // than handing over a projection: the new projection has to be sized from the one in force, or the
+        // part jumps in size at the moment of the switch.
+        controls.setProjectionToggle(viewer::toggleProjection);
+        controls.setProjectionSelected(viewer.projection());
+        controls.setProjectionRead(viewer::projection);
+        controls.setFieldOfViewSink(degrees -> viewer.setFieldOfViewDegrees((float) degrees));
+        controls.setFieldOfViewRead(viewer::fieldOfViewDegrees);
         // The camera hold has no tick of its own: it is offered by the 3D widget's context menu, and a
         // host that wants it on a toolbar of its own drives it through
         // Viewer3DPanel.setCameraHoldsWhileManipulating directly.

@@ -129,7 +129,7 @@ class SceneControlsPanelSpreadTest {
             SceneControlsPanel panel = new SceneControlsPanel(shell, scene);
             shell.open();
             tick(wholeAssembly(panel));
-            spreadButton(panel).notifyListeners(SWT.Selection, new Event());
+            tick(spreadButton(panel));
 
             Text field = field(panel);
             field.setText("9000");
@@ -156,7 +156,7 @@ class SceneControlsPanelSpreadTest {
             SceneControlsPanel panel = new SceneControlsPanel(shell, scene);
             shell.open();
             tick(wholeAssembly(panel));
-            spreadButton(panel).notifyListeners(SWT.Selection, new Event());
+            tick(spreadButton(panel));
 
             Slider track = slider(panel);
             track.setSelection(track.getMaximum() / 2);
@@ -203,9 +203,15 @@ class SceneControlsPanelSpreadTest {
         throw new IllegalStateException("the controls have no \"Assembly\" switch");
     }
 
-    /** The menu the Spread button opens, found by the number field in it. */
+    /**
+     * The menu the Spread button opened. The settings menu is built hidden in the same shell and holds a
+     * number field too, so only the menu that is actually on screen counts.
+     */
     private static Shell spreadShell(SceneControlsPanel panel) {
         for (Shell child : panel.getShell().getShells()) {
+            if (!child.getVisible()) {
+                continue;
+            }
             for (Control control : child.getChildren()) {
                 if (control instanceof Text) {
                     return child;

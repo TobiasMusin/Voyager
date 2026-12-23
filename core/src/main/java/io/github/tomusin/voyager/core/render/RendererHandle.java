@@ -229,6 +229,88 @@ public interface RendererHandle extends AutoCloseable {
      */
     void setProjection(Projection projection);
 
+    /**
+     * The vertical field of view in degrees, whichever projection is in use.
+     *
+     * <p>A parallel projection has no angle: what it shows is a height in scene units. What is reported
+     * here is the angle the same picture would need from the current eye distance, which is what lets a
+     * single angle control stay meaningful in both projections.</p>
+     *
+     * <p>The fallback reads the angle straight out of {@link #projection()} and the distance out of
+     * {@link #cameraPose()}. A renderer that keeps its own camera should override it.</p>
+     */
+    default float fieldOfViewDegrees() {
+        return impliedFieldOfViewDegrees(projection(), cameraPose().distance());
+    }
+
+    /**
+     * Switches between a perspective and a parallel view of the same scene without the picture jumping.
+     *
+     * <p>The parallel view is sized to the height the current view implies, and the perspective view to
+     * the angle the current parallel view implies, so a part the user has just framed stays the size it
+     * was. Like {@link #setProjection(Projection)} this says nothing about where the camera is, so it is
+     * not an act of ownership.</p>
+     */
+    default void toggleProjectionKeepingScale() {
+        setProjection(scaledCounterpart(projection(), cameraPose().distance()));
+    }
+
+    /**
+     * Sets the vertical field of view, keeping the framed part the same size on screen.
+     *
+     * <p>Under a parallel projection the angle is translated into the visible height it implies at the
+     * current eye distance, so the same number means the same picture in either projection.</p>
+     *
+     * <p>The fallback can only do half the job: under a parallel projection it sets the implied height,
+     * but under a perspective one the part keeps its size only if the eye also moves, and moving the eye
+     * means {@link #setCamera(CameraPose, Projection)} — an act of ownership this method deliberately
+     * avoids. A renderer with its own camera must override it to rescale the distance as well.</p>
+     *
+     * @throws IllegalArgumentException if outside {@link Projection#MINIMUM_FIELD_OF_VIEW_DEGREES} ..
+     *     {@link Projection#MAXIMUM_FIELD_OF_VIEW_DEGREES}
+     */
+    default void setFieldOfViewDegrees(float degrees) {
+        if (projection() instanceof Projection.Orthographic) {
+            float radians = (float) Math.toRadians(degrees);
+            setProjection(new Projection.Orthographic(
+                    2.0f * cameraPose().distance() * (float) Math.tan(radians * 0.5)));
+        } else {
+            setProjection(new Projection.Perspective(degrees));
+        }
+    }
+
+    /**
+     * The angle a projection implies at a given eye distance, clamped to the drawable range.
+     *
+     * @param projection the projection in force
+     * @param distance how far the eye is from the pivot, in scene units
+     * @return the vertical angle in degrees
+     */
+    static float impliedFieldOfViewDegrees(Projection projection, float distance) {
+        if (projection instanceof Projection.Perspective(float degrees)) {
+            return degrees;
+        }
+        float halfHeight = Math.max(((Projection.Orthographic) projection).viewHeight(), 1e-6f) * 0.5f;
+        float radians = 2.0f * (float) Math.atan2(halfHeight, Math.max(distance, 1e-6f));
+        return (float) Math.min(Math.max(Math.toDegrees(radians), Projection.MINIMUM_FIELD_OF_VIEW_DEGREES),
+                Projection.MAXIMUM_FIELD_OF_VIEW_DEGREES);
+    }
+
+    /**
+     * The other projection, sized to show the same height at the same eye distance.
+     *
+     * @param projection the projection in force
+     * @param distance how far the eye is from the pivot, in scene units
+     * @return a perspective view if {@code projection} is parallel, and a parallel one otherwise
+     */
+    static Projection scaledCounterpart(Projection projection, float distance) {
+        if (projection instanceof Projection.Orthographic) {
+            return new Projection.Perspective(impliedFieldOfViewDegrees(projection, distance));
+        }
+        float radians = (float) Math.toRadians(((Projection.Perspective) projection).fovDegrees());
+        return new Projection.Orthographic(2.0f * distance * (float) Math.tan(radians * 0.5));
+    }
+
     /** Who owns the camera. See {@link FramingMode}. */
     FramingMode framingMode();
 

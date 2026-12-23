@@ -1,9 +1,13 @@
 package io.github.tomusin.voyager.swt;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.DoubleConsumer;
+import java.util.function.DoubleSupplier;
+import java.util.function.Supplier;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.eclipse.swt.SWT;
@@ -34,6 +38,7 @@ import io.github.tomusin.voyager.core.plmxml.MaterialLibrary;
 import io.github.tomusin.voyager.core.plmxml.MaterialPresets;
 import io.github.tomusin.voyager.core.render.AntiAliasing;
 import io.github.tomusin.voyager.core.render.MarqueeScope;
+import io.github.tomusin.voyager.core.render.Projection;
 import io.github.tomusin.voyager.swt.ViewerIcons.Glyph;
 
 /**
@@ -170,6 +175,46 @@ public final class SceneControlsPanel extends Composite {
     private boolean applyingMarqueeScope;
     /** Where a change of scope is sent, which is the 3D widget rather than the scene. */
     private Consumer<MarqueeScope> marqueeScopeSink;
+
+    /**
+     * The words for the two ways of flattening the scene, in the order the combo lists them.
+     *
+     * <p>Spelled out rather than abbreviated, because "Ortho" is jargon a person meeting the viewer for
+     * the first time has no way to decode, and the two words are short enough to fit.</p>
+     */
+    private static final String[] PROJECTION_LABELS = {"Perspective", "Orthographic"};
+
+    /** The combo in the settings panel that says how the scene is flattened. */
+    private Combo projectionCombo;
+    /** How the scene is flattened as far as this panel knows, or {@code null} for the viewer's default. */
+    private Projection projectionValue;
+    /** True while the combo is being set from the view, so the two do not chase each other. */
+    private boolean applyingProjection;
+    /** Where the request to change projection goes, which is the 3D widget rather than the scene. */
+    private Runnable projectionToggle;
+    /** Where the projection currently in force is asked for. */
+    private Supplier<Projection> projectionRead;
+
+    /**
+     * The angle a perspective view opens by, in degrees. The same number under a parallel projection
+     * stands for the height it implies at the current distance, which is what lets one control serve
+     * both projections.
+     */
+    private static final int MINIMUM_FIELD_OF_VIEW = (int) Projection.MINIMUM_FIELD_OF_VIEW_DEGREES;
+    private static final int MAXIMUM_FIELD_OF_VIEW = (int) Projection.MAXIMUM_FIELD_OF_VIEW_DEGREES;
+
+    /** The track that sets the field of view, spanning exactly the angles the viewer accepts. */
+    private Slider fieldOfViewSlider;
+    /** The field the field of view is typed into. */
+    private Text fieldOfViewField;
+    /** The angle as far as this panel knows. */
+    private float fieldOfViewValue = Projection.DEFAULT_FIELD_OF_VIEW_DEGREES;
+    /** True while the track and field are being set from the view, so the two do not chase each other. */
+    private boolean applyingFieldOfView;
+    /** Where a change of angle goes, which is the 3D widget rather than the scene. */
+    private DoubleConsumer fieldOfViewSink;
+    /** Where the angle currently in force is asked for. */
+    private DoubleSupplier fieldOfViewRead;
     /**
      * The captioned push buttons of the group being built, so they can be made the same size as each
      * other once the group is finished.
@@ -534,6 +579,70 @@ public final class SceneControlsPanel extends Composite {
             }
         });
 
+        // Whether the eye is a point or the rays are parallel decides how the drawing reads, and people
+        // want it both ways: a perspective view to judge what a part looks like, a parallel one to judge
+        // proportions and to work from a technical drawing. The switch keeps the part the same size, so
+        // pressing it is not something that has to be undone with a zoom.
+        settingLabel(settingsPopup, "Projection");
+        projectionCombo = new Combo(settingsPopup, SWT.READ_ONLY);
+        projectionCombo.setItems(PROJECTION_LABELS);
+        projectionCombo.setLayoutData(settingWidth());
+        projectionCombo.setToolTipText("Perspective: distant parts are smaller, as a camera sees them. "
+                + "Orthographic: parallel edges stay parallel, as a drawing shows them");
+        projectionCombo.addListener(SWT.Selection, event -> {
+            if (applyingProjection) {
+                return;
+            }
+            boolean wantsOrtho = projectionCombo.getSelectionIndex() == 1;
+            Projection current = projectionValue;
+            boolean isOrtho = current instanceof Projection.Orthographic;
+            if (wantsOrtho == isOrtho) {
+                return;
+            }
+            if (projectionToggle != null) {
+                projectionToggle.run();
+            }
+            syncProjection();
+        });
+
+        // The angle a lens opens by is the other half of the same question: it is what makes a
+        // perspective view look like a wide-angle photograph or a telephoto one. A track alone would cap
+        // it at the ends of the track and be useless to someone who knows the number they want, so the
+        // typed field sits beside it, as it does for the spread.
+        settingLabel(settingsPopup, "Field of view");
+        fieldOfViewSlider = new Slider(settingsPopup, SWT.HORIZONTAL);
+        fieldOfViewSlider.setMinimum(MINIMUM_FIELD_OF_VIEW);
+        fieldOfViewSlider.setMaximum(MAXIMUM_FIELD_OF_VIEW);
+        fieldOfViewSlider.setIncrement(1);
+        fieldOfViewSlider.setPageIncrement(5);
+        GridData fovTrack = new GridData(SWT.FILL, SWT.CENTER, false, false);
+        fovTrack.widthHint = 150;
+        fieldOfViewSlider.setLayoutData(fovTrack);
+        fieldOfViewSlider.setToolTipText("How wide the camera opens. A small angle flattens the scene, a "
+                + "large one curves it. The part stays the same size on screen as the angle changes");
+        fieldOfViewSlider.addListener(SWT.Selection, event -> {
+            if (applyingFieldOfView) {
+                return;
+            }
+            applyFieldOfView(fieldOfViewSlider.getSelection());
+        });
+
+        settingLabel(settingsPopup, "Degrees");
+        fieldOfViewField = new Text(settingsPopup, SWT.SINGLE | SWT.BORDER);
+        GridData fovField = new GridData(SWT.FILL, SWT.CENTER, false, false);
+        fovField.widthHint = SPREAD_FIELD_WIDTH;
+        fieldOfViewField.setLayoutData(fovField);
+        fieldOfViewField.setToolTipText("Type an angle between " + MINIMUM_FIELD_OF_VIEW + " and "
+                + MAXIMUM_FIELD_OF_VIEW + " degrees and press Enter");
+        fieldOfViewField.addListener(SWT.Traverse, event -> {
+            if (event.detail == SWT.TRAVERSE_RETURN) {
+                event.doit = false;
+                applyTypedFieldOfView();
+            }
+        });
+        fieldOfViewField.addListener(SWT.FocusOut, event -> applyTypedFieldOfView());
+        syncProjection();
+
         // A panel the user cannot get rid of is a window they are stuck with. Escape and a click
         // anywhere outside it are the two ways people reach for, and both have to work.
         settingsPopup.addListener(SWT.Traverse, event -> {
@@ -576,6 +685,10 @@ public final class SceneControlsPanel extends Composite {
         Rectangle button = settingsButton.getBounds();
         Point mapped = settingsPopup.getDisplay().map(getShell(), null, at.x, at.y + button.height + 2);
         settingsPopup.setLocation(mapped);
+        // The view may have changed its mind about the projection or the angle since the panel was built —
+        // a restored view, or the first frame finally having measured the scene — so the panel reads the
+        // truth again on the way in rather than showing what it happened to know at startup.
+        syncProjection();
         settingsPopup.setVisible(true);
         // Registered only while it is open: a listener that is always on would be consulted for every
         // click in the application for the sake of a panel that is almost always shut.
@@ -1417,6 +1530,141 @@ public final class SceneControlsPanel extends Composite {
         }
     }
 
+    /**
+     * Lets the panel flip between a perspective and a parallel view.
+     *
+     * <p>The projection belongs to the 3D view rather than to the scene, and the switch has to be sized
+     * from the view that is currently drawn, so the panel asks for the flip instead of handing over a
+     * projection of its own. {@link VoyagerView} wires this up.</p>
+     */
+    public void setProjectionToggle(Runnable toggle) {
+        this.projectionToggle = toggle;
+    }
+
+    /**
+     * Shows which projection the view is using, without acting on anything.
+     *
+     * <p>For a host that chooses the projection itself — a saved preference, or a restored view — so the
+     * combo reads the truth the moment the settings panel is opened.</p>
+     */
+    public void setProjectionSelected(Projection projection) {
+        projectionValue = projection;
+        syncProjection();
+    }
+
+    /** The projection the panel is showing, or {@code null} when nobody has said. */
+    public Projection projectionSelected() {
+        return projectionValue;
+    }
+
+    /** Lets the panel change the field of view. */
+    public void setFieldOfViewSink(DoubleConsumer sink) {
+        this.fieldOfViewSink = sink;
+    }
+
+    /** Tells the panel where to ask for the field of view currently in force. */
+    public void setFieldOfViewRead(DoubleSupplier read) {
+        this.fieldOfViewRead = read;
+        syncFieldOfView();
+    }
+
+    /** The angle the panel is showing, in degrees. */
+    public float fieldOfViewDegrees() {
+        return fieldOfViewValue;
+    }
+
+    /** Tells the panel where to ask for the projection currently in force. */
+    public void setProjectionRead(Supplier<Projection> read) {
+        this.projectionRead = read;
+        syncProjection();
+    }
+
+    /** Puts the projection combo in step with the projection the view is using. */
+    private void syncProjection() {
+        if (projectionCombo == null || projectionCombo.isDisposed()) {
+            return;
+        }
+        if (projectionRead != null) {
+            Projection read = projectionRead.get();
+            if (read != null) {
+                projectionValue = read;
+            }
+        }
+        applyingProjection = true;
+        try {
+            projectionCombo.select(projectionValue instanceof Projection.Orthographic ? 1 : 0);
+        } finally {
+            applyingProjection = false;
+        }
+        syncFieldOfView();
+    }
+
+    /** Puts the track and the field in step with the angle the view is using. */
+    private void syncFieldOfView() {
+        if (fieldOfViewSlider == null || fieldOfViewSlider.isDisposed()) {
+            return;
+        }
+        if (fieldOfViewRead != null) {
+            float read = (float) fieldOfViewRead.getAsDouble();
+            if (Float.isFinite(read)) {
+                fieldOfViewValue = Math.min(Math.max(read, MINIMUM_FIELD_OF_VIEW), MAXIMUM_FIELD_OF_VIEW);
+            }
+        }
+        applyingFieldOfView = true;
+        try {
+            fieldOfViewSlider.setSelection((int) Math.round(fieldOfViewValue));
+            fieldOfViewField.setText(Integer.toString(Math.round(fieldOfViewValue)));
+        } finally {
+            applyingFieldOfView = false;
+        }
+    }
+
+    /** Sends an angle to the view, ignoring one the view would refuse. */
+    private void applyFieldOfView(float degrees) {
+        if (!Float.isFinite(degrees)) {
+            return;
+        }
+        float clamped = Math.min(Math.max(degrees, MINIMUM_FIELD_OF_VIEW), MAXIMUM_FIELD_OF_VIEW);
+        fieldOfViewValue = clamped;
+        if (fieldOfViewSink != null) {
+            fieldOfViewSink.accept(clamped);
+        }
+    }
+
+    /** Reads the typed angle and applies it, putting the field back as it was for anything unparseable. */
+    private void applyTypedFieldOfView() {
+        float degrees = parseDegrees(fieldOfViewField.getText());
+        if (Float.isNaN(degrees)) {
+            syncFieldOfView();
+            return;
+        }
+        applyFieldOfView(degrees);
+        syncFieldOfView();
+    }
+
+    /**
+     * The number in {@code text} as an angle in degrees, or NaN when it is not a number.
+     *
+     * <p>A degree sign and a decimal comma are both accepted, as they are for the spread's percent
+     * field: this application runs in locales where a comma is the decimal mark, and the label next to
+     * the field says "Degrees" so a person may well repeat the sign in the box.</p>
+     */
+    private static float parseDegrees(String text) {
+        String trimmed = text.trim();
+        if (!trimmed.isEmpty() && trimmed.charAt(trimmed.length() - 1) == '°') {
+            trimmed = trimmed.substring(0, trimmed.length() - 1).trim();
+        }
+        if (trimmed.isEmpty()) {
+            return Float.NaN;
+        }
+        try {
+            float degrees = Float.parseFloat(trimmed.replace(',', '.'));
+            return Float.isFinite(degrees) ? degrees : Float.NaN;
+        } catch (NumberFormatException notANumber) {
+            return Float.NaN;
+        }
+    }
+
     // ---------------------------------------------------------------- keeping in step
 
     private void refresh() {
@@ -1428,6 +1676,7 @@ public final class SceneControlsPanel extends Composite {
         selectFileUnit();
         selectSampleCount();
         selectMode();
+        syncProjection();
         syncSpread();
         syncColour();
     }
@@ -1559,16 +1808,26 @@ public final class SceneControlsPanel extends Composite {
      * <p>The size is settled per group rather than for the whole panel on purpose. One width everywhere
      * would make every button as wide as the widest caption on the panel, and the panel would then need
      * a row more than it does.</p>
+     *
+     * <p>A group is however never allowed to come out narrower than the middle of the panel. A group of
+     * one short word — the grid tick, captioned "Grid" — otherwise sits beside rows of long words and
+     * reads as a different kind of control, which is what the row matching was meant to stop.</p>
      */
     private void equaliseButtons() {
         closeGroup();
         int height = icons.buttonHeight();
+        int[] natural = new int[captionedGroups.size()];
+        for (int group = 0; group < natural.length; group++) {
+            int wanted = 0;
+            for (CaptionedButton entry : captionedGroups.get(group)) {
+                wanted = Math.max(wanted, icons.buttonWidth(entry.name));
+            }
+            natural[group] = wanted;
+        }
+        int floor = medianWidth(natural);
         for (int group = 0; group < captionedGroups.size(); group++) {
             List<CaptionedButton> buttons = captionedGroups.get(group);
-            int width = 0;
-            for (CaptionedButton entry : buttons) {
-                width = Math.max(width, icons.buttonWidth(entry.name));
-            }
+            int width = Math.max(natural[group], floor);
             for (CaptionedButton entry : buttons) {
                 Tick tick = tickFor(entry.button);
                 if (tick == null) {
@@ -1583,6 +1842,22 @@ public final class SceneControlsPanel extends Composite {
                 modeButtonSize = new GroupedFlowLayout.Fixed(width, height);
             }
         }
+    }
+
+    /**
+     * The middle of {@code widths}, which is what a group is allowed to be pulled up to.
+     *
+     * <p>The median rather than the mean or the maximum: it always names a width some group already has,
+     * so the panel gains the few pixels a narrow group needs and never grows past the width it already
+     * had to lay out.</p>
+     */
+    private static int medianWidth(int[] widths) {
+        if (widths.length == 0) {
+            return 0;
+        }
+        int[] sorted = widths.clone();
+        Arrays.sort(sorted);
+        return sorted[sorted.length / 2];
     }
 
     /** The yes/no control behind {@code button}, or {@code null} if it is an ordinary push button. */
