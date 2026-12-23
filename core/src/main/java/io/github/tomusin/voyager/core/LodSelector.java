@@ -122,7 +122,30 @@ public final class LodSelector {
      */
     public static <T extends LodNode<T>> List<T> collect(T root, Selection selection, Predicate<T> accept,
             List<T> out) {
-        walk(root, Walk.root(), selection, accept, out, new int[1]);
+        walk(root, Walk.root(), selection, accept, out, new int[1], null);
+        return out;
+    }
+
+    /**
+     * The children of {@code root}'s spans whose tier {@code selection} discards.
+     *
+     * <p>A consumer that builds a tree of its own &mdash; a display tree that has to keep hidden parts
+     * so the user can show them again &mdash; cannot use {@link #collect}, because that prunes hidden
+     * subtrees and hands back what survives rather than what was thrown away. This asks the opposite
+     * question and ignores visibility entirely: a discarded tessellation stays discarded whether or
+     * not the part happens to be hidden.</p>
+     *
+     * <p>The answer is a whole tier, not just the meshes inside it, so a tier that reaches its
+     * tessellation through an instance link goes away too.</p>
+     */
+    public static <T extends LodNode<T>> List<T> discardedTiers(T root, Selection selection) {
+        List<AlwaysVisible<T>> discarded = new ArrayList<>();
+        walk(new AlwaysVisible<>(root), Walk.root(), selection, node -> true, new ArrayList<>(), new int[1],
+                discarded);
+        List<T> out = new ArrayList<>(discarded.size());
+        for (AlwaysVisible<T> tier : discarded) {
+            out.add(tier.node());
+        }
         return out;
     }
 
@@ -131,9 +154,10 @@ public final class LodSelector {
      *                    anything to draw. Once one does, the rest of the span is dropped under
      *                    {@link LodPolicy#LOD0_ONLY}; a Group child advances the tier level. Only a
      *                    span's direct children count as tiers.
+     * @param discarded   optional sink for span children the selection rejects, or null
      */
     private static <T extends LodNode<T>> void walk(T node, Walk walk, Selection selection, Predicate<T> accept,
-            List<T> out, int[] keptCounter) {
+            List<T> out, int[] keptCounter, List<T> discarded) {
         if (!node.visible()) {
             return;
         }
@@ -147,7 +171,13 @@ public final class LodSelector {
                 : walk;
         for (T child : node.children()) {
             int before = keptCounter[0];
-            walk(child, childWalk.intoTier(), selection, accept, out, keptCounter);
+            // A span's direct children are its tiers, so they are the only nodes a selection can
+            // throw away; everything under a rejected tier goes with it.
+            if (discarded != null && childWalk.tiers()
+                    && !selection.keeps(childWalk.inside(), childWalk.level(), childWalk.keep())) {
+                discarded.add(child);
+            }
+            walk(child, childWalk.intoTier(), selection, accept, out, keptCounter, discarded);
             if (!childWalk.tiers()) {
                 continue;
             }
@@ -158,6 +188,37 @@ public final class LodSelector {
                 childWalk = new Walk(childWalk.inside(), childWalk.level() + 1, childWalk.tiers(),
                         childWalk.keep());
             }
+        }
+    }
+
+    /**
+     * A node that always answers {@code visible()}, so a tier decision can be made for a whole
+     * subtree regardless of what the user hid.
+     */
+    private record AlwaysVisible<T extends LodNode<T>>(T node) implements LodNode<AlwaysVisible<T>> {
+
+        @Override
+        public String nodeType() {
+            return node.nodeType();
+        }
+
+        @Override
+        public boolean hasGeometry() {
+            return node.hasGeometry();
+        }
+
+        @Override
+        public List<AlwaysVisible<T>> children() {
+            List<AlwaysVisible<T>> out = new ArrayList<>();
+            for (T child : node.children()) {
+                out.add(new AlwaysVisible<>(child));
+            }
+            return out;
+        }
+
+        @Override
+        public boolean visible() {
+            return true;
         }
     }
 

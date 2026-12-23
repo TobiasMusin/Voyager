@@ -58,6 +58,17 @@ final class GroupedFlowLayout extends Layout {
     record Fixed(int width, int height) {
     }
 
+    /**
+     * Marks a label as the name of the cluster of controls that follows it.
+     *
+     * <p>A title is not a member of the flow: it takes no width of its own and never starts a row of its
+     * own. It is drawn in the {@code band} of pixels reserved above the row its group sits in, left-aligned
+     * over the first control of that group. Naming the groups therefore costs the toolbar the few pixels of
+     * height it would otherwise have spent on the gap between rows, and nothing of its width.</p>
+     */
+    record Head(int band) {
+    }
+
     private final int spacing;
     private final int marginWidth;
     private final int marginHeight;
@@ -91,29 +102,67 @@ final class GroupedFlowLayout extends Layout {
         Rows rows = bestRows(composite, available(area.width));
         int y = marginHeight;
         for (List<Control> row : rows.rows()) {
+            int band = bandOf(row);
             int rowHeight = heightOf(row);
             int rowWidth = widthOf(row, spacing);
             int x = marginWidth + Math.max(0, (area.width - 2 * marginWidth - rowWidth) / 2);
+            int zeile = y + band;
+            int links = 0;
+            int kopf = -1;
+            List<Control> titles = new ArrayList<>();
             for (Control control : row) {
                 Point size = sizeOf(control);
+                if (control.getLayoutData() instanceof Head) {
+                    // A title takes no room beside the controls; it is written above them, over the group
+                    // it names. Where that group begins is not known until its first control comes along,
+                    // so the title waits here.
+                    titles.add(control);
+                    continue;
+                }
+                if (!titles.isEmpty()) {
+                    // Written from the rule that opens the group rather than from the first button after
+                    // it: the rule is the group's left edge, and the button is set back from it by the
+                    // spacing, which would otherwise indent every title a step behind its own group.
+                    int an = kopf < 0 ? x : kopf + 1;
+                    for (Control title : titles) {
+                        title.setBounds(an, y, sizeOf(title).x, band);
+                    }
+                    titles.clear();
+                }
                 if (isRule(control)) {
-                    if (row.get(0) == control) {
+                    kopf = x;
+                    if (links == 0) {
                         // A rule opens a group, so at the start of a row there is nothing left of it to
                         // divide; it keeps its slot so the rows stay centred the same way, but draws nothing.
-                        control.setBounds(x, y, 0, 0);
+                        control.setBounds(x, zeile, 0, 0);
                     } else {
-                        control.setBounds(x, y, size.x, rowHeight);
+                        control.setBounds(x, zeile, size.x, rowHeight);
                     }
                 } else {
-                    // A row mixes a captioned button with a bare label or combo, and the row is as tall
-                    // as the tallest of them. Sitting every control on the row's top line leaves the
-                    // short ones hanging under the buttons, so they share the row's middle instead.
-                    control.setBounds(x, y + (rowHeight - size.y) / 2, size.x, size.y);
+                    control.setBounds(x, zeile + (rowHeight - size.y) / 2, size.x, size.y);
+                    links++;
                 }
                 x += size.x + spacing;
             }
-            y += rowHeight + spacing;
+            for (Control title : titles) {
+                title.setBounds(kopf < 0 ? x : kopf + 1, y, sizeOf(title).x, band);
+            }
+            y += band + rowHeight + spacing;
         }
+    }
+
+    /**
+     * The band a row reserves above its controls for the titles of the groups it holds, or zero when it
+     * holds none. Rows that carry no title keep the height they had before titles existed.
+     */
+    private static int bandOf(List<Control> row) {
+        int band = 0;
+        for (Control control : row) {
+            if (control.getLayoutData() instanceof Head head) {
+                band = Math.max(band, head.band());
+            }
+        }
+        return band;
     }
 
     /** The room the rows get, once the margins and the cap are off the width offered. */
@@ -264,14 +313,14 @@ final class GroupedFlowLayout extends Layout {
                     filled = 0;
                 }
                 row.addAll(unit);
-                filled = row.size() == unit.size() ? width : filled + spacing + width;
+                filled = widthOf(row, spacing);
             }
             if (!row.isEmpty()) {
                 rows.add(row);
             }
             int tall = 0;
             for (int i = 0; i < rows.size(); i++) {
-                tall += heightOf(rows.get(i)) + (i > 0 ? spacing : 0);
+                tall += bandOf(rows.get(i)) + heightOf(rows.get(i)) + (i > 0 ? spacing : 0);
             }
             return new Rows(rows, tall + 2 * marginHeight, limit);
         }
@@ -286,14 +335,24 @@ final class GroupedFlowLayout extends Layout {
         return widest;
     }
 
-    /** The width a run of controls needs, with {@code spacing} between each pair. */
+    /**
+     * The width a run of controls needs, with {@code spacing} between each pair.
+     *
+     * <p>A title is not part of the run: it is drawn in the band above it, so it neither takes width nor
+     * the gap beside it. Leaving its width in would inflate the row it belongs to and could cost the
+     * toolbar a row of its own.</p>
+     */
     private static int widthOf(List<Control> controls, int spacing) {
         int total = 0;
-        for (int i = 0; i < controls.size(); i++) {
-            total += sizeOf(controls.get(i)).x;
-            if (i > 0) {
+        int counted = 0;
+        for (Control control : controls) {
+            if (control.getLayoutData() instanceof Head) {
+                continue;
+            }
+            if (counted++ > 0) {
                 total += spacing;
             }
+            total += sizeOf(control).x;
         }
         return total;
     }
@@ -301,6 +360,9 @@ final class GroupedFlowLayout extends Layout {
     private static int heightOf(List<Control> controls) {
         int tallest = 0;
         for (Control control : controls) {
+            if (control.getLayoutData() instanceof Head) {
+                continue;
+            }
             tallest = Math.max(tallest, sizeOf(control).y);
         }
         return tallest;

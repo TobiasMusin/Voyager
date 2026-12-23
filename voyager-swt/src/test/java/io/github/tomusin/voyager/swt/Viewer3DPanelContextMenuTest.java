@@ -26,6 +26,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import io.github.tomusin.voyager.core.JtFile;
+import io.github.tomusin.voyager.core.JtReadOptions;
 import io.github.tomusin.voyager.core.JtSnapshot;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
@@ -106,6 +107,16 @@ class Viewer3DPanelContextMenuTest {
 
     private static RenderScene openFixture() throws IOException {
         return RenderScene.fromSession(SceneSession.of(JtFile.open(FIXTURE)));
+    }
+
+    /**
+     * The same file with every tessellation of its {@code RangeLOD} span switched on. The default read
+     * keeps only the finest tier that has geometry, so a scene built from it holds one part; a test that
+     * needs several things to choose between asks for them by name.
+     */
+    private static RenderScene openEveryLod() throws IOException {
+        return RenderScene.fromSession(
+                SceneSession.of(JtFile.open(FIXTURE, JtReadOptions.defaults().withLod("all"))));
     }
 
     /** The parts of the fixture that draw triangles, in tree order. */
@@ -401,7 +412,7 @@ class Viewer3DPanelContextMenuTest {
     @Test
     void hideAllOthersLeavesOnlyTheSelectedPartVisible() throws IOException {
         try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
-            RenderScene scene = openFixture();
+            RenderScene scene = openEveryLod();
             Viewer3DPanel panel = new Viewer3DPanel(shell, SWT.NONE, scene, new RecordingFactory());
             realize(panel);
 

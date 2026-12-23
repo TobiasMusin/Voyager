@@ -167,6 +167,69 @@ class LodSelectorTest {
         assertTrue(LodSelector.collect(part, Selection.finest(), n -> false, new ArrayList<>()).isEmpty());
     }
 
+    /**
+     * A display tree has to keep hidden parts, so it asks which tiers to drop rather than what
+     * survives a visibility-pruned walk. The answer is a whole tier, and it does not change with
+     * visibility.
+     */
+    @Test
+    void discardedTiersAreTheSpanChildrenTheSelectionDrops() {
+        Node part = new Node("part", GROUP, false);
+        Node rangeLod = new Node("span", RANGE_LOD, false);
+        rangeLod.child(new Node("lod0", GROUP, false).child(new Node("lod0-mesh", MESH, true)));
+        rangeLod.child(new Node("lod1", GROUP, false).child(new Node("lod1-mesh", MESH, true)));
+        rangeLod.child(new Node("lod2", GROUP, false).child(new Node("lod2-mesh", MESH, true)));
+        part.child(rangeLod);
+
+        assertEquals(List.of("lod1", "lod2"), names(LodSelector.discardedTiers(part, Selection.finest())));
+        assertTrue(LodSelector.discardedTiers(part, Selection.all()).isEmpty());
+        assertEquals(List.of("lod0", "lod2"), names(LodSelector.discardedTiers(part, Selection.tiers(1))));
+    }
+
+    @Test
+    void aPlaceholderTierIsKeptBecauseTheTierAfterItCarriesTheShape() {
+        Node part = new Node("part", GROUP, false);
+        Node rangeLod = new Node("span", RANGE_LOD, false);
+        rangeLod.child(new Node("lod0", GROUP, false));
+        rangeLod.child(new Node("lod1", GROUP, false).child(new Node("lod1-mesh", MESH, true)));
+        rangeLod.child(new Node("lod2", GROUP, false).child(new Node("lod2-mesh", MESH, true)));
+        part.child(rangeLod);
+
+        // LOD0 holds nothing, so it is not the tier that gets thrown away; LOD1 is the finest one
+        // with a tessellation, and only LOD2 goes.
+        assertEquals(List.of("lod2"), names(LodSelector.discardedTiers(part, Selection.finest())));
+        assertEquals(List.of("lod1-mesh"),
+                names(LodSelector.collect(part, Selection.finest(), n -> true, new ArrayList<>())));
+    }
+
+    @Test
+    void hidingAPartDoesNotChangeWhichTiersAreDiscarded() {
+        Node shown = new Node("part", GROUP, false);
+        Node span = new Node("span", RANGE_LOD, false);
+        span.child(new Node("lod0", GROUP, false).child(new Node("lod0-mesh", MESH, true)));
+        span.child(new Node("lod1", GROUP, false).child(new Node("lod1-mesh", MESH, true)));
+        shown.child(span);
+
+        Node hidden = new Node("part", GROUP, false).hidden();
+        Node hiddenSpan = new Node("span", RANGE_LOD, false);
+        hiddenSpan.child(new Node("lod0", GROUP, false).child(new Node("lod0-mesh", MESH, true)));
+        hiddenSpan.child(new Node("lod1", GROUP, false).child(new Node("lod1-mesh", MESH, true)));
+        hidden.child(hiddenSpan);
+
+        assertEquals(names(LodSelector.discardedTiers(shown, Selection.finest())),
+                names(LodSelector.discardedTiers(hidden, Selection.finest())));
+        assertTrue(LodSelector.collect(hidden, Selection.finest(), n -> true, new ArrayList<>()).isEmpty(),
+                "the collect walk still prunes hidden subtrees");
+    }
+
+    @Test
+    void nothingOutsideASpanIsDiscarded() {
+        Node root = new Node("root", GROUP, true).child(new Node("mesh", MESH, true));
+
+        assertTrue(LodSelector.discardedTiers(root, Selection.finest()).isEmpty());
+        assertTrue(LodSelector.discardedTiers(root, Selection.tiers(4)).isEmpty());
+    }
+
     @Test
     void selectionParsesTheCommandLineForms() {
         assertEquals(LodPolicy.LOD0_ONLY, Selection.parse("finest").policy());

@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -31,6 +33,46 @@ class RenderSceneBoundsTest {
     /** Opens the shipped fixture; the caller closes the snapshot when done. */
     private static RenderScene openFixture() throws IOException {
         return RenderScene.fromSession(SceneSession.of(JtFile.open(FIXTURE)));
+    }
+
+    /**
+     * The shipped block twice, the second instance placed 250 units along +x.
+     *
+     * <p>A single JT file cannot give a test two parts to hide: it holds one part, so hiding it
+     * leaves nothing to measure. A structure file naming the same geometry twice does, and keeps
+     * the numbers checkable.
+     */
+    private static JtSnapshot openTwoBlocks() throws IOException {
+        Path dir = Path.of("target", "render-scene-bounds").toAbsolutePath();
+        Files.createDirectories(dir);
+        Path file = dir.resolve("zwei-blocke.plmxml");
+        Files.writeString(file, """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <PLMXML xmlns="http://www.plmxml.org/Schemas/PLMXMLSchema" schemaVersion="6.0">
+                 <ProductDef id="ref_id2">
+                  <InstanceGraph rootRefs="rootNode">
+                   <ProductInstance id="rootNode" name="Baugruppe" partRef="rev_1"/>
+                   <ProductRevisionView id="rev_1" instanceRefs="inst1 inst2" name="Sicht"/>
+                   <Instance id="inst1" name="Block A" partRef="ref_part1"/>
+                   <Instance id="inst2" name="Block B" partRef="ref_part2"
+                             partGlobalMatrix="1,0,0,0,0,1,0,0,0,0,1,0,250,0,40,1,"/>
+                   <Part id="ref_part1" instanceRefs="" name="PartName1">
+                    <Representation format="JT" id="ref_part1_JT" load="false">
+                     <CompoundRep equivalentRef="ref_part1_JT" format="JT" id="ref_part1_REP"
+                                    load="false" location="%s" name="Block"/>
+                    </Representation>
+                   </Part>
+                   <Part id="ref_part2" instanceRefs="" name="PartName2">
+                    <Representation format="JT" id="ref_part2_JT" load="false">
+                     <CompoundRep equivalentRef="ref_part2_JT" format="JT" id="ref_part2_REP"
+                                    load="false" location="%s" name="Block"/>
+                    </Representation>
+                   </Part>
+                  </InstanceGraph>
+                 </ProductDef>
+                </PLMXML>
+                """.formatted(FIXTURE, FIXTURE), StandardCharsets.UTF_8);
+        return PlmxmlFile.open(file);
     }
 
     @Test
@@ -77,9 +119,11 @@ class RenderSceneBoundsTest {
 
     @Test
     void hidingThePartThatReachesFurthestPullsInTheBox() throws IOException {
-        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
-            RenderScene scene = openFixture();
+        try (JtSnapshot snapshot = openTwoBlocks()) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
             BoundingBox whole = scene.visibleGeometryBounds();
+            assertEquals(2, scene.visibleGeometryNodes().size(),
+                    "the assembly should hold two blocks to hide one of");
             furthestRight(scene).setVisible(false);
             BoundingBox less = scene.visibleGeometryBounds();
 

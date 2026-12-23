@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.eclipse.swt.graphics.Image;
 import org.eclipse.swt.graphics.ImageData;
+import org.eclipse.swt.graphics.RGB;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.Shell;
 import org.junit.jupiter.api.AfterEach;
@@ -88,6 +89,38 @@ class ViewerIconsTest {
         assertSame(icons.image(Glyph.EYE, "Eye"), icons.image(Glyph.EYE, "Eye"));
         assertTrue(icons.image(Glyph.CAMERA) != icons.image(Glyph.CAMERA, "Camera"),
                 "ein Glyph mit Wort ist ein anderes Bild als ohne");
+    }
+
+    /**
+     * Die Farbe, die der Nutzer waehlt, sitzt im Bild des Knopfes - nicht in einem extra Kasten
+     * daneben. Der Tropfen wird deshalb innen in der gewaehlten Farbe gefuellt und aussen in der
+     * Textfarbe umrandet, damit der Knopf genauso aussieht wie seine Nachbarn.
+     */
+    @Test
+    void aColourIsPaintedIntoTheGlyphThatCarriesIt() {
+        RGB gewaehlt = new RGB(10, 200, 40);
+        ImageData farbig = icons.colourImage(Glyph.DROPLET, "Colour", 0, 0, gewaehlt).getImageData();
+        ImageData einfarbig = icons.image(Glyph.DROPLET, "Colour").getImageData();
+        assertEquals(einfarbig.width, farbig.width, "ein farbiges Bild ist genauso gross wie ein graues");
+        assertEquals(einfarbig.height, farbig.height, "Höhe");
+        assertTrue(innenFarbe(farbig, gewaehlt) > 4, "im Tropfen ist keine gewaehlte Farbe");
+        assertTrue(innenFarbe(einfarbig, gewaehlt) == 0, "ohne Farbe ist eine Farbe im Bild");
+    }
+
+    /** Wie viele Pixel in der Mitte des Glyphs in {@code farbe} gemalt sind. */
+    private static int innenFarbe(ImageData data, RGB farbe) {
+        int mittig = 0;
+        int mitteX = data.width / 2;
+        for (int y = data.height / 4; y < data.height / 2; y++) {
+            for (int x = mitteX - 3; x <= mitteX + 3; x++) {
+                RGB pixel = data.palette.getRGB(data.getPixel(x, y));
+                if (Math.abs(pixel.red - farbe.red) <= 2 && Math.abs(pixel.green - farbe.green) <= 2
+                        && Math.abs(pixel.blue - farbe.blue) <= 2) {
+                    mittig++;
+                }
+            }
+        }
+        return mittig;
     }
 
     @Test

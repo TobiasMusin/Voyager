@@ -395,6 +395,13 @@ public final class RenderScene {
         RenderScene scene = new RenderScene(sources);
         for (SceneSession source : sources) {
             Set<Integer> instanced = instanceTargetIds(source);
+            // The reader keeps every level of detail of a RangeLOD span, and drawing all of them paints
+            // the same part once smoothly and once faceted. The tiers the session's selection throws
+            // away are left out of the display tree here, once, rather than filtered every frame.
+            Set<NodeId> discarded = new HashSet<>();
+            for (SceneNode tier : source.discardedTiers()) {
+                discarded.add(tier.id());
+            }
             // One tessellation per hub node, shared by every place the tree reaches it, so a part
             // instanced forty times uploads once.
             Map<NodeId, RenderMesh> meshes = new HashMap<>();
@@ -405,7 +412,7 @@ public final class RenderScene {
                 // The scene's own orientation is folded in where a node is read rather than here, so
                 // changing it never has to rebuild the tree or disturb the selection.
                 scene.roots.add(buildNode(scene, source, sourceRoot, meshes, new HashSet<>(),
-                        Matrix4x4f.IDENTITY, null, null));
+                        Matrix4x4f.IDENTITY, null, null, discarded));
             }
         }
         return scene;
@@ -2621,10 +2628,12 @@ public final class RenderScene {
      *
      * @param inheritedMaterial the nearest material above this node, null when none was found yet
      * @param inheritedShading  the nearest shading above this node, null when none was found yet
+     * @param discardedTiers    nodes a level-of-detail selection rejected, which are not part of the
+     *                          graph at all: their whole subtree is skipped
      */
     private static RenderSceneNode buildNode(RenderScene scene, SceneSession session, SceneNode sourceNode,
             Map<NodeId, RenderMesh> meshes, Set<Integer> path, Matrix4x4f parentWorld,
-            NodeMaterial inheritedMaterial, NodeShading inheritedShading) {
+            NodeMaterial inheritedMaterial, NodeShading inheritedShading, Set<NodeId> discardedTiers) {
         path.add(sourceNode.objectId());
         // Composed along the path this node is reached by, not read from the snapshot: the snapshot
         // stores one world matrix per node, and a part instanced in forty places needs forty.
@@ -2641,17 +2650,18 @@ public final class RenderScene {
                 resolvedShading == null ? NodeShading.DEFAULT : resolvedShading);
 
         for (SceneNode sourceChild : sourceNode.children()) {
-            if (isSceneGraphNode(sourceChild) && !path.contains(sourceChild.objectId())) {
+            if (isSceneGraphNode(sourceChild) && !path.contains(sourceChild.objectId())
+                    && !discardedTiers.contains(sourceChild.id())) {
                 renderNode.addChild(buildNode(scene, session, sourceChild, meshes, path, world, resolved,
-                        resolvedShading));
+                        resolvedShading, discardedTiers));
             }
         }
         // The instance's own placement is the transform just composed, so hanging the target's
         // subtree here is what puts a repeated part where the file says it sits.
         SceneNode target = sourceNode.instanceTarget();
-        if (target != null && !path.contains(target.objectId())) {
+        if (target != null && !path.contains(target.objectId()) && !discardedTiers.contains(target.id())) {
             renderNode.addChild(buildNode(scene, session, target, meshes, path, world, resolved,
-                    resolvedShading));
+                    resolvedShading, discardedTiers));
         }
         path.remove(sourceNode.objectId());
         return renderNode;

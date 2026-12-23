@@ -3,6 +3,7 @@ package io.github.tomusin.voyager.swt;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -20,7 +21,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import org.eclipse.swt.SWT;
+import org.eclipse.swt.graphics.Image;
+import org.eclipse.swt.graphics.ImageData;
 import org.eclipse.swt.graphics.Point;
+import org.eclipse.swt.graphics.RGB;
 import org.eclipse.swt.layout.FillLayout;
 import org.eclipse.swt.widgets.Button;
 import org.eclipse.swt.widgets.Composite;
@@ -333,10 +337,8 @@ class SceneControlsPanelMaterialTest {
             Point size = material.getSize();
             assertTrue(size.x > 0 && size.y > 0, "the Material button was never sized");
             int picture = material.getImage().getBounds().width;
-            // "Reset" names two buttons on this panel — the one that undoes the selection and the one
-            // that undoes a colour. The colour row is built last, so its reset is the last of the two.
             List<Button> group = List.of(buttonNamed(panel, "Colour"),
-                    lastButtonNamed(panel, "Reset"), buttonNamed(panel, "Subtree"));
+                    buttonNamed(panel, "Clear"), buttonNamed(panel, "Subtree"));
             for (Button other : group) {
                 String name = SceneControlsPanel.nameOf(other);
                 assertEquals(size.y, other.getSize().y,
@@ -347,6 +349,62 @@ class SceneControlsPanelMaterialTest {
         }
     }
 
+    /**
+     * The Colour button's drop takes on the colour that was just set.
+     *
+     * <p>The colour arrives through the scene's change announcement rather than from the code that set
+     * it, because a host calling {@link RenderScene#setMaterial} has to light the button too. So the test
+     * sets a colour the way the colour dialog does and checks the button's picture afterwards.</p>
+     */
+    @Test
+    void theColourButtonShowsTheColourThatWasJustSet() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = openFixture();
+            RenderSceneNode node = selectOne(scene);
+            SceneControlsPanel panel = new SceneControlsPanel(shell, scene);
+            shell.open();
+            pump();
+
+            Button colour = buttonNamed(panel, "Colour");
+            Image before = colour.getImage();
+
+            scene.setMaterial(node, new NodeMaterial(0.9f, 0.15f, 0.2f, 1f));
+            pump();
+
+            assertNotSame(before, colour.getImage(),
+                    "the button kept the picture it had before the colour changed");
+            RGB farbe = new RGB(230, 38, 51);
+            assertTrue(paintedIn(colour.getImage().getImageData(), farbe) > 0,
+                    "the Colour button shows no " + farbe);
+
+            for (Control child : panel.getChildren()) {
+                if (child instanceof Button button
+                        && "Clear".equals(SceneControlsPanel.nameOf(button))) {
+                    button.notifyListeners(SWT.Selection, new Event());
+                }
+            }
+            pump();
+
+            assertEquals(0, paintedIn(colour.getImage().getImageData(), farbe),
+                    "the colour survived clear");
+        }
+    }
+
+    /** How many pixels of the picture are the colour, ignoring the outline's ink. */
+    private static int paintedIn(ImageData data, RGB farbe) {
+        int getroffen = 0;
+        for (int y = 0; y < data.height; y++) {
+            for (int x = 0; x < data.width; x++) {
+                RGB pixel = data.palette.getRGB(data.getPixel(x, y));
+                if (Math.abs(pixel.red - farbe.red) <= 2 && Math.abs(pixel.green - farbe.green) <= 2
+                        && Math.abs(pixel.blue - farbe.blue) <= 2) {
+                    getroffen++;
+                }
+            }
+        }
+        return getroffen;
+    }
+
     /** A control by the name it was given. */
     private static Button buttonNamed(SceneControlsPanel panel, String name) {
         for (Control child : panel.getChildren()) {
@@ -355,23 +413,5 @@ class SceneControlsPanelMaterialTest {
             }
         }
         throw new IllegalStateException("the controls offer no " + name + " button");
-    }
-
-    /**
-     * The control of that name nearest the end of the toolbar, for the names the panel uses twice.
-     *
-     * <p>The buttons are children of the panel in the order they were built, so the later group wins.</p>
-     */
-    private static Button lastButtonNamed(SceneControlsPanel panel, String name) {
-        Button found = null;
-        for (Control child : panel.getChildren()) {
-            if (child instanceof Button button && name.equals(SceneControlsPanel.nameOf(button))) {
-                found = button;
-            }
-        }
-        if (found == null) {
-            throw new IllegalStateException("the controls offer no " + name + " button");
-        }
-        return found;
     }
 }

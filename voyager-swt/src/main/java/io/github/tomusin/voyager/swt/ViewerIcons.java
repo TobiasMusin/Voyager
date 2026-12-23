@@ -6,6 +6,8 @@ import java.util.Map;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.graphics.Device;
 import org.eclipse.swt.graphics.GC;
+import org.eclipse.swt.graphics.Font;
+import org.eclipse.swt.graphics.FontData;
 import org.eclipse.swt.graphics.Image;
 import org.eclipse.swt.graphics.ImageData;
 import org.eclipse.swt.graphics.PaletteData;
@@ -35,8 +37,14 @@ import org.eclipse.swt.graphics.RGB;
  */
 final class ViewerIcons {
 
-    /** Glyphs at 96 dpi; the picture grows with the display's resolution from there. */
-    private static final int GRUNDGROESSE = 16;
+    /**
+     * Glyphs at 96 dpi; the picture grows with the display's resolution from there.
+     *
+     * <p>18 rather than the 16 a menu icon would use: the glyph is what a toolbar is read by, and the
+     * word under it is only there to remove doubt. Making the picture bigger and the word smaller is
+     * what lets a row of buttons carry more controls in the same width.</p>
+     */
+    private static final int GRUNDGROESSE = 18;
 
     enum Glyph {
         /** An open eye: what the visibility button does to the selected node. */
@@ -87,6 +95,10 @@ final class ViewerIcons {
      * @param haerkchen whether a tick is painted in the corner, which is what tells a switched-on tick
      *                  box apart from a mode that happens to be lit
      */
+    /**
+     * @param farbe the colour painted into a glyph that carries one — the drop of the colour button —
+     *              or null to draw the whole glyph in the panel's text colour
+     */
     private record Key(Glyph glyph, String caption, int width, int height, boolean aktiv, boolean haerkchen) {
 
         Key(Glyph glyph, String caption, int width, int height, boolean aktiv) {
@@ -105,7 +117,7 @@ final class ViewerIcons {
      * lets the panel hand every button a picture of exactly the same size, which is what makes a row of
      * them read as a row.</p>
      */
-    private static final int RAHMEN = 6;
+    private static final int RAHMEN = 4;
 
     /**
      * The colour of a button that is switched on.
@@ -120,15 +132,62 @@ final class ViewerIcons {
     /** How round the corner of that highlight is, in pixels. */
     private static final int ECKUNG = 6;
 
+    /**
+     * How much smaller the word under a glyph is than the panel's own text, as a share.
+     *
+     * <p>The caption repeats what the glyph already says, so it does not need the size of a menu item.
+     * Dropping it by a sixth takes width off every button — the captions, not the glyphs, are what make
+     * a toolbar too wide for one row — while staying comfortably legible.</p>
+     */
+    private static final float WORT_SKALA = 0.82f;
+
+    /**
+     * How much smaller a group's title is than the word under a glyph, as a share of the panel's text.
+     *
+     * <p>A title names a cluster of six buttons at a glance; it is read once and then ignored, so it can
+     * afford to be the quietest text on the panel.</p>
+     */
+    private static final float TITEL_SKALA = 0.72f;
+
+    /**
+     * The room above a row of buttons that a group's title is written in, in pixels.
+     *
+     * <p>The title shares the row rather than adding one: the layout reserves this much on top of a row
+     * that carries a title and drops the buttons below it, so naming the groups costs the toolbar no
+     * height it would not have spent on the gap between rows anyway.</p>
+     */
+    static final int TITEL_ZUSCHLAG = 4;
+
     private final Device device;
     private final int size;
+    private final Font captionFont;
     private final int fontHeight;
+    private final Font titleFont;
+    private final int titleFontHeight;
     private final Map<Key, Image> cache = new LinkedHashMap<>();
 
     ViewerIcons(Device device) {
         this.device = device;
         this.size = scaledSize(device);
-        this.fontHeight = measure(device, "Ag").y;
+        this.captionFont = captionFont(device, WORT_SKALA);
+        this.fontHeight = measure(captionFont, "Ag").y;
+        this.titleFont = captionFont(device, TITEL_SKALA);
+        this.titleFontHeight = measure(titleFont, "Ag").y;
+    }
+
+    /**
+     * The font the words under the glyphs are painted in: the panel's own font, one step smaller.
+     *
+     * <p>Derived from the system font rather than named, so it is the same typeface the rest of the
+     * dialog uses and it scales with the display the way SWT scales that one.</p>
+     */
+    private static Font captionFont(Device device, float skala) {
+        FontData basis = device.getSystemFont().getFontData()[0];
+        // Six rather than seven as the floor: the group titles sit a step below the captions, and a floor
+        // of seven would round both to the same size, which leaves a title no louder than the word it is
+        // meant to stand above.
+        int height = Math.max(6, Math.round(basis.getHeight() * skala));
+        return new Font(device, basis.getName(), height, basis.getStyle());
     }
 
     /**
@@ -136,7 +195,7 @@ final class ViewerIcons {
      * glyph and its label always agree - including in a dark theme.
      */
     Image image(Glyph glyph) {
-        return cached(new Key(glyph, null, 0, 0, false), () -> paint(glyph, null, 0, 0, false, false));
+        return cached(new Key(glyph, null, 0, 0, false), () -> paint(glyph, null, 0, 0, false, false, null));
     }
 
     /**
@@ -155,7 +214,24 @@ final class ViewerIcons {
      */
     Image image(Glyph glyph, String caption, int width, int height) {
         return cached(new Key(glyph, caption, width, height, false),
-                () -> paint(glyph, caption, width, height, false, false));
+                () -> paint(glyph, caption, width, height, false, false, null));
+    }
+
+    /**
+     * The picture of a glyph that carries a colour of its own — the drop of the colour button, filled
+     * with what the user picked.
+     *
+     * <p>The colour belongs to the picture rather than to a widget next to it, so the button holding it
+     * is drawn exactly like every other button here: same face, same border, same caption. A separate
+     * swatch control beside the button was what this used to be, and it came out a different shape, a
+     * different height and a different width than its neighbours.</p>
+     *
+     * <p>Unlike the other pictures this one is not kept: the colour changes while the panel is open, and
+     * a cache keyed by colour would hold an image for every shade a user tries out. The caller shows the
+     * picture it is handed and disposes it before asking for the next one.</p>
+     */
+    Image colourImage(Glyph glyph, String caption, int width, int height, RGB farbe) {
+        return paint(glyph, caption, width, height, false, false, farbe);
     }
 
     /** The picture at its natural size: no border, just enough room for the glyph and the word. */
@@ -172,7 +248,7 @@ final class ViewerIcons {
      */
     Image activeImage(Glyph glyph, String caption, int width, int height) {
         return cached(new Key(glyph, caption, width, height, true),
-                () -> paint(glyph, caption, width, height, true, false));
+                () -> paint(glyph, caption, width, height, true, false, null));
     }
 
     /**
@@ -185,7 +261,7 @@ final class ViewerIcons {
      */
     Image onImage(Glyph glyph, String caption, int width, int height) {
         return cached(new Key(glyph, caption, width, height, true, true),
-                () -> paint(glyph, caption, width, height, true, true));
+                () -> paint(glyph, caption, width, height, true, true, null));
     }
 
     /**
@@ -218,6 +294,8 @@ final class ViewerIcons {
             }
         }
         cache.clear();
+        captionFont.dispose();
+        titleFont.dispose();
     }
 
     /**
@@ -242,7 +320,32 @@ final class ViewerIcons {
      * then asks every button for that, which is what makes the row line up.
      */
     int buttonWidth(String caption) {
-        return Math.max(size, measure(device, caption).x) + 2 * RAHMEN;
+        return Math.max(size, measure(captionFont, caption).x) + 2 * RAHMEN;
+    }
+
+    /**
+     * How tall the band above a row is, in which a group's title is written.
+     *
+     * <p>The title is smaller than a caption, and it shares the row rather than adding one: the layout
+     * reserves this much on top of a row that carries a title, and the title label is given exactly this
+     * much height. Returning zero when there is nothing to write is what lets a toolbar without titles
+     * keep the height it had.</p>
+     */
+    int titleHeight() {
+        return titleFontHeight + TITEL_ZUSCHLAG;
+    }
+
+    /** How wide {@code title} is in the small font the group titles are written in. */
+    int titleWidth(String title) {
+        return measure(titleFont, title).x;
+    }
+
+    /**
+     * The font the group titles are written in, so a title label and the room reserved for it agree on
+     * how tall the text is.
+     */
+    Font titleFont() {
+        return titleFont;
     }
 
     private Image cached(Key key, Supplier factory) {
@@ -267,11 +370,11 @@ final class ViewerIcons {
     }
 
     /** How wide and tall {@code text} is in the font a button would use for it. */
-    private static Point measure(Device device, String text) {
-        Image dummy = new Image(device, 1, 1);
+    private static Point measure(Font font, String text) {
+        Image dummy = new Image(font.getDevice(), 1, 1);
         GC gc = new GC(dummy);
         try {
-            gc.setFont(device.getSystemFont());
+            gc.setFont(font);
             return gc.textExtent(text);
         } finally {
             gc.dispose();
@@ -296,49 +399,22 @@ final class ViewerIcons {
      * punching holes in it. When {@code haerkchen} is set, a tick is painted in the corner of that
      * panel, which is how a switch says "on" in the same shape as a mode says "chosen".</p>
      */
-    private Image paint(Glyph glyph, String caption, int width, int height, boolean aktiv, boolean haerkchen) {
-        Point extent = caption == null ? null : measure(device, caption);
+    private Image paint(Glyph glyph, String caption, int width, int height, boolean aktiv, boolean haerkchen,
+            RGB farbe) {
+        Point extent = caption == null ? null : measure(captionFont, caption);
         int band = extent == null ? 0 : Math.max(fontHeight, extent.y);
         int needed = size + CAPTION_GAP * (caption == null ? 0 : 1) + band;
         int w = Math.max(width, Math.max(size, extent == null ? size : extent.x));
         int h = Math.max(height, needed);
         // The glyph and the word together form one block, centred in the room the button was given.
         int top = (h - needed) / 2;
-        PaletteData palette = new PaletteData(0xFF0000, 0xFF00, 0xFF);
-        Image stencil = new Image(device, new ImageData(w, h, 24, palette));
-        GC gc = new GC(stencil);
-        try {
-            gc.setBackground(device.getSystemColor(SWT.COLOR_BLACK));
-            gc.fillRectangle(0, 0, w, h);
-            gc.setBackground(device.getSystemColor(SWT.COLOR_WHITE));
-            gc.setForeground(device.getSystemColor(SWT.COLOR_WHITE));
-            gc.setAntialias(SWT.ON);
-            gc.setTextAntialias(SWT.ON);
-            gc.setLineWidth(Math.max(1, Math.round(size / 16f)));
-            // A long word makes the picture wider than the glyph; the glyph stays centred over it.
-            Pen pen = new Pen(gc, size, device, (w - size) / 2, top);
-            switch (glyph) {
-                case EYE -> eye(pen);
-                case RESET -> reset(pen);
-                case DISCARD -> discard(pen);
-                case CAMERA -> camera(pen);
-                case FIT_ALL -> brackets(pen, false);
-                case FIT_SELECTION -> brackets(pen, true);
-                case FLIP -> flip(pen);
-                case GRID -> grid(pen);
-                case SETTINGS -> settings(pen);
-                case COLOUR_RESET -> colourReset(pen);
-                case MATERIAL -> material(pen);
-                case CURSOR -> cursor(pen);
-                case MOVE -> move(pen);
-                case SCALE -> scale(pen);
-                case MARQUEE -> marquee(pen);
-                case COLLAPSE -> collapse(pen);
-                case EXPLODE -> explode(pen);
-                case DROPLET -> droplet(pen);
-                case STACK -> stack(pen);
-                case TREE -> tree(pen);
-            }
+        // A long word makes the picture wider than the glyph; the glyph stays centred over it.
+        int links = (w - size) / 2;
+        byte[] ink = layer(w, h, gc -> {
+            Pen pen = new Pen(gc, size, device, links, top);
+            // A glyph that carries a colour is outlined in the ink layer, so that the colour underneath
+            // reaches the inside of the shape instead of being buried under it.
+            draw(glyph, pen, farbe != null);
             if (haerkchen) {
                 // The tick belongs to the face rather than to the glyph, so it is painted in the corner
                 // of the picture instead of in the glyph's centred unit square. That keeps it clear of
@@ -348,66 +424,104 @@ final class ViewerIcons {
                 tick(mark);
             }
             if (caption != null) {
-                gc.setFont(device.getSystemFont());
+                gc.setFont(captionFont);
                 // Transparent, or drawText would fill the whole text extent with the background
                 // colour - which is white here, and would print a solid bar instead of a word.
                 gc.drawText(caption, (w - extent.x) / 2, top + size + CAPTION_GAP, true);
             }
-        } finally {
-            gc.dispose();
+        });
+        // The colour a glyph carries is a layer of its own, painted from the same shapes: the drop of
+        // the colour button is filled with what the user picked while its outline stays the ink colour
+        // every other glyph is drawn in.
+        byte[] farbeEbene = farbe == null ? null
+                : layer(w, h, gc -> draw(glyph, new Pen(gc, size, device, links, top), false));
+        byte[] face = aktiv ? layer(w, h, gc -> {
+            int arc = 2 * ECKUNG;
+            gc.fillRoundRectangle(1, 1, w - 3, h - 3, arc, arc);
+        }) : null;
+
+        PaletteData palette = new PaletteData(0xFF0000, 0xFF00, 0xFF);
+        RGB inkRgb = device.getSystemColor(SWT.COLOR_WIDGET_FOREGROUND).getRGB();
+        RGB farbeRgb = farbe == null ? inkRgb : farbe;
+        ImageData out = filled(palette, w, h);
+        // The three layers are stacked bottom up - the lit face, then the colour of the glyph, then the
+        // ink - and each one only covers what the layers above it left free. The pixel is the weighted
+        // mean of the layers that reached it, and its alpha is how much of the picture landed there.
+        for (int i = 0; i < out.alphaData.length; i++) {
+            int deckung = ink[i] & 0xFF;
+            int frei = 255 - deckung;
+            int farbeDeckung = (farbeEbene == null ? 0 : farbeEbene[i] & 0xFF) * frei / 255;
+            frei -= farbeDeckung;
+            int flaeche = (face == null ? 0 : face[i] & 0xFF) * frei / 255;
+            int kraft = deckung + farbeDeckung + flaeche;
+            out.alphaData[i] = (byte) kraft;
+            if (kraft == 0) {
+                continue;
+            }
+            out.setPixel(i % w, i / w, palette.getPixel(new RGB(
+                    gemischt(deckung, farbeDeckung, flaeche, inkRgb.red, farbeRgb.red, AKTIV.red),
+                    gemischt(deckung, farbeDeckung, flaeche, inkRgb.green, farbeRgb.green, AKTIV.green),
+                    gemischt(deckung, farbeDeckung, flaeche, inkRgb.blue, farbeRgb.blue, AKTIV.blue))));
         }
-        try {
-            ImageData deck = stencil.getImageData();
-            byte[] ink = new byte[w * h];
-            for (int i = 0; i < ink.length; i++) {
-                ink[i] = (byte) deck.palette.getRGB(deck.getPixel(i % w, i / w)).red;
-            }
-            byte[] face = aktiv ? faceCoverage(w, h) : null;
-            RGB inkRgb = device.getSystemColor(SWT.COLOR_WIDGET_FOREGROUND).getRGB();
-            ImageData out = filled(palette, w, h);
-            int pixel = palette.getPixel(inkRgb);
-            for (int i = 0; i < ink.length; i++) {
-                out.setPixel(i % w, i / w, pixel);
-            }
-            if (face != null) {
-                // The highlight is a flat colour, so it is cheaper to blend it into the colour plane
-                // than to carry a second layer: ink over face, and the alpha of the two combined.
-                // Everything outside the rounded panel starts out clear, unlike a plain glyph.
-                out.alphaData = new byte[w * h];
-                int facePixel = palette.getPixel(AKTIV);
-                for (int i = 0; i < ink.length; i++) {
-                    int faceAlpha = face[i] & 0xFF;
-                    if (faceAlpha == 0) {
-                        continue;
-                    }
-                    int coverage = ink[i] & 0xFF;
-                    if (coverage == 0) {
-                        out.setPixel(i % w, i / w, facePixel);
-                        out.alphaData[i] = (byte) faceAlpha;
-                    } else {
-                        int rest = 255 - coverage;
-                        RGB mixed = new RGB(
-                                Math.round(inkRgb.red + (AKTIV.red - inkRgb.red) * rest / 255.0f),
-                                Math.round(inkRgb.green + (AKTIV.green - inkRgb.green) * rest / 255.0f),
-                                Math.round(inkRgb.blue + (AKTIV.blue - inkRgb.blue) * rest / 255.0f));
-                        out.setPixel(i % w, i / w, palette.getPixel(mixed));
-                        out.alphaData[i] = (byte) Math.min(0xFF, coverage + faceAlpha * rest / 255);
-                    }
-                }
-                return new Image(device, out);
-            }
-            out.alphaData = ink;
-            return new Image(device, out);
-        } finally {
-            stencil.dispose();
-        }
+        return new Image(device, out);
     }
 
     /**
-     * The coverage of the highlight: a rounded rectangle over the whole picture, one pixel shy of the
-     * edge so it does not sit on top of the border SWT draws around the button.
+     * The weighted mean of the three layers for one channel, kept inside the range SWT's {@link RGB}
+     * accepts. Rounding alone can push a value to 256 when the layers are near full coverage, and RGB
+     * treats that as an invalid argument rather than as white.
      */
-    private byte[] faceCoverage(int width, int height) {
+    private static int gemischt(int deckung, int farbeDeckung, int flaeche, int ink, int farbe, int flaecheFarbe) {
+        int summe = deckung + farbeDeckung + flaeche;
+        long gewicht = (long) deckung * ink + (long) farbeDeckung * farbe + (long) flaeche * flaecheFarbe;
+        return Math.min(255, Math.max(0, (int) Math.round(gewicht / (double) summe)));
+    }
+
+    /**
+     * The shapes of one glyph, at the place the picture put them.
+     *
+     * @param kontur whether a glyph that is filled by nature is drawn as an outline instead, which is
+     *               what lets a second layer of colour show through it
+     */
+    private static void draw(Glyph glyph, Pen pen, boolean kontur) {
+        switch (glyph) {
+            case EYE -> eye(pen);
+            case RESET -> reset(pen);
+            case DISCARD -> discard(pen);
+            case CAMERA -> camera(pen);
+            case FIT_ALL -> brackets(pen, false);
+            case FIT_SELECTION -> brackets(pen, true);
+            case FLIP -> flip(pen);
+            case GRID -> grid(pen);
+            case SETTINGS -> settings(pen);
+            case COLOUR_RESET -> colourReset(pen, kontur);
+            case MATERIAL -> material(pen);
+            case CURSOR -> cursor(pen);
+            case MOVE -> move(pen);
+            case SCALE -> scale(pen);
+            case MARQUEE -> marquee(pen);
+            case COLLAPSE -> collapse(pen);
+            case EXPLODE -> explode(pen);
+            case DROPLET -> droplet(pen, kontur);
+            case STACK -> stack(pen);
+            case TREE -> tree(pen);
+        }
+    }
+
+    /** What to paint into a layer's {@link GC}. */
+    private interface Layer {
+        void paint(GC gc);
+    }
+
+    /**
+     * How much of one layer landed on each pixel of a {@code width} by {@code height} picture.
+     *
+     * <p>The shapes are painted white on black and the red channel of the result is kept, which is the
+     * only form of coverage SWT's per-pixel alpha can express. Antialiasing comes out of this for free:
+     * an edge pixel that is half white becomes a half-covered pixel, so a glyph keeps its soft outline
+     * whether it is stacked over the lit face or under a colour.</p>
+     */
+    private byte[] layer(int width, int height, Layer layer) {
         PaletteData palette = new PaletteData(0xFF0000, 0xFF00, 0xFF);
         Image stencil = new Image(device, new ImageData(width, height, 24, palette));
         GC gc = new GC(stencil);
@@ -415,9 +529,11 @@ final class ViewerIcons {
             gc.setBackground(device.getSystemColor(SWT.COLOR_BLACK));
             gc.fillRectangle(0, 0, width, height);
             gc.setBackground(device.getSystemColor(SWT.COLOR_WHITE));
+            gc.setForeground(device.getSystemColor(SWT.COLOR_WHITE));
             gc.setAntialias(SWT.ON);
-            int arc = 2 * ECKUNG;
-            gc.fillRoundRectangle(1, 1, width - 3, height - 3, arc, arc);
+            gc.setTextAntialias(SWT.ON);
+            gc.setLineWidth(Math.max(1, Math.round(size / 16f)));
+            layer.paint(gc);
         } finally {
             gc.dispose();
         }
@@ -523,21 +639,19 @@ final class ViewerIcons {
         pen.disc(0.5f, 0.5f, 0.16f);
     }
 
-    /** How far an arrow head sticks out from the stroke it caps, and how wide it is. */
-    private static final float KOPF_LAENGE = 0.17f;
-    private static final float KOPF_BREITE = 0.105f;
+    /** How far an arrow head reaches back along its stroke, how wide it is, and how far past the
+     *  end of the stroke its point sticks out. The head straddles the end of the stroke rather than
+     *  standing at the end of it: a head that only touches the line at one point reads, at this size,
+     *  as a triangle that fell off the ring. */
+    private static final float KOPF_LAENGE = 0.13f;
+    private static final float KOPF_BREITE = 0.15f;
+    private static final float KOPF_SPITZE = 0.05f;
 
     private static void reset(Pen pen) {
         // One open ring with the gap on the right and an arrow head at the end of the stroke,
         // pointing the way the ring closes again: the counter-clockwise turn that stands for
         // "back the way it was". SWT measures angles from 3 o'clock counter-clockwise, so the
         // stroke runs from 30 to 310 degrees.
-        //
-        // The head is built from the tangent at the end of the stroke rather than from fixed
-        // offsets off that point. Fixed offsets put the triangle wherever the arithmetic happened
-        // to leave it, which at sixteen pixels reads as an arrowhead that fell off the ring: the
-        // base of the triangle now sits on the last point of the arc and its point aims along the
-        // direction the stroke was travelling, so the two are one shape at every size.
         float mittelpunkt = 0.5f;
         float radius = 0.32f;
         int anfang = 30;
@@ -559,9 +673,11 @@ final class ViewerIcons {
         float richtungY = (float) -Math.cos(rad);
         float aussenX = (float) Math.cos(rad);
         float aussenY = (float) -Math.sin(rad);
-        pen.filled(x + richtungX * KOPF_LAENGE, y + richtungY * KOPF_LAENGE,
-                x + aussenX * KOPF_BREITE, y + aussenY * KOPF_BREITE,
-                x - aussenX * KOPF_BREITE, y - aussenY * KOPF_BREITE);
+        pen.filled(x + richtungX * KOPF_SPITZE, y + richtungY * KOPF_SPITZE,
+                x - richtungX * KOPF_LAENGE + aussenX * KOPF_BREITE,
+                y - richtungY * KOPF_LAENGE + aussenY * KOPF_BREITE,
+                x - richtungX * KOPF_LAENGE - aussenX * KOPF_BREITE,
+                y - richtungY * KOPF_LAENGE - aussenY * KOPF_BREITE);
     }
 
     private static void discard(Pen pen) {
@@ -591,8 +707,8 @@ final class ViewerIcons {
     }
 
     /** The drop of paint with a line across it: the colour is not the user's to keep. */
-    private static void colourReset(Pen pen) {
-        droplet(pen);
+    private static void colourReset(Pen pen, boolean kontur) {
+        droplet(pen, kontur);
         pen.line(0.16f, 0.86f, 0.86f, 0.16f);
     }
 
@@ -705,13 +821,25 @@ final class ViewerIcons {
         pen.line(0.40f, 0.60f, 0.26f, 0.74f);
     }
 
-    private static void droplet(Pen pen) {
+    /**
+     * A drop of paint.
+     *
+     * @param kontur whether the drop is only outlined. Filled, it is a solid shape, and a solid shape
+     *               cannot carry a colour: the ink would cover the colour completely. Outlined, the
+     *               colour layer underneath reaches the inside of the drop and the button shows what
+     *               the user picked.
+     */
+    private static void droplet(Pen pen, boolean kontur) {
         Path path = pen.path();
         try {
             path.addArc(pen.u * 0.2f, pen.u * 0.42f, pen.u * 0.6f, pen.u * 0.6f, 200, 140);
             path.lineTo(pen.u * 0.5f, pen.u * 0.08f);
             path.close();
-            pen.gc.fillPath(path);
+            if (kontur) {
+                pen.gc.drawPath(path);
+            } else {
+                pen.gc.fillPath(path);
+            }
         } finally {
             path.dispose();
         }

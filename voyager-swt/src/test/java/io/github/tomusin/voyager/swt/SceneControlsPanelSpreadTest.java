@@ -30,10 +30,10 @@ import io.github.tomusin.voyager.core.hub.SceneSession;
 /**
  * When the spread menu may be used, and what the number in it is allowed to be.
  *
- * <p>A spread needs a group of at least two things to move apart. With nothing selected and "Assembly"
+ * <p>A spread needs a group of at least two things to move apart. With nothing selected and "All"
  * unticked there is no such group, and opening the menu would silently do nothing — so the button is
  * greyed out instead. The opposite promise matters just as much: the moment a group becomes available,
- * by selecting something or by ticking "Assembly", the button has to come back to life. That second one
+ * by selecting something or by ticking "All", the button has to come back to life. That second one
  * is easy to lose, because at 0% the scene has nothing to announce and never calls the panel back, so
  * the panel has to notice the change on its own.</p>
  *
@@ -80,11 +80,11 @@ class SceneControlsPanelSpreadTest {
     }
 
     /**
-     * Ticking "Assembly" is what creates the group. The scene cannot tell the panel about it, because a
+     * Ticking "All" is what creates the group. The scene cannot tell the panel about it, because a
      * 0% spread changes nothing, so the panel has to re-enable the button itself.
      */
     @Test
-    void tickingAssemblyMakesTheButtonUsable() throws IOException {
+    void tickingWholeAssemblyMakesTheButtonUsable() throws IOException {
         try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
             RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
             SceneControlsPanel panel = new SceneControlsPanel(shell, scene);
@@ -196,11 +196,11 @@ class SceneControlsPanelSpreadTest {
 
     private static Button wholeAssembly(SceneControlsPanel panel) {
         for (Control child : panel.getChildren()) {
-            if (child instanceof Button button && "Assembly".equals(SceneControlsPanel.nameOf(button))) {
+            if (child instanceof Button button && "All".equals(SceneControlsPanel.nameOf(button))) {
                 return button;
             }
         }
-        throw new IllegalStateException("the controls have no \"Assembly\" switch");
+        throw new IllegalStateException("the controls have no \"All\" switch");
     }
 
     /**

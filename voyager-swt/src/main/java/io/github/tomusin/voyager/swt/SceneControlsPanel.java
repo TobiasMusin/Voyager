@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.accessibility.AccessibleListener;
-import org.eclipse.swt.graphics.Color;
+import org.eclipse.swt.graphics.Image;
 import org.eclipse.swt.graphics.Point;
 import org.eclipse.swt.graphics.RGB;
 import org.eclipse.swt.graphics.Rectangle;
@@ -229,6 +229,13 @@ public final class SceneControlsPanel extends Composite {
     private GroupedFlowLayout.Fixed modeButtonSize;
     /** Which {@link #captionedGroups} entry holds the mode buttons, the group {@link #modeButtonSize} belongs to. */
     private int modeGroup;
+    /**
+     * The size the colour button was painted at, so its drop can be repainted in the chosen colour
+     * without changing the row's shape.
+     */
+    private GroupedFlowLayout.Fixed colourButtonSize;
+    /** Which {@link #captionedGroups} entry holds the colour buttons, the group {@link #colourButtonSize} belongs to. */
+    private int colourGroup;
 
     /** A push button and the picture it was asked for, kept until the sizes are settled. */
     private record CaptionedButton(Button button, Glyph glyph, String name) {
@@ -261,7 +268,6 @@ public final class SceneControlsPanel extends Composite {
     /** The pictures on this panel's buttons: made once, shared, freed with the panel. */
     private final ViewerIcons icons;
     private Button spreadButton;
-    private Label spreadValue;
     private Button spreadAll;
 
     /**
@@ -284,7 +290,19 @@ public final class SceneControlsPanel extends Composite {
      * ask for a spread further than the track reaches.
      */
     private Text spreadField;
-    private Label colourSwatch;
+    /**
+     * The button that opens the colour picker. Its picture is repainted whenever the colour changes, so
+     * the drop it shows is the colour it is about to apply.
+     */
+    private Button colourButton;
+    /**
+     * The colour-carrying picture the colour button is showing, or {@code null} while it shows one of the
+     * shared pictures.
+     *
+     * <p>A picture per colour is not worth caching — a user trying out shades would leave an image behind
+     * for each — so this one is made on demand and freed here before the next is asked for.</p>
+     */
+    private Image colourPicture;
     private Button colourSubtree;
 
     /**
@@ -306,9 +324,7 @@ public final class SceneControlsPanel extends Composite {
 
     /** True while the slider is being set from the scene, so the two do not chase each other. */
     private boolean applyingSpread;
-    /** The colour painted into the swatch, disposed and replaced each time it changes. */
-    private Color swatchColor;
-    /** The material the swatch currently shows, so a refresh that changes nothing allocates nothing. */
+    /** The material the colour button's drop currently shows, so a refresh that changes nothing makes nothing. */
     private NodeMaterial swatchMaterial;
 
     private Runnable cameraReset;
@@ -327,7 +343,7 @@ public final class SceneControlsPanel extends Composite {
         this.scene = java.util.Objects.requireNonNull(scene, "scene");
         this.icons = new ViewerIcons(getDisplay());
 
-        setLayout(new GroupedFlowLayout(6, 6, 6, MAX_WIDTH));
+        setLayout(new GroupedFlowLayout(3, 6, 6, MAX_WIDTH));
 
         // The order is the order the toolbar reads, and it is also the order the layout packs: rows are
         // cut between whole groups, so arranging the groups to about the same width is what keeps the
@@ -343,6 +359,10 @@ public final class SceneControlsPanel extends Composite {
         // Every captioned button is handed a picture of the same size, which is the only way to make
         // their faces match: SWT sizes a push button around its picture and offers no width to set.
         equaliseButtons();
+        // The colour button's picture is baked at its final width, so it can only be painted once the
+        // group's size is known. Starting from "no colour remembered" forces the first picture.
+        swatchMaterial = null;
+        syncColour();
 
         addListener(SWT.Dispose, this::onDispose);
         // A drag in Move mode announces a change per mouse-move event; the controls only have to agree
@@ -396,6 +416,7 @@ public final class SceneControlsPanel extends Composite {
     /** What the user does to the selection itself. */
     private void createSelectionActions() {
         separator();
+        title("Selection");
         Button visibility = push(Glyph.EYE, "Show or hide the selected elements (H)", "Visible");
         visibility.addListener(SWT.Selection, event -> scene.toggleSelectedVisibility());
 
@@ -411,9 +432,10 @@ public final class SceneControlsPanel extends Composite {
     /** How the user looks at the part. */
     private void createCameraActions() {
         separator();
+        title("Camera");
         Button resetCamera = push(Glyph.CAMERA,
                 "Look straight at the part from the front, at the distance it was framed at",
-                "Camera");
+                "Front");
         resetCamera.addListener(SWT.Selection, event -> {
             if (cameraReset != null) {
                 cameraReset.run();
@@ -429,7 +451,7 @@ public final class SceneControlsPanel extends Composite {
         });
 
         Button fitSelection = push(Glyph.FIT_SELECTION,
-                "Move in until the selected node fills the view (T)", "Selection");
+                "Move in until the selected node fills the view (T)", "Focus");
         fitSelection.addListener(SWT.Selection, event -> {
             if (cameraFitSelection != null) {
                 cameraFitSelection.run();
@@ -449,6 +471,7 @@ public final class SceneControlsPanel extends Composite {
      */
     private void createFileSettingsGroup() {
         separator();
+        title("File");
         settingsButton = toggle(Glyph.SETTINGS,
                 "How the file is being read: which way up it stands, what its numbers mean, and how "
                         + "smooth its edges are drawn",
@@ -748,6 +771,7 @@ public final class SceneControlsPanel extends Composite {
     /** Ticks about the picture rather than about the part. */
     private void createViewTogglesRow() {
         separator();
+        title("Display");
         // The grid belongs to the view rather than to the scene: it says how the part is being shown,
         // not what the part is, so a host with its own toolbar drives it through the 3D widget and this
         // tick only mirrors that.
@@ -775,6 +799,7 @@ public final class SceneControlsPanel extends Composite {
      */
     private void createModeRow() {
         separator();
+        title("Tools");
         RenderScene.InteractionMode[] modes = RenderScene.InteractionMode.values();
         modeButtons = new Button[modes.length];
         modeGlyphs = new Glyph[modes.length];
@@ -838,6 +863,7 @@ public final class SceneControlsPanel extends Composite {
      */
     private void createSpreadRow() {
         separator();
+        title("Assembly");
         spreadButton = toggle(Glyph.EXPLODE,
                 "Open the selected parts apart from each other", "Spread");
         spreadButton.addListener(SWT.Selection, event -> {
@@ -847,12 +873,12 @@ public final class SceneControlsPanel extends Composite {
                 closeSpreadPopup();
             }
         });
-        spreadValue = new Label(this, SWT.NONE);
-
-        Button spreadReset = push(Glyph.COLLAPSE, "Undo the spread", "Collapse");
+        Button spreadReset = push(Glyph.COLLAPSE, "Undo the spread", "Close");
         spreadReset.addListener(SWT.Selection, event -> applySpread(0.0f));
+        // "All" rather than "Assembly": the group title above already says what is being assembled, and
+        // the long word is what made every button in this row wider than the rest of the toolbar.
         spreadAll = toggle(Glyph.STACK,
-                "Spread every element in the file, not just the ones selected", "Assembly");
+                "Spread every element in the file, not just the ones selected", "All");
         spreadAll.addListener(SWT.Selection, event -> {
             applySpread(scene.explosionFactor());
             // Switching the box on is what makes a group available, and at 0% the scene has nothing to
@@ -978,18 +1004,14 @@ public final class SceneControlsPanel extends Composite {
 
     private void createColourRow() {
         separator();
-        // The swatch is the group's name: it shows the colour the buttons are about to apply, and the
-        // button under it is captioned "Colour" already, so a text label in front would only repeat it.
-        colourSwatch = new Label(this, SWT.BORDER);
-        colourSwatch.setLayoutData(new GroupedFlowLayout.Fixed(24, 24));
-
-        Button pickColour = push(Glyph.DROPLET,
-                "Repaint the selected elements; the file's own colour comes back with reset",
+        title("Appearance");
+        colourButton = push(Glyph.DROPLET,
+                "Repaint the selected elements; the file's own colour comes back with clear",
                 "Colour");
-        pickColour.addListener(SWT.Selection, event -> chooseColour());
+        colourButton.addListener(SWT.Selection, event -> chooseColour());
 
         Button clearColour = push(Glyph.COLOUR_RESET,
-                "Let the colour the file carries show through again", "Reset");
+                "Let the colour the file carries show through again", "Clear");
         clearColour.addListener(SWT.Selection, event -> resetColour());
 
         colourSubtree = toggle(Glyph.TREE,
@@ -1007,6 +1029,8 @@ public final class SceneControlsPanel extends Composite {
             }
         });
         buildMaterialPopup();
+        // The next separator closes this group, so it is the next entry equaliseButtons will walk.
+        colourGroup = captionedGroups.size();
     }
 
     // ---------------------------------------------------------------- colours
@@ -1084,36 +1108,57 @@ public final class SceneControlsPanel extends Composite {
         }
     }
 
-    /** Puts the swatch in step with what the selection is drawing with. */
+    /**
+     * Puts the colour in the button's picture, so the drop shows what the button is about to apply.
+     *
+     * <p>The picture is made again rather than recoloured: an SWT {@link Image} is immutable once built,
+     * and the colour changes far less often than the panel repaints. The old one is freed first, so a
+     * user working through a dozen shades leaves one image behind rather than a dozen.</p>
+     */
     private void syncColour() {
         Collection<RenderSceneNode> targets = colourTargets();
         if (targets.isEmpty()) {
-            if (swatchColor != null) {
-                swatchColor.dispose();
-                swatchColor = null;
-            }
             swatchMaterial = null;
-            colourSwatch.setBackground((Color) null);
-            colourSwatch.setToolTipText(null);
+            showColourPicture(null);
+            colourButton.setToolTipText("Repaint the selected elements; the file's own colour comes "
+                    + "back with clear");
             return;
         }
         RenderSceneNode first = targets.iterator().next();
         NodeMaterial material = scene.materialFor(first);
-        if (swatchColor != null && material.equals(swatchMaterial)) {
+        if (material.equals(swatchMaterial)) {
             return;
         }
-        if (swatchColor != null) {
-            swatchColor.dispose();
-        }
         swatchMaterial = material;
-        swatchColor = new Color(toSwRgb(material));
-        colourSwatch.setBackground(swatchColor);
-        colourSwatch.setToolTipText(String.format(java.util.Locale.ROOT,
+        showColourPicture(toSwRgb(material));
+        colourButton.setToolTipText(String.format(java.util.Locale.ROOT,
                 "%d element%s, red %.2f, green %.2f, blue %.2f, alpha %d%%, %s",
                 targets.size(), targets.size() == 1 ? "" : "s",
                 material.red(), material.green(), material.blue(),
                 Math.round(material.alpha() * 100.0f),
                 material.equals(first.material()) ? "from the file" : "set by you"));
+    }
+
+    /**
+     * Hands the colour button the picture it should show: the coloured drop when {@code farbe} names a
+     * colour, the shared ink-only picture otherwise.
+     */
+    private void showColourPicture(RGB farbe) {
+        GroupedFlowLayout.Fixed size = colourButtonSize;
+        if (size == null || colourButton.isDisposed()) {
+            return;
+        }
+        Image next = farbe == null
+                ? icons.image(Glyph.DROPLET, "Colour", size.width(), size.height())
+                : icons.colourImage(Glyph.DROPLET, "Colour", size.width(), size.height(), farbe);
+        if (next == colourPicture) {
+            return;
+        }
+        colourButton.setImage(next);
+        if (colourPicture != null && !colourPicture.isDisposed()) {
+            colourPicture.dispose();
+        }
+        colourPicture = farbe == null ? null : next;
     }
 
     // ---------------------------------------------------------------- materials
@@ -1329,7 +1374,6 @@ public final class SceneControlsPanel extends Composite {
         float factor = scene.explosionFactor();
         applyingSpread = true;
         try {
-            spreadValue.setText(Math.round(factor * 100.0f) + "%");
             boolean canSpread = spreadAll.getSelection() || !scene.selection().isEmpty()
                     || !scene.explosionTargets().isEmpty();
             String hilfe = !canSpread
@@ -1734,7 +1778,10 @@ public final class SceneControlsPanel extends Composite {
             spreadPopup.dispose();
         }
         icons.dispose();
-        swatchColor = null;
+        if (colourPicture != null && !colourPicture.isDisposed()) {
+            colourPicture.dispose();
+            colourPicture = null;
+        }
     }
 
     // ---------------------------------------------------------------- Knöpfe
@@ -1816,18 +1863,28 @@ public final class SceneControlsPanel extends Composite {
     private void equaliseButtons() {
         closeGroup();
         int height = icons.buttonHeight();
-        int[] natural = new int[captionedGroups.size()];
-        for (int group = 0; group < natural.length; group++) {
+        int[] widthOfGroup = new int[captionedGroups.size()];
+        for (int group = 0; group < widthOfGroup.length; group++) {
             int wanted = 0;
             for (CaptionedButton entry : captionedGroups.get(group)) {
                 wanted = Math.max(wanted, icons.buttonWidth(entry.name));
             }
-            natural[group] = wanted;
+            widthOfGroup[group] = wanted;
         }
-        int floor = medianWidth(natural);
+        // The floor is the middle *button* rather than the middle group: a group of four and a group of
+        // one would otherwise count the same, and the lone narrow group would sit a pixel short of the
+        // row of wide buttons beside it. So each group's width is entered once per button it holds.
+        int[] weighted = new int[captionedGroups.stream().mapToInt(List::size).sum()];
+        int at = 0;
+        for (int group = 0; group < widthOfGroup.length; group++) {
+            for (CaptionedButton entry : captionedGroups.get(group)) {
+                weighted[at++] = widthOfGroup[group];
+            }
+        }
+        int floor = medianWidth(weighted);
         for (int group = 0; group < captionedGroups.size(); group++) {
             List<CaptionedButton> buttons = captionedGroups.get(group);
-            int width = Math.max(natural[group], floor);
+            int width = Math.max(widthOfGroup[group], floor);
             for (CaptionedButton entry : buttons) {
                 Tick tick = tickFor(entry.button);
                 if (tick == null) {
@@ -1840,6 +1897,9 @@ public final class SceneControlsPanel extends Composite {
             }
             if (group == modeGroup) {
                 modeButtonSize = new GroupedFlowLayout.Fixed(width, height);
+            }
+            if (group == colourGroup) {
+                colourButtonSize = new GroupedFlowLayout.Fixed(width, height);
             }
         }
     }
@@ -1928,5 +1988,25 @@ public final class SceneControlsPanel extends Composite {
         closeGroup();
         Label rule = new Label(this, SWT.SEPARATOR);
         rule.setLayoutData(new GroupedFlowLayout.Fixed(SWT.DEFAULT, icons.captionedHeight() + 10));
+    }
+
+    /**
+     * Names the group that follows the rule just drawn, in small quiet letters written in the band above
+     * the buttons rather than in the row itself.
+     *
+     * <p>The rule alone already separates the clusters, but it says what is apart without saying what is
+     * together: a column of brackets could be "View" or "Camera" or "Show". A title answers that once, and
+     * because it is drawn over the group rather than beside it, it costs the toolbar no width at all —
+     * which is what leaves room for the buttons in the first place.</p>
+     *
+     * <p>It is a plain {@link Label} with no text a screen reader is asked to repeat: the buttons it names
+     * each speak for themselves, and a group heading would be read out before every one of them.</p>
+     */
+    private void title(String text) {
+        Label heading = new Label(this, SWT.NONE);
+        heading.setText(text);
+        heading.setFont(icons.titleFont());
+        heading.setForeground(getDisplay().getSystemColor(SWT.COLOR_DARK_GRAY));
+        heading.setLayoutData(new GroupedFlowLayout.Head(icons.titleHeight()));
     }
 }

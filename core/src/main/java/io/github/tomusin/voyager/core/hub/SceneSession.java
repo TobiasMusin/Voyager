@@ -237,6 +237,28 @@ public final class SceneSession {
         return geometryNodes(LodSelector.Selection.from(snapshot.options()));
     }
 
+    /**
+     * The tier roots {@code selection} throws away, i.e. the children of a {@code RangeLOD} span that
+     * are not the ones to draw.
+     *
+     * <p>{@link #geometryNodes} answers what survives a walk that also prunes hidden subtrees, which
+     * is what a draw list wants. A consumer that builds a tree of its own &mdash; a display tree that
+     * must keep hidden parts so the user can show them again &mdash; needs the discard list instead, so
+     * it can leave those subtrees out while keeping everything else exactly as the file has it.</p>
+     */
+    public List<SceneNode> discardedTiers(LodSelector.Selection selection) {
+        List<SceneNode> out = new ArrayList<>();
+        for (SceneNode root : roots()) {
+            out.addAll(LodSelector.discardedTiers(root, selection));
+        }
+        return out;
+    }
+
+    /** The tiers the selection this session was opened with implies discards. */
+    public List<SceneNode> discardedTiers() {
+        return discardedTiers(LodSelector.Selection.from(snapshot.options()));
+    }
+
     @Override
     public String toString() {
         return "SceneSession[" + snapshot + ", " + overlay + "]";
