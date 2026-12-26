@@ -20,11 +20,11 @@ import io.github.tomusin.voyager.core.NodeShading;
  * shown the way the authoring system showed it.
  *
  * <p>A JT file carries a part's colour inside itself, which is why Voyager has always had an answer
- * for "what colour is this". A PLMXML workspace keeps its materials somewhere else - a
- * {@code MaterialDescription.plmxml} per material, or one file holding several - and gives each one a
- * name a person chose. A viewer that reads only the JT gets the diffuse colour and invents the rest,
- * which is how the same assembly ends up glossier here than it looks in the workspace it came from:
- * the library's ambient floor, specular colour and shininess never arrive.</p>
+ * for "what colour is this". A PLMXML workspace keeps its materials somewhere else - one file per
+ * material, or one file holding several - and gives each one a name a person chose. A viewer that reads
+ * only the JT gets the diffuse colour and invents the rest, which is how the same assembly ends up
+ * glossier here than it looks in the workspace it came from: the library's ambient floor, specular
+ * colour and shininess never arrive.</p>
  *
  * <p>So this reads the whole {@code Material} element: the four colours, the shininess, and the
  * {@code vis:ExtendedMaterial} shading model beside it. Anything the file holds that a material is not
@@ -89,10 +89,15 @@ public record MaterialLibrary(Path file, List<Entry> entries) {
     /**
      * Reads every library in a directory and hands back one library with all of their materials.
      *
-     * <p>A host may keep its materials one folder per material —
-     * {@code <library>/1/MaterialDescription.plmxml}, {@code .../2/...} and so on — so a
-     * viewer that wants the whole palette has to walk the tree rather than open one file. The names are
-     * what a person picks from, so they have to be gathered before anything can be offered.</p>
+     * <p>A host may keep its materials one folder per material - {@code <library>/1/...},
+     * {@code .../2/...} and so on - so a viewer that wants the whole palette has to walk the tree
+     * rather than open one file. The names are what a person picks from, so they have to be gathered
+     * before anything can be offered.</p>
+     *
+     * <p>What counts as a library is decided by the file, not by its name: any {@code .plmxml} that
+     * holds a {@code Material} element. A host that names its files after the parts they describe, or
+     * keeps several palettes in one folder, gets all of them; a folder of structure files, which hold
+     * no {@code Material}, is still skipped rather than read as an empty palette.</p>
      *
      * <p>The walk is depth first in name order, which makes the order the folders happen to sort in
      * rather than whatever the filesystem returns; a list that changed between two runs of the same
@@ -104,8 +109,23 @@ public record MaterialLibrary(Path file, List<Entry> entries) {
      * @throws IOException if a library file found on the way cannot be read
      */
     public static MaterialLibrary openDirectory(Path root) throws IOException {
+        return openDirectory(root, null);
+    }
+
+    /**
+     * Reads every library in a directory that is named {@code fileName}.
+     *
+     * <p>For a host whose workspaces all use one filename for their material files and want only those
+     * read. Passing {@code null} is {@link #openDirectory(Path)}: the file decides by its content.</p>
+     *
+     * @param root     the folder to walk
+     * @param fileName the filename to accept, compared ignoring case, or {@code null} for any
+     *                 {@code .plmxml} that holds a {@code Material}
+     * @throws IOException if a library file found on the way cannot be read
+     */
+    public static MaterialLibrary openDirectory(Path root, String fileName) throws IOException {
         List<Path> files = new ArrayList<>();
-        collectLibraryFiles(root, files);
+        collectLibraryFiles(root, fileName, files);
         Collections.sort(files);
         List<Entry> all = new ArrayList<>();
         for (Path file : files) {
@@ -115,23 +135,48 @@ public record MaterialLibrary(Path file, List<Entry> entries) {
     }
 
     /**
-     * The {@code MaterialDescription.plmxml} files under {@code folder}, in no particular order.
+     * The library files under {@code folder}, in no particular order.
      *
-     * <p>Named that way because that is the filename these workspaces use; a folder holding a
-     * {@code Material} element under some other filename is a hand-made file, and a viewer that guessed
-     * at filenames would read a workspace's structure files as materials.</p>
+     * <p>With a filename given, that name decides. Without one, a {@code .plmxml} counts when it holds a
+     * {@code Material} element, which is read here and thrown away: the alternative is trusting a
+     * filename, and a filename is whatever the workspace author found convenient.</p>
      */
-    private static void collectLibraryFiles(Path folder, List<Path> into) throws IOException {
+    private static void collectLibraryFiles(Path folder, String fileName, List<Path> into) throws IOException {
         try (var children = Files.list(folder)) {
             for (Path child : children.toList()) {
                 if (Files.isDirectory(child)) {
-                    collectLibraryFiles(child, into);
-                } else if (child.getFileName().toString()
-                        .equalsIgnoreCase("MaterialDescription.plmxml")) {
+                    collectLibraryFiles(child, fileName, into);
+                } else if (isLibraryFile(child, fileName)) {
                     into.add(child);
                 }
             }
         }
+    }
+
+    private static boolean isLibraryFile(Path file, String fileName) {
+        String name = file.getFileName().toString();
+        if (fileName != null) {
+            return name.equalsIgnoreCase(fileName);
+        }
+        if (!name.toLowerCase(Locale.ROOT).endsWith(".plmxml")) {
+            return false;
+        }
+        try {
+            return holdsMaterial(PlmxmlReader.read(file));
+        } catch (IOException | PlmxmlParseException notALibrary) {
+            // A file that cannot be read is not a library. A folder full of half-written files must
+            // not stop a viewer from offering the palettes that can be read.
+            return false;
+        }
+    }
+
+    private static boolean holdsMaterial(PlmxmlElement element) {
+        for (PlmxmlElement child : element.children()) {
+            if ("Material".equals(child.localName()) || holdsMaterial(child)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

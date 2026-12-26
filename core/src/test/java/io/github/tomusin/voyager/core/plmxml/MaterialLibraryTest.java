@@ -200,7 +200,7 @@ class MaterialLibraryTest {
 
     /**
      * A host points at its material folder, not at one file. A workspace may keep one subfolder per
-     * material, all named {@code MaterialDescription.plmxml}, so the folder has to be walked.
+     * material, so the folder has to be walked.
      */
     @Test
     void aFolderOfMaterialFilesBecomesOneLibrary(@TempDir Path root) throws IOException {
@@ -222,6 +222,43 @@ class MaterialLibraryTest {
         assertEquals("Farbig_Blau_Material Matt", library.entries().get(0).name());
         assertEquals("Rot_Glaenzend", library.entries().get(1).name());
         assertTrue(library.entries().stream().allMatch(MaterialLibrary.Entry::hasShading));
+    }
+
+    /**
+     * What makes a file a library is the {@code Material} in it, not the name over it. A host that names
+     * its palettes after the parts they belong to would otherwise be read as having no materials at all.
+     */
+    @Test
+    void anyPlmxmlHoldingAMaterialIsALibrary(@TempDir Path root) throws IOException {
+        Files.writeString(root.resolve("Antriebsstrang.plmxml"), BLUE_MATT, StandardCharsets.UTF_8);
+
+        assertEquals(1, MaterialLibrary.openDirectory(root).entries().size());
+    }
+
+    /**
+     * A structure file holds no {@code Material}, so walking a folder that mixes the two does not turn
+     * every structure file into an empty palette.
+     */
+    @Test
+    void aPlmxmlWithoutMaterialsIsNotALibrary(@TempDir Path root) throws IOException {
+        Files.writeString(root.resolve("Struktur.plmxml"),
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+                        + "<PLMXML><ProductDef id=\"id1\"><PIR id=\"id2\"/></ProductDef></PLMXML>",
+                StandardCharsets.UTF_8);
+        Files.writeString(root.resolve("kaputt.plmxml"), "<PLMXML><Material");
+
+        assertTrue(MaterialLibrary.openDirectory(root).entries().isEmpty());
+    }
+
+    /** A host that does want one filename can still ask for it. */
+    @Test
+    void aHostCanAskForOneFilename(@TempDir Path root) throws IOException {
+        Files.writeString(root.resolve("MaterialDescription.plmxml"), BLUE_MATT, StandardCharsets.UTF_8);
+        Files.writeString(root.resolve("Antriebsstrang.plmxml"), BLUE_MATT, StandardCharsets.UTF_8);
+
+        MaterialLibrary library = MaterialLibrary.openDirectory(root, "MaterialDescription.plmxml");
+
+        assertEquals(1, library.entries().size());
     }
 
     @Test
