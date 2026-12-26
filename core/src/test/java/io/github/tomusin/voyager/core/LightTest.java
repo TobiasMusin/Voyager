@@ -94,6 +94,32 @@ class LightTest {
     }
 
     @Test
+    void aLightSheensInItsOwnColourUnlessAHostSaysOtherwise() {
+        // A PLMXML light states a single colour, and the original applies that one colour to both the
+        // body of a surface and the sheen it throws. The split exists so a host can do better, not so a
+        // plain lamp loses its highlight.
+        Light light = Light.directional(-1.0f, 1.0f, 1.0f, 0.4f, 0.5f, 0.6f);
+        assertEquals(0.4f, light.specularRed(), 1e-6f);
+        assertEquals(0.5f, light.specularGreen(), 1e-6f);
+        assertEquals(0.6f, light.specularBlue(), 1e-6f,
+                "a lamp with no sheen colour of its own sheens in the colour it was given");
+
+        Light sheen = light.withSpecularColour(0.25f, 0.5f, -1.0f);
+        assertEquals(0.25f, sheen.specularRed(), 1e-6f);
+        assertEquals(0.5f, sheen.specularGreen(), 1e-6f);
+        assertEquals(0.0f, sheen.specularBlue(), "the specular colour is clipped like the diffuse one");
+        assertEquals(0.4f, sheen.red(), 1e-6f, "setting the sheen colour leaves the light's colour alone");
+        assertEquals(sheen.directionX(), light.directionX(), 1e-6f);
+
+        Light head = Light.headMountedDirectional(-1.0f, 1.0f, 1.0f, 0.4f, 0.5f, 0.6f)
+                .withSpecularColour(1.0f, 1.0f, 1.0f);
+        assertEquals(1.0f, head.withHeadMounted(false).specularRed(), 1e-6f,
+                "changing the camera-riding flag must not drop the sheen colour");
+        assertEquals(0.4f, Light.headMountedDirectional(-1.0f, 1.0f, 1.0f, 0.4f, 0.5f, 0.6f)
+                .specularRed(), 1e-6f, "a head-mounted lamp sheens in its own colour too");
+    }
+
+    @Test
     void aSpotKeepsTheDirectionItWasGivenWhichIsTowardsTheLamp() {
         // The cone axis is stored in this type's convention, pointing back at the lamp. A file that
         // states the way the lamp shines - which is what a positional light does - is negated by the

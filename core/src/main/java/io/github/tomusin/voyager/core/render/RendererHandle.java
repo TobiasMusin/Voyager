@@ -484,7 +484,8 @@ public interface RendererHandle extends AutoCloseable {
      * <p>{@link MarqueeScope#LEAVES} reports only the parts that have no part carrying geometry below
      * them, which is what a band pointed at one part of an assembly means; {@link MarqueeScope#GROUPS}
      * also reports a group that has geometry of its own, and selecting such a group highlights its
-     * whole subtree. The four-argument form asks for leaves.</p>
+     * whole subtree; {@link MarqueeScope#GROUPS_ONLY} answers with the group each covered part sits in
+     * rather than with the part. The four-argument form asks for leaves.</p>
      */
     default java.util.List<RenderSceneNode> nodesWithin(int x0, int y0, int x1, int y1,
             MarqueeScope scope) {

@@ -16,19 +16,20 @@ import org.junit.jupiter.api.io.TempDir;
 import io.github.tomusin.voyager.core.NodeShading;
 
 /**
- * The materials a product stores beside its structure.
+ * The materials a workspace stores beside its structure.
  *
  * <p>A workspace can keep each material in its own {@code MaterialDescription.plmxml}, with a diffuse
- * with a diffuse colour, an ambient, a specular, an emissive and a shininess. Voyager used to read
- * the diffuse colour out of the JT file and invent the rest, which is why a part that looks matte in
+ * colour, an ambient, a specular, an emissive and a shininess. Voyager used to read the diffuse colour
+ * out of the JT file and invent the rest, which is why a part that looks matte in the workspace looks
  * glossy here. The fixtures below are hand-written, but they carry the awkward shapes the real files
- * shipped on the machine, so a reader that drops a factor cannot pass.</p>
+ * have - a shininess stated as a fraction, a nameless material, a material buried under a PIR - so a
+ * reader that drops a factor cannot pass.</p>
  */
 class MaterialLibraryTest {
 
     /**
      * A material as a visualization tool writes it. The shininess of 0.09 is the awkward one: it is a
-     * Visualization 14.3.0. The shininess of 0.09 is the awkward one: it is a fraction, not an exponent.
+     * fraction, not an exponent.
      */
     private static final String BLUE_MATT = """
             <?xml version="1.0" encoding="utf-8"?>
@@ -37,11 +38,8 @@ class MaterialLibraryTest {
              time="7:25:47" schemaVersion="6" author="a viewer" date="2024-03-01">
             <ProductDef id="id1">
             <Material id="id34" name="Farbig_Blau_Material Matt" diffuse="0.7021475434303284 0.7323002815246582 0.761904776096344" shininess="0.09000000357627869" ambient="0 0.2000000029802322 0.4000000059604645" emissive="0 0 0" specular="0.1269841343164444 0.1269841343164444 0.1269841343164444">
-            <vis:ExtendedMaterial id="id3" clsid="{50732EE9-921B-4983-A3D8-84C94565B9BA}" overrideVertexColors="true" forceAccumulation="false" reflectivity="0.25" shadingModel="Gouraud"></vis:ExtendedMaterial>
-            <vis:ExternalData id="id2" name="Annotations" clsid="{479E8B02-FEB4-4EAA-B881-F0527B02635F}">
-            <vis:ExternalDataProperty title="selected" type="boolean" value="True"></vis:ExternalDataProperty>
-            <vis:ExternalDataProperty title="transparencySpan" type="reals" value="2 2 2 2 100 "></vis:ExternalDataProperty>
-            </vis:ExternalData></Material></ProductDef></PLMXML>
+            <vis:ExtendedMaterial id="id3" overrideVertexColors="true" reflectivity="0.25" shadingModel="Gouraud"></vis:ExtendedMaterial>
+            </Material></ProductDef></PLMXML>
             """;
 
     /** Two materials in one file, one of them without a name. */

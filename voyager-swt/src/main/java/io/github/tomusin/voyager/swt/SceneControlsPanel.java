@@ -166,7 +166,7 @@ public final class SceneControlsPanel extends Composite {
      * The words for the two answers to "what did the band pick", in the order {@link MarqueeScope}
      * lists them.
      */
-    private static final String[] SCOPE_LABELS = {"Parts only", "Parts and groups"};
+    private static final String[] SCOPE_LABELS = {"Parts only", "Parts and groups", "Groups only"};
 
     /** The combo in the settings panel that says what a band picks. */
     private Combo marqueeScopeCombo;
@@ -288,6 +288,11 @@ public final class SceneControlsPanel extends Composite {
     private final ViewerIcons icons;
     private Button spreadButton;
     private Button spreadAll;
+    private Combo spreadAxis;
+    private Combo spreadMode;
+    private Combo spreadList;
+    private Button removeSpread;
+    private int spreadIndex = -1;
 
     /**
      * The menu the Spread button opens. A slider on the toolbar cannot answer the two questions that
@@ -423,10 +428,17 @@ public final class SceneControlsPanel extends Composite {
         if (next == this.scene) {
             return;
         }
+        closeSpreadPopup();
+        spreadIndex = -1;
         this.scene.removeListener(changeListener);
         this.scene = next;
         next.addListener(changeListener);
         refresh();
+    }
+
+    /** Hosts with a fixed sample count can display it without offering a conflicting setting. */
+    public void setAntiAliasingEditable(boolean editable) {
+        antiAliasing.setEnabled(editable);
     }
 
     // ---------------------------------------------------------------- the rows
@@ -587,16 +599,16 @@ public final class SceneControlsPanel extends Composite {
             }
         });
 
-        // A band drawn round a pile of parts can be read two ways: it picked the individual parts it
-        // touched, or it picked the group they sit in. The first is what people want nine times out of
-        // ten, because the second lights up half the assembly, so it is the default and the second is
-        // what has to be asked for.
+        // A band drawn round a pile of parts can be read three ways: it picked the individual parts it
+        // touched, it picked the group they sit in as well, or it picked the groups alone. The first is
+        // what people want nine times out of ten, because the second lights up half the assembly, so it
+        // is the default and the others have to be asked for.
         settingLabel(settingsPopup, "Box select");
         marqueeScopeCombo = new Combo(settingsPopup, SWT.READ_ONLY);
         marqueeScopeCombo.setItems(SCOPE_LABELS);
         marqueeScopeCombo.setLayoutData(settingWidth());
-        marqueeScopeCombo.setToolTipText("What a band round parts picks: the parts it touched, or the "
-                + "group they sit in as well");
+        marqueeScopeCombo.setToolTipText("What a band round parts picks: the parts it touched, the "
+                + "group they sit in as well, or the groups alone");
         selectMarqueeScope();
         marqueeScopeCombo.addListener(SWT.Selection, event -> {
             if (applyingMarqueeScope) {
@@ -906,16 +918,14 @@ public final class SceneControlsPanel extends Composite {
                 closeSpreadPopup();
             }
         });
-        Button spreadReset = push(Glyph.COLLAPSE, "Undo the spread", "Close");
-        spreadReset.addListener(SWT.Selection, event -> applySpread(0.0f));
+        Button spreadReset = push(Glyph.COLLAPSE, "Close all spreads", "Close");
+        spreadReset.addListener(SWT.Selection, event -> scene.setSpreads(List.of()));
         // "All" rather than "Assembly": the group title above already says what is being assembled, and
         // the long word is what made every button in this row wider than the rest of the toolbar.
         spreadAll = toggle(Glyph.STACK,
                 "Spread every element in the file, not just the ones selected", "All");
         spreadAll.addListener(SWT.Selection, event -> {
-            applySpread(scene.explosionFactor());
-            // Switching the box on is what makes a group available, and at 0% the scene has nothing to
-            // announce, so the menu has to be re-enabled straight from here.
+            spreadIndex = -1;
             syncSpread();
         });
         buildSpreadPopup();
@@ -932,6 +942,33 @@ public final class SceneControlsPanel extends Composite {
         spreadPopup = new Shell(getShell(), SWT.TOOL | SWT.ON_TOP);
         spreadPopup.setLayout(new GridLayout(2, false));
         spreadPopup.setBackground(getDisplay().getSystemColor(SWT.COLOR_INFO_BACKGROUND));
+
+        settingLabel(spreadPopup, "Modifier");
+        spreadList = new Combo(spreadPopup, SWT.READ_ONLY);
+        GridData listData = new GridData(SWT.FILL, SWT.CENTER, true, false);
+        listData.widthHint = 310;
+        spreadList.setLayoutData(listData);
+        spreadList.addListener(SWT.Selection, event -> {
+            spreadIndex = spreadList.getSelectionIndex() - 1;
+            spreadAxis.select(0);
+            spreadMode.select(0);
+            syncSpread();
+        });
+        settingLabel(spreadPopup, "Spacing");
+        spreadMode = new Combo(spreadPopup, SWT.READ_ONLY);
+        spreadMode.setItems("Equal spacing", "Proportional");
+        spreadMode.select(0);
+        settingLabel(spreadPopup, "Axis");
+        spreadAxis = new Combo(spreadPopup, SWT.READ_ONLY);
+        spreadAxis.setItems("Free", "X", "Y", "Z");
+        spreadAxis.select(0);
+        Listener changeLayout = event -> {
+            if (spreadIndex >= 0) {
+                applySpread(scene.spreads().get(spreadIndex).factor());
+            }
+        };
+        spreadAxis.addListener(SWT.Selection, changeLayout);
+        spreadMode.addListener(SWT.Selection, changeLayout);
 
         settingLabel(spreadPopup, "Distance");
         spreadSlider = new Slider(spreadPopup, SWT.HORIZONTAL);
@@ -967,6 +1004,15 @@ public final class SceneControlsPanel extends Composite {
             }
         });
         spreadField.addListener(SWT.FocusOut, event -> applyTypedPercent());
+        removeSpread = new Button(spreadPopup, SWT.PUSH);
+        removeSpread.setText("Remove");
+        removeSpread.addListener(SWT.Selection, event -> {
+            var next = new ArrayList<>(scene.spreads());
+            next.remove(spreadIndex);
+            spreadIndex = next.size() - 1;
+            scene.setSpreads(next);
+            syncSpread();
+        });
 
         spreadPopup.addListener(SWT.Traverse, event -> {
             if (event.detail == SWT.TRAVERSE_ESCAPE) {
@@ -1245,6 +1291,19 @@ public final class SceneControlsPanel extends Composite {
         if (spreadOpen || spreadPopup == null || spreadPopup.isDisposed()) {
             return;
         }
+        var modifiers = scene.spreads();
+        var selection = scene.spreadSelection();
+        spreadIndex = -1;
+        if (!spreadAll.getSelection()) {
+            for (int i = modifiers.size() - 1; i >= 0; i--) {
+                if (selection.size() < 2 || modifiers.get(i).targets().equals(selection)) {
+                    spreadIndex = i;
+                    break;
+                }
+            }
+        }
+        spreadAxis.select(0);
+        spreadMode.select(0);
         syncSpread();
         spreadOpen = true;
         spreadPopup.pack();
@@ -1361,7 +1420,7 @@ public final class SceneControlsPanel extends Composite {
      *
      * <p>Voyager knows nothing about where a host's materials come from, so a host that has a library
      * hands it over here, and the toolbar then offers the names the authoring system used. Until then the
-     * authoring system used. Until then the built-in presets are offered.</p>
+     * built-in presets are offered.</p>
      *
      * @param library the materials to offer, or null to fall back to the presets
      */
@@ -1377,43 +1436,43 @@ public final class SceneControlsPanel extends Composite {
     // ---------------------------------------------------------------- the spread
 
     /**
-     * Opens the spread the person asked for: the whole assembly when ticked, otherwise the group that
-     * is already open, otherwise the current selection. Nothing happens with an empty selection and the
-     * tick off, because then there is no group to open and guessing one would move parts nobody picked;
-     * {@link #syncSpread()} keeps the menu greyed out in that case rather than swallowing the drag.
+     * Only the explicit All option may open a single root into its parts.
      */
     private void applySpread(float factor) {
-        Collection<RenderSceneNode> group = spreadGroup(factor);
-        if (group == null) {
-            syncSpread();
-            return;
+        int index = spreadAxis.getSelectionIndex();
+        RenderScene.Axis axis = index <= 0 ? null : RenderScene.Axis.values()[index - 1];
+        var mode = RenderScene.SpreadMode.values()[spreadMode.getSelectionIndex()];
+        var next = new ArrayList<>(scene.spreads());
+        if (spreadIndex >= 0) {
+            next.set(spreadIndex, new RenderScene.Spread(next.get(spreadIndex).targets(), factor, axis, mode));
+        } else if (factor != 0) {
+            var group = spreadAll.getSelection() ? scene.assemblySpreadTargets() : scene.spreadSelection();
+            if (group.size() < 2) {
+                return;
+            }
+            spreadIndex = next.size();
+            next.add(new RenderScene.Spread(group, factor, axis, mode));
         }
-        scene.setExplosionFactor(factor, group);
-    }
-
-    private Collection<RenderSceneNode> spreadGroup(float factor) {
-        if (spreadAll.getSelection()) {
-            return scene.roots();
-        }
-        Collection<RenderSceneNode> opened = scene.explosionTargets();
-        if (!opened.isEmpty() && factor > 0.0f) {
-            return opened;
-        }
-        return scene.selection().isEmpty() ? null : scene.selection();
+        scene.setSpreads(next);
     }
 
     /** Puts the button, the track and the typed number in step with the scene. */
     private void syncSpread() {
-        float factor = scene.explosionFactor();
+        var modifiers = scene.spreads();
+        if (spreadIndex >= modifiers.size()) {
+            spreadIndex = -1;
+        }
+        var current = spreadIndex < 0 ? null : modifiers.get(spreadIndex);
+        float factor = current == null ? 0 : current.factor();
         applyingSpread = true;
         try {
-            boolean canSpread = spreadAll.getSelection() || !scene.selection().isEmpty()
-                    || !scene.explosionTargets().isEmpty();
+            boolean canAdd = spreadAll.getSelection() || scene.spreadSelection().size() >= 2;
+            boolean canSpread = canAdd || !modifiers.isEmpty();
             String hilfe = !canSpread
-                    ? "Select something to spread apart, or switch on \"Assembly\""
+                    ? "Select at least two separate branches, or switch on \"All\""
                     : spreadAll.getSelection()
                             ? "Spread the whole assembly"
-                            : "Spread the selected elements";
+                            : "Spread selected branches (E, move mouse, X/Y/Z to constrain)";
             if (spreadButton.isEnabled() != canSpread) {
                 spreadButton.setEnabled(canSpread);
             }
@@ -1424,9 +1483,30 @@ public final class SceneControlsPanel extends Composite {
             // A number being typed is the person's, not the scene's. Writing the scene's value into the
             // field mid-typing would replace "1" with "0" the moment a change landed, which makes the
             // field impossible to use.
+            String[] items = new String[modifiers.size() + 1];
+            items[0] = spreadAll.getSelection() ? "New: whole assembly" : "New: selection";
+            for (int i = 0; i < modifiers.size(); i++) {
+                var entry = modifiers.get(i);
+                String name = entry.targets().getFirst().label();
+                items[i + 1] = (i + 1) + ". " + (entry.axis() == null ? "Free" : entry.axis())
+                        + " " + Math.round(entry.factor() * 100) + "% · " + entry.targets().size()
+                        + " parts: " + name.substring(0, Math.min(24, name.length()));
+            }
+            if (!Arrays.equals(items, spreadList.getItems())) {
+                spreadList.setItems(items);
+            }
+            spreadList.select(spreadIndex + 1);
+            removeSpread.setEnabled(current != null);
             boolean typing = spreadField.isFocusControl();
-            spreadSlider.setEnabled(canSpread);
-            spreadField.setEnabled(canSpread);
+            if (current != null) {
+                RenderScene.Axis axis = current.axis();
+                spreadMode.select(current.mode().ordinal());
+                spreadAxis.select(axis == null ? 0 : axis.ordinal() + 1);
+            }
+            spreadMode.setEnabled(canAdd || current != null);
+            spreadAxis.setEnabled(canAdd || current != null);
+            spreadSlider.setEnabled(canAdd || current != null);
+            spreadField.setEnabled(canAdd || current != null);
             if (!typing) {
                 spreadSlider.setSelection(positionFor(factor));
                 spreadField.setText(Math.round(factor * 100.0f) + "");

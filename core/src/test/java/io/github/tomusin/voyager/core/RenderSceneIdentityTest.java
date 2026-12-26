@@ -21,7 +21,8 @@ import io.github.tomusin.voyager.core.hub.SceneSession;
  * host's concatenated path id.
  *
  * <p>The load-bearing rules are that a {@code nodeId} is never reused, that a path id comes back byte
- * for byte (its padding spaces and sibling numbering are the host's 2D hotspot key), and that an unknown
+ * for byte (its padding spaces and sibling numbering are how the host tells two
+ * identical parts apart), and that an unknown
  * id leaves the selection alone instead of throwing - a host routinely asks for parts it filtered out.</p>
  */
 class RenderSceneIdentityTest {
@@ -91,7 +92,7 @@ class RenderSceneIdentityTest {
         try {
             RenderSceneNode shape = fixture.byObject(3);
             // A host's concatenated id, spelled the way a host spells it: the padding spaces and the
-            // two identical parts, so Voyager must not touch them.
+            // sibling index are what disambiguate two identical parts, so Voyager must not touch them.
             String pathId = "0:0:S000.000.001.001/XXX:0:G001    000000 0000 0001-MUTTER:1:  :2: ";
             fixture.scene.setPathId(shape, pathId);
 

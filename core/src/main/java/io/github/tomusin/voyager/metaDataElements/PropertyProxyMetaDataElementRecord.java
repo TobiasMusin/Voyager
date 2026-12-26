@@ -1,7 +1,8 @@
 package io.github.tomusin.voyager.metaDataElements;
 
 
-import org.tinylog.Logger;
+import java.util.ArrayList;
+import java.util.List;
 
 import io.github.tomusin.voyager.datastructures.BufferDeserializable;
 import io.github.tomusin.voyager.datastructures.DatePropertyValueRecord;
@@ -22,6 +23,30 @@ public record PropertyProxyMetaDataElementRecord(
 		) implements BufferDeserializable {
 
 	public static PropertyProxyMetaDataElementRecord fromByteBuffer(BitByteBuffer buffer, int startIndex) {
+		return readPair(buffer, startIndex + ReadNodesFromBufferUtils.versionWidth(buffer),
+				ReadNodesFromBufferUtils.readElementVersion(buffer, startIndex));
+	}
+
+	/** One version precedes the entire sequence of pairs; an empty key ends it. */
+	public static List<PropertyProxyMetaDataElementRecord> readProperties(BitByteBuffer buffer, int start, int end) {
+		var properties = new ArrayList<PropertyProxyMetaDataElementRecord>();
+		int version = ReadNodesFromBufferUtils.readElementVersion(buffer, start);
+		int offset = start + ReadNodesFromBufferUtils.versionWidth(buffer);
+		while (offset < end) {
+			var pair = readPair(buffer, offset, version);
+			if (pair.jtEndIndex() > end) {
+				throw new IllegalArgumentException("Metadata property crosses element boundary at " + offset);
+			}
+			if (pair.mbString().isEmpty()) {
+				break;
+			}
+			properties.add(pair);
+			offset = pair.jtEndIndex();
+		}
+		return properties;
+	}
+
+	private static PropertyProxyMetaDataElementRecord readPair(BitByteBuffer buffer, int offset, int versionNumber) {
 		int propertyValueType = 0;
 		
 		String stringPropertyValue = null;
@@ -29,13 +54,10 @@ public record PropertyProxyMetaDataElementRecord(
 		float floatPropertyValue = 0;
 		DatePropertyValueRecord date = null;
 		
-		// The element's version number is I16 (2 bytes) in JT 9.x and below, U8 (1 byte) in JT 10.0+.
-		int versionWidth = ReadNodesFromBufferUtils.versionWidth(buffer);
-		int versionNumber = ReadNodesFromBufferUtils.readElementVersion(buffer, startIndex);
-		MbStringResult mbStringResult = ReadFromBufferUtils.readMbString(buffer, startIndex + versionWidth);
+		MbStringResult mbStringResult = ReadFromBufferUtils.readMbString(buffer, offset);
 		String mbString = mbStringResult.value();
 		int jtEndIndex = mbStringResult.nextIndex();
-		if (!mbString.isBlank()) {
+		if (!mbString.isEmpty()) {
 			propertyValueType = ReadFromBufferUtils.readUnsignedByte(buffer, jtEndIndex);
 			switch (propertyValueType) {
 			case 1:
@@ -56,7 +78,7 @@ public record PropertyProxyMetaDataElementRecord(
 				jtEndIndex = date.jtEndIndex();
 				break;
 			default:
-				Logger.error("PropertyValueType in PropertyProxyMetaDataElementRecord should be set to one of the following values: { 1, 2, 3, 4} as the mbString ({}) is not empty. BUt it has the valie: {}", mbString, propertyValueType);
+				throw new IllegalArgumentException("Unknown metadata property type " + propertyValueType + " at " + jtEndIndex);
 			}
 		}
 		return new PropertyProxyMetaDataElementRecord(versionNumber, mbString, propertyValueType, stringPropertyValue, intPropertyValue, floatPropertyValue, date, jtEndIndex);

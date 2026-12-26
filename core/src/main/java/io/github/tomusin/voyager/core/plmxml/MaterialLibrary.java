@@ -16,14 +16,14 @@ import io.github.tomusin.voyager.core.NodeMaterial;
 import io.github.tomusin.voyager.core.NodeShading;
 
 /**
- * A material library: the named materials a product stores beside its structure, so a part can be
+ * A material library: the named materials a workspace stores beside its structure, so a part can be
  * shown the way the authoring system showed it.
  *
  * <p>A JT file carries a part's colour inside itself, which is why Voyager has always had an answer
  * for "what colour is this". A PLMXML workspace keeps its materials somewhere else - a
- * {@code MaterialDescription.plmxml} per material, or one file holding several - and names them
- * ("Farbig_Blau_Material Matt", "PhantomMAT"). A viewer that reads only the JT gets the diffuse
- * colour and invents the rest, which is how the same assembly ends up glossier here than it looks in
+ * {@code MaterialDescription.plmxml} per material, or one file holding several - and gives each one a
+ * name a person chose. A viewer that reads only the JT gets the diffuse colour and invents the rest,
+ * which is how the same assembly ends up glossier here than it looks in the workspace it came from:
  * the library's ambient floor, specular colour and shininess never arrive.</p>
  *
  * <p>So this reads the whole {@code Material} element: the four colours, the shininess, and the
@@ -32,8 +32,10 @@ import io.github.tomusin.voyager.core.NodeShading;
  * library is never written back out.</p>
  *
  * <p>The shininess is the awkward one. A PLMXML file states it as a 0..1 fraction of the specular
- * power, the way OpenGL's fixed pipeline did, while a JT file states the exponent itself - 15 or 35 -
- * and {@link NodeShading} stores an exponent because that is what a shader wants.
+ * power, the way OpenGL's fixed pipeline did, and so does a JT file - which is why
+ * {@link io.github.tomusin.voyager.segments.LSGDataSegment} runs the JT value through
+ * {@link #toExponent(float)} too. Some files state the exponent itself - 15 or 35 - and
+ * {@link NodeShading} stores an exponent because that is what a shader wants.
  * {@link #toExponent(float)} converts one to the other, and leaves a value already above one alone so
  * a file that states an exponent outright is not squashed.</p>
  *

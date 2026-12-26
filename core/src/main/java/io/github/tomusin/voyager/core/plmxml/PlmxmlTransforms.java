@@ -9,10 +9,10 @@ import io.github.tomusin.voyager.core.Matrix4x4f;
  * fourth column, so it occupies slots 12 to 14 and the number after it is 1. Voyager stores
  * transforms the same way (see {@link Matrix4x4f}), so reading a file is a copy, not a transpose.</p>
  *
- * <p>The order is not a guess. Every file read in practice spells a plain shift that way: the
+ * <p>The order is not a guess. Every file read in practice spells a plain shift that way: a structure
  * file places a part with
  * {@code 1 0 0 0  0 1 0 0  0 0 1 0  3.3657 0.2909 0.2442 1}, and the matrices a viewer left behind in
- * a session read {@code 1,0,0,0,0,1,0,0,0,0,1,0,0,0,1.2285,1,}. Read the other way round, the three
+ * a session file read {@code 1,0,0,0,0,1,0,0,0,0,1,0,0,0,1.2285,1,}. Read the other way round, the three
  * translation values land in the bottom row, which turns a shift into a projection: the part is
  * still drawn, only somewhere it was not meant to be.</p>
  *

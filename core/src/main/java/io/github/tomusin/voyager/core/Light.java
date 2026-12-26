@@ -32,8 +32,9 @@ package io.github.tomusin.voyager.core;
  * direction is turned through the camera's own orientation every frame, so the rig follows the eye and
  * a face that is lit while you look at it from the front stays lit when you walk around the back.
  * That is how a viewer that hangs its lamps on the headset lights a part, and it is the only way a
- * every part of a large assembly readable whichever way the view is turned. A scene that registers
- * none of these — which is every scene that does not ask for them — lights its world the way it always
+ * four-lamp rig keeps every part of a large assembly readable whichever way the view is turned. A
+ * scene that registers none of these — which is every scene that does not ask for them — lights its
+ * world the way it always
  * did.</p>
  *
  * @param kind              what kind of light this is
@@ -44,9 +45,17 @@ package io.github.tomusin.voyager.core;
  * @param positionX         where the light is, x; unused for a {@link LightKind#DIRECTIONAL} light
  * @param positionY         where the light is, y
  * @param positionZ         where the light is, z
- * @param red               red component of the light's colour, in [0,1]
+ * @param red               red component of the light's colour, in [0,1]; this is the light's
+ *                          <b>diffuse</b> colour, the one that lights the body of a surface
  * @param green             green component, in [0,1]
  * @param blue              blue component, in [0,1]
+ * @param specularRed       red component of the light's <b>specular</b> colour, in [0,1]; the sheen a
+ *                          surface throws is filtered by this rather than by the diffuse colour. A file
+ *                          states one colour per lamp, and that colour filters both terms, so the
+ *                          factories leave this equal to {@link #red()}; a host that knows a lamp sheens
+ *                          differently says so with {@link #withSpecularColour(float, float, float)}
+ * @param specularGreen     green component of the light's specular colour, in [0,1]
+ * @param specularBlue      blue component of the light's specular colour, in [0,1]
  * @param range             distance at which the light has faded out, in scene units;
  *                          zero or less means it never fades with distance
  * @param innerAngleDegrees for a spot, the cone inside which it shines at full strength
@@ -56,7 +65,8 @@ package io.github.tomusin.voyager.core;
  *                          position where the file put it
  */
 public record Light(LightKind kind, float directionX, float directionY, float directionZ, float positionX,
-        float positionY, float positionZ, float red, float green, float blue, float range,
+        float positionY, float positionZ, float red, float green, float blue,
+        float specularRed, float specularGreen, float specularBlue, float range,
         float innerAngleDegrees, float outerAngleDegrees, boolean headMounted) {
 
     public Light {
@@ -75,17 +85,37 @@ public record Light(LightKind kind, float directionX, float directionY, float di
         red = clampColour(red);
         green = clampColour(green);
         blue = clampColour(blue);
+        specularRed = clampColour(specularRed);
+        specularGreen = clampColour(specularGreen);
+        specularBlue = clampColour(specularBlue);
         range = Float.isFinite(range) && range > 0.0f ? range : 0.0f;
         outerAngleDegrees = clampAngle(outerAngleDegrees);
         innerAngleDegrees = Math.min(clampAngle(innerAngleDegrees), outerAngleDegrees);
     }
 
-    /** A light that stands in the world, which is what a file's lamps do. */
+    /**
+     * A light that stands in the world and brings one colour, which is what a file's lamps do: a
+     * PLMXML light states a single colour, and that colour filters both the body of a surface and the
+     * sheen it throws.
+     */
     public Light(LightKind kind, float directionX, float directionY, float directionZ, float positionX,
             float positionY, float positionZ, float red, float green, float blue, float range,
             float innerAngleDegrees, float outerAngleDegrees) {
         this(kind, directionX, directionY, directionZ, positionX, positionY, positionZ, red, green, blue,
-                range, innerAngleDegrees, outerAngleDegrees, false);
+                red, green, blue, range, innerAngleDegrees, outerAngleDegrees, false);
+    }
+
+    /**
+     * A light that stands in the world and does bring a sheen colour of its own. A PLMXML light
+     * states one colour only, so this is for the hosts that know better.
+     */
+    public Light(LightKind kind, float directionX, float directionY, float directionZ, float positionX,
+            float positionY, float positionZ, float red, float green, float blue,
+            float specularRed, float specularGreen, float specularBlue, float range,
+            float innerAngleDegrees, float outerAngleDegrees) {
+        this(kind, directionX, directionY, directionZ, positionX, positionY, positionZ, red, green, blue,
+                specularRed, specularGreen, specularBlue, range, innerAngleDegrees, outerAngleDegrees,
+                false);
     }
 
     /** Light from infinitely far away, in the direction that points towards its source. */
@@ -101,8 +131,7 @@ public record Light(LightKind kind, float directionX, float directionY, float di
      */
     public static Light headMountedDirectional(float towardsLightX, float towardsLightY,
             float towardsLightZ, float red, float green, float blue) {
-        return new Light(LightKind.DIRECTIONAL, towardsLightX, towardsLightY, towardsLightZ,
-                0.0f, 0.0f, 0.0f, red, green, blue, 0.0f, 0.0f, 180.0f, true);
+        return directional(towardsLightX, towardsLightY, towardsLightZ, red, green, blue).withHeadMounted(true);
     }
 
     /** Light from a point, spreading in every direction, faded out at {@code range}. */
@@ -136,7 +165,15 @@ public record Light(LightKind kind, float directionX, float directionY, float di
     /** The same light, with the camera-riding flag set as asked. */
     public Light withHeadMounted(boolean value) {
         return new Light(kind, directionX, directionY, directionZ, positionX, positionY, positionZ,
-                red, green, blue, range, innerAngleDegrees, outerAngleDegrees, value);
+                red, green, blue, specularRed, specularGreen, specularBlue, range, innerAngleDegrees,
+                outerAngleDegrees, value);
+    }
+
+    /** The same light, with the sheen colour it brings set as asked. */
+    public Light withSpecularColour(float red, float green, float blue) {
+        return new Light(kind, directionX, directionY, directionZ, positionX, positionY, positionZ,
+                this.red, this.green, this.blue, red, green, blue, range, innerAngleDegrees,
+                outerAngleDegrees, headMounted);
     }
 
     private static float clampColour(float value) {

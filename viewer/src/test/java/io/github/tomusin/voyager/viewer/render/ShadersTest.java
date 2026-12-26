@@ -30,7 +30,8 @@ class ShadersTest {
             "uViewDirection", "uParallelView", "uCoordinateColorMode", "uNormalMatrix",
             "uShadingMode", "uHasAuthoredNormal", "uSelected", "uBaseColor",
             "uAmbientColor", "uSpecularColor", "uEmissionColor", "uShininess",
-            "uLightCount", "uLightType", "uLightDir", "uLightColor", "uLightPos", "uLightSpot",
+            "uLightCount", "uLightType", "uLightDir", "uLightColor", "uLightSpecularColor",
+            "uLightPos", "uLightSpot",
             "uLightRange", "uGlobalAmbient");
 
     /** The uniforms of the backdrop program, which {@link Renderer} looks up separately. */

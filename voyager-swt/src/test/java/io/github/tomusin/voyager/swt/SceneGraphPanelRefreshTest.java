@@ -5,12 +5,14 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.layout.FillLayout;
 import org.eclipse.swt.widgets.Display;
+import org.eclipse.swt.widgets.Event;
 import org.eclipse.swt.widgets.Label;
 import org.eclipse.swt.widgets.Listener;
 import org.eclipse.swt.widgets.Shell;
@@ -19,8 +21,10 @@ import org.eclipse.swt.widgets.TreeItem;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import io.github.tomusin.voyager.core.JtFile;
+import io.github.tomusin.voyager.core.PlmxmlFile;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.hub.SceneSession;
@@ -62,6 +66,132 @@ class SceneGraphPanelRefreshTest {
 
     private static RenderScene openFixture() throws IOException {
         return RenderScene.fromSession(SceneSession.of(JtFile.open(FIXTURE)));
+    }
+
+    @Test
+    void layerInformationListsOnlyLayerAttributesInTheBranch(@TempDir Path temp) throws IOException {
+        var file = Files.writeString(temp.resolve("layers.plmxml"), """
+                <PLMXML xmlns="http://www.plmxml.org/Schemas/PLMXMLSchema" schemaVersion="6.0">
+                  <ProductDef id="p"><InstanceGraph rootRefs="root">
+                    <ProductInstance id="root" name="Assembly" partRef="rev"/>
+                    <ProductRevisionView id="rev" instanceRefs="wheel" name="Assembly"/>
+                    <Instance id="wheel" name="Wheel" partRef="part">
+                      <UserData id="data">
+                        <UserValue title="Layer Filter" value="Fasteners"/>
+                        <UserValue title="LAYER::" value="255,142"/>
+                        <UserValue title="ACTIVELAYERFILTER::" value="Finished"/>
+                        <UserValue title="LAYERFILTER000::" value="Finished=42,80"/>
+                        <UserValue title="LAYERFILTER001::" value="Tooling=142,201"/>
+                        <UserValue title="partNumber" value="NotALayer"/>
+                      </UserData>
+                    </Instance>
+                    <Part id="part" instanceRefs="" name="Wheel"/>
+                  </InstanceGraph></ProductDef>
+                </PLMXML>
+                """);
+        try (var snapshot = PlmxmlFile.open(file)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            Tree tree = treeOf(new SceneGraphPanel(shell, scene));
+            scene.select(scene.roots().getFirst());
+            Event detect = new Event();
+            detect.detail = SWT.MENU_KEYBOARD;
+            tree.notifyListeners(SWT.MenuDetect, detect);
+            choose(tree, "Layer information...");
+            var dialog = shell.getShells()[0];
+            var info = (org.eclipse.swt.widgets.Text) dialog.getChildren()[0];
+            assertTrue(info.getText().contains("Layer Filter: Fasteners"), info.getText());
+            assertTrue(info.getText().contains("Finished: excluded"), info.getText());
+            assertTrue(info.getText().contains("Tooling: included"), info.getText());
+            assertTrue(!info.getText().contains("NotALayer"));
+            dialog.close();
+        }
+    }
+
+    @Test
+    void branchMenuActsOnTheClickedRowNotTheWholeSelection() throws IOException {
+        RenderScene scene = RenderScene.fromSession(SceneSession.of(
+                JtFile.open(Path.of("../core/src/main/resources/9.5/CoffeeMaker.jt"))));
+        Tree tree = treeOf(new SceneGraphPanel(shell, scene));
+        shell.open();
+        var siblings = scene.nodes().stream().map(RenderSceneNode::children)
+                .filter(nodes -> nodes.size() >= 2 && !nodes.getFirst().children().isEmpty())
+                .findFirst().orElseThrow();
+        var first = siblings.getFirst();
+        var other = siblings.get(1);
+        scene.setSelection(java.util.List.of(first, other));
+        pump();
+        var row = itemOf(tree, first);
+        tree.showItem(row);
+        var bounds = row.getBounds();
+        var screen = tree.toDisplay(bounds.x + 2, bounds.y + 2);
+        Event detect = new Event();
+        detect.x = screen.x;
+        detect.y = screen.y;
+        tree.notifyListeners(SWT.MenuDetect, detect);
+        assertEquals(row, tree.getMenu().getData());
+        choose(tree, "Expand all");
+        assertTrue(row.getExpanded());
+        choose(tree, "Collapse all");
+        assertTrue(!row.getExpanded());
+        choose(tree, "Hide all");
+        assertTrue(!first.visible() && other.visible());
+        choose(tree, "Show all");
+        assertTrue(first.visible() && other.visible());
+        choose(tree, "Layer information...");
+        var dialog = shell.getShells()[0];
+        var info = (org.eclipse.swt.widgets.Text) dialog.getChildren()[0];
+        assertTrue(!info.getEditable() && !info.getText().isBlank());
+        dialog.close();
+    }
+
+    private static void choose(Tree tree, String label) {
+        java.util.Arrays.stream(tree.getMenu().getItems()).filter(item -> label.equals(item.getText()))
+                .findFirst().orElseThrow().notifyListeners(SWT.Selection, new Event());
+    }
+
+    @Test
+    void ctrlPickingSuccessiveRowsKeepsEarlierPicks() throws IOException {
+        RenderScene scene = RenderScene.fromSession(SceneSession.of(
+                JtFile.open(Path.of("../core/src/main/resources/9.5/CoffeeMaker.jt"))));
+        Tree tree = treeOf(new SceneGraphPanel(shell, scene));
+        var rows = scene.nodes().stream().filter(RenderSceneNode::hasGeometry).limit(3)
+                .map(node -> itemOf(tree, node)).toList();
+        for (int i = 0; i < 3; i++) {
+            tree.select(rows.get(i));
+            Event event = new Event();
+            event.item = rows.get(i);
+            event.stateMask = i == 0 ? 0 : SWT.MOD1;
+            tree.notifyListeners(SWT.Selection, event);
+            pump();
+        }
+        assertEquals(3, scene.selectionSize());
+        assertEquals(3, tree.getSelectionCount());
+        tree.deselect(rows.get(1));
+        Event remove = new Event();
+        remove.item = rows.get(1);
+        remove.stateMask = SWT.MOD1;
+        tree.notifyListeners(SWT.Selection, remove);
+        pump();
+        assertEquals(java.util.List.of(rows.get(0).getData(), rows.get(2).getData()), scene.selection());
+        tree.setSelection(rows.toArray(TreeItem[]::new));
+        Event range = new Event();
+        range.item = rows.getFirst();
+        range.stateMask = SWT.SHIFT;
+        tree.notifyListeners(SWT.Selection, range);
+        pump();
+        assertEquals(3, scene.selectionSize());
+        assertEquals(rows.getFirst().getData(), scene.selectedNode());
+        Event check = new Event();
+        check.detail = SWT.CHECK;
+        check.item = rows.get(1);
+        rows.get(1).setChecked(false);
+        tree.notifyListeners(SWT.Selection, check);
+        pump();
+        assertEquals(3, scene.selectionSize());
+        assertEquals(rows.getFirst().getData(), scene.selectedNode());
+        scene.clearSelection();
+        pump();
+        assertEquals(0, tree.getSelectionCount());
     }
 
     /** Runs the display until nothing is queued, which is how an announced change reaches the panel. */

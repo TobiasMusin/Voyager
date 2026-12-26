@@ -219,6 +219,7 @@ public final class Renderer implements AutoCloseable {
     private int uLightType;
     private int uLightDir;
     private int uLightColor;
+    private int uLightSpecularColor;
     private int uLightPos;
     private int uLightSpot;
     private int uLightRange;
@@ -301,6 +302,8 @@ public final class Renderer implements AutoCloseable {
     private final FloatBuffer lightDirBuffer =
             MemoryUtil.memAllocFloat(RenderScene.MAX_EVALUATED_LIGHTS * 3);
     private final FloatBuffer lightColorBuffer =
+            MemoryUtil.memAllocFloat(RenderScene.MAX_EVALUATED_LIGHTS * 3);
+    private final FloatBuffer lightSpecularColorBuffer =
             MemoryUtil.memAllocFloat(RenderScene.MAX_EVALUATED_LIGHTS * 3);
     private final FloatBuffer lightPosBuffer =
             MemoryUtil.memAllocFloat(RenderScene.MAX_EVALUATED_LIGHTS * 3);
@@ -1232,6 +1235,7 @@ public final class Renderer implements AutoCloseable {
         lightTypeBuffer.clear();
         lightDirBuffer.clear();
         lightColorBuffer.clear();
+        lightSpecularColorBuffer.clear();
         lightPosBuffer.clear();
         lightSpotBuffer.clear();
         lightRangeBuffer.clear();
@@ -1249,6 +1253,8 @@ public final class Renderer implements AutoCloseable {
                 lightDirBuffer.put(light.directionX()).put(light.directionY()).put(light.directionZ());
             }
             lightColorBuffer.put(light.red()).put(light.green()).put(light.blue());
+            lightSpecularColorBuffer.put(light.specularRed()).put(light.specularGreen())
+                    .put(light.specularBlue());
             lightPosBuffer.put(light.positionX()).put(light.positionY()).put(light.positionZ());
             // The cone goes up as cosines: the shader compares a dot product against them, and a
             // per-fragment cos() of an angle in degrees is work nobody asked for.
@@ -1259,6 +1265,7 @@ public final class Renderer implements AutoCloseable {
         lightTypeBuffer.flip();
         lightDirBuffer.flip();
         lightColorBuffer.flip();
+        lightSpecularColorBuffer.flip();
         lightPosBuffer.flip();
         lightSpotBuffer.flip();
         lightRangeBuffer.flip();
@@ -1267,6 +1274,7 @@ public final class Renderer implements AutoCloseable {
         glUniform1iv(uLightType, lightTypeBuffer);
         glUniform3fv(uLightDir, lightDirBuffer);
         glUniform3fv(uLightColor, lightColorBuffer);
+        glUniform3fv(uLightSpecularColor, lightSpecularColorBuffer);
         glUniform3fv(uLightPos, lightPosBuffer);
         glUniform2fv(uLightSpot, lightSpotBuffer);
         glUniform1fv(uLightRange, lightRangeBuffer);
@@ -1355,6 +1363,7 @@ public final class Renderer implements AutoCloseable {
         uLightType = glGetUniformLocation(program, "uLightType");
         uLightDir = glGetUniformLocation(program, "uLightDir");
         uLightColor = glGetUniformLocation(program, "uLightColor");
+        uLightSpecularColor = glGetUniformLocation(program, "uLightSpecularColor");
         uLightPos = glGetUniformLocation(program, "uLightPos");
         uLightSpot = glGetUniformLocation(program, "uLightSpot");
         uLightRange = glGetUniformLocation(program, "uLightRange");
@@ -1441,6 +1450,7 @@ public final class Renderer implements AutoCloseable {
         MemoryUtil.memFree(lightTypeBuffer);
         MemoryUtil.memFree(lightDirBuffer);
         MemoryUtil.memFree(lightColorBuffer);
+        MemoryUtil.memFree(lightSpecularColorBuffer);
         MemoryUtil.memFree(lightPosBuffer);
         MemoryUtil.memFree(lightSpotBuffer);
         MemoryUtil.memFree(lightRangeBuffer);

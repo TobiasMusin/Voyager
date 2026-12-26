@@ -292,6 +292,91 @@ class CameraNotationTest {
                 s[2] * x + s[6] * y + s[10] * z + s[14]};
     }
 
+    /**
+     * The roll is the third angle, and it is the one a host naming a camera by an up vector needs. It
+     * has to survive the trip in and back out, and it has to be the angle that actually tilts the
+     * picture: the camera's up is the second row of the view rotation, so a roll of ninety degrees
+     * moves the up onto the camera's own right.
+     */
+    @Test
+    void aRollRoundTripsAndTiltsThePicture() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 40.0f);
+        camera.setFramingMode(FramingMode.MANUAL);
+        camera.setPose(new CameraPose(0.0f, 0.0f, 0.0f, 65.0f, 18.0f, -122.0f, -1.1021f));
+
+        CameraPose back = camera.pose();
+        assertEquals(-1.1021f, back.rotationZ(), 1e-4f, "the roll did not survive the round trip");
+        assertEquals(-1.1021f, camera.orbitPose().rotationZ(), 1e-4f, "the orbit notation lost the roll");
+
+        Matrix4f view = camera.viewMatrix(new Matrix4f());
+        Vector3f up = new Vector3f(view.m01(), view.m11(), view.m21()).normalize();
+        Vector3f right = new Vector3f(view.m00(), view.m10(), view.m20()).normalize();
+
+        Camera straight = new Camera();
+        straight.frame(0.0f, 0.0f, 0.0f, 40.0f);
+        straight.setFramingMode(FramingMode.MANUAL);
+        straight.setPose(new CameraPose(0.0f, 0.0f, 0.0f, 65.0f, 18.0f, -122.0f));
+        Matrix4f straightView = straight.viewMatrix(new Matrix4f());
+        Vector3f straightUp = new Vector3f(straightView.m01(), straightView.m11(), straightView.m21())
+                .normalize();
+        Vector3f straightRight = new Vector3f(straightView.m00(), straightView.m10(), straightView.m20())
+                .normalize();
+
+        // A roll about the viewing axis leaves the line of sight alone and turns the up towards the
+        // camera's own right, so the two angles below pin both the direction and the amount.
+        assertEquals(0.0f, up.dot(right), 1e-4f, "a rolled camera is no longer square");
+        assertEquals(1.0f, up.length(), 1e-4f);
+        assertEquals((float) Math.cos(Math.toRadians(-1.1021)), up.dot(straightUp), 1e-4f,
+                "the roll tilted the picture by the wrong amount");
+        // The rolled up is sin(roll) of the way from the roll-free up towards the roll-free right.
+        assertEquals((float) Math.sin(Math.toRadians(-1.1021)), up.dot(straightRight), 1e-4f,
+                "the roll tilted the picture the wrong way or about the wrong axis");
+    }
+
+    /**
+     * Orbiting is a change of where the eye sits; the roll is a change of how the picture is tilted
+     * within that view. Dragging the mouse must not quietly undo a roll a host asked for, and it must
+     * not be applied about the wrong axis either - the eye has to stay where the two turntable angles
+     * put it.
+     */
+    @Test
+    void orbitingLeavesTheRollAlone() {
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 40.0f);
+        camera.setFramingMode(FramingMode.MANUAL);
+        camera.setPose(new CameraPose(4.0f, 2.0f, -6.0f, 60.0f, 12.0f, 40.0f, -3.5f));
+
+        Vector3f pivot = new Vector3f(camera.pivotX(), camera.pivotY(), camera.pivotZ());
+        float before = camera.eye(new Vector3f()).distance(pivot);
+        camera.rotateBy(7.0f, 25.0f);
+
+        assertEquals(-3.5f, camera.rotationZ(), 1e-5f, "orbiting changed the roll");
+        assertEquals(19.0f, camera.rotationX(), 1e-5f);
+        assertEquals(65.0f, camera.rotationY(), 1e-5f);
+        assertEquals(60.0f, before, 1e-3f, "the pose did not put the eye where it said");
+        assertEquals(before, camera.eye(new Vector3f()).distance(pivot), 1e-3f,
+                "the eye did not stay on the same sphere");
+    }
+
+    /**
+     * The roll belongs to the camera, not to the pose notation, so a camera copied for a hit test has
+     * to answer with the same picture. A copy that dropped the roll would report a part under the
+     * cursor that is not the part drawn there.
+     */
+    @Test
+    void aCopiedCameraKeepsTheRoll() {
+        Camera camera = new Camera();
+        camera.frame(1.0f, 2.0f, 3.0f, 12.0f);
+        camera.setFramingMode(FramingMode.MANUAL);
+        camera.setPose(new CameraPose(1.0f, 2.0f, 3.0f, 30.0f, 5.0f, 9.0f, 2.25f));
+
+        Camera copy = new Camera();
+        copy.copyFrom(camera);
+        assertEquals(camera.rotationZ(), copy.rotationZ(), 1e-6f);
+        assertEquals(camera.viewMatrix(new Matrix4f()).m01(), copy.viewMatrix(new Matrix4f()).m01(), 1e-6f);
+    }
+
     @Test
     void aProjectionCarriesItsOwnKind() {
         Projection perspective = Projection.perspective(60.0f);

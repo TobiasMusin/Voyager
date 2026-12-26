@@ -7,7 +7,7 @@ import io.github.tomusin.voyager.datastructures.VecI32;
 import io.github.tomusin.voyager.utils.BitByteBuffer;
 
 /**
- * Compressed vertex flag array â€” a single Int32CDP vector of per-vertex flags.
+ * Compressed vertex flag array ” a single Int32CDP vector of per-vertex flags.
  */
 public record CompressedVertexFlagArrayRecord(
 		int vertexFlagCount,

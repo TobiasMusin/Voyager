@@ -15,8 +15,10 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import io.github.tomusin.voyager.core.BoundingBox;
+import io.github.tomusin.voyager.core.JtLayers;
 import io.github.tomusin.voyager.core.Light;
 import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.NodeId;
@@ -175,7 +177,7 @@ public final class RenderScene {
      * <p>One means the file's ambient is the whole ambient floor, which is what a scene that never
      * mentions it has always had. A host reproducing a renderer that scaled the material ambient by
      * its own global ambient asks for that factor instead — such a renderer lit a part with a global
-     * with a global ambient of 0.2 multiplied into each part's own.</p>
+     * ambient of 0.2 multiplied into each part's own.</p>
      */
     public static final float DEFAULT_GLOBAL_AMBIENT = 1.0f;
 
@@ -349,24 +351,46 @@ public final class RenderScene {
      */
     private List<RenderSceneNode> exploded = List.of();
 
+    public enum SpreadMode { EQUAL_SPACING, PROPORTIONAL }
+
+    /** One independent displacement of a group, optionally projected onto a scene axis. */
+    public record Spread(List<RenderSceneNode> targets, float factor, Axis axis, SpreadMode mode) {
+        public Spread(List<RenderSceneNode> targets, float factor, Axis axis) {
+            this(targets, factor, axis, SpreadMode.EQUAL_SPACING);
+        }
+
+        public Spread {
+            Objects.requireNonNull(mode, "mode");
+            targets = List.copyOf(targets);
+            if (targets.size() < 2 || !Float.isFinite(factor) || new HashSet<>(targets).size() != targets.size()) {
+                throw new IllegalArgumentException("A spread needs distinct targets and a finite factor");
+            }
+        }
+    }
+
+    private List<Spread> spreads = List.of();
+    private record SpreadLayout(List<RenderSceneNode> targets, SpreadMode mode) {}
+    private final Map<SpreadLayout, float[]> spreadVectors = new HashMap<>();
+    private Set<SceneNode> sharedSources;
+    private final Set<RenderSceneNode> hiddenOccurrences = new HashSet<>();
+    private AppliedLayerFilters appliedLayerFilters;
+
     /**
-     * How far each element in {@link #exploded} travels for a factor of one, as a shift in the space the
+     * Combined travel of each element in {@link #exploded}, as a shift in the space the
      * scene draws in.
      *
      * <p>The spread is never composed onto the previous one. Each factor is applied from scratch on top
      * of {@link #explodedBaseline}, which is what stops a slider dragged up and down from accumulating
      * rounding residue into the parts' placements.</p>
      */
-    private Matrix4x4f[] explodedUnit = new Matrix4x4f[0];
+    private List<float[]> explodedTravel = List.of();
 
     /**
      * The edit each element in {@link #exploded} carried before it was spread out, {@code null} where
-     * the element sat in its file pose. The travel in {@link #explodedUnit} is applied outside this.
+     * the element sat in its file pose. The travel in {@link #explodedTravel} is applied outside this.
      */
     private Matrix4x4f[] explodedBaseline = new Matrix4x4f[0];
 
-    /** The factor {@link #explodedUnit} was last applied at. */
-    private float explosionFactor;
 
     /**
      * Next node id to hand out. Monotonic for the life of the scene and never reused, so an id kept by
@@ -893,10 +917,98 @@ public final class RenderScene {
         if (selection.isEmpty()) {
             return;
         }
+
         RenderSceneNode subject = selectedNode != null ? selectedNode : lastOf(selection);
         if (subject != null) {
             setSelectedVisibility(!subject.visible());
         }
+    }
+
+    /** Replace the host's layer mask without rewriting user edits. Accepting every layer clears it. */
+    public synchronized void setLayerFilter(Predicate<JtLayers> include) {
+        Objects.requireNonNull(include, "include");
+        for (RenderSceneNode node : nodes()) {
+            if (node.hasGeometry()) {
+                node.setLayerExcluded(!include.test(node.layers()));
+            }
+        }
+        notifyListeners(new Change(Change.Kind.VISIBILITY, null));
+    }
+
+    /**
+     * Hides the geometry the file's named layer filters exclude, remembering the request so the host
+     * can replay it on the next scene it builds.
+     *
+     * <p>A host such as an illustration tool says "apply the standard filter" once after opening a
+     * file and expects the picture to stay filtered as it swaps parts in and out. Passing no names
+     * lifts the mask, which is what showing every layer means.</p>
+     *
+     * <p>An occurrence the filters cannot judge stays visible: layer data is often missing for whole
+     * branches, and a part nobody wrote a rule for is not a part anybody asked to hide.</p>
+     *
+     * @param names the filters to apply, in priority order; {@link JtLayers#ACTIVE_FILTER} asks the
+     *            file, part by part
+     * @param useActiveFilterAsBackup also ask each occurrence's own {@code ACTIVELAYERFILTER::}
+     */
+    public synchronized void applyLayerFilters(List<String> names, boolean useActiveFilterAsBackup) {
+        List<String> requested = names == null || names.isEmpty() ? List.of() : List.copyOf(names);
+        appliedLayerFilters = requested.isEmpty() ? null : new AppliedLayerFilters(requested, useActiveFilterAsBackup);
+        applyLayerFilters();
+    }
+
+    /** The filters in force, or {@code null} when nothing is masking the scene. */
+    public synchronized AppliedLayerFilters appliedLayerFilters() {
+        return appliedLayerFilters;
+    }
+
+    /** A record of what the host asked for, so the same decision can be re-made on a new scene. */
+    public record AppliedLayerFilters(List<String> names, boolean useActiveFilterAsBackup) {
+        public AppliedLayerFilters {
+            names = List.copyOf(names);
+        }
+    }
+
+    private synchronized void applyLayerFilters() {
+        AppliedLayerFilters applied = appliedLayerFilters;
+        for (RenderSceneNode node : nodes()) {
+            if (node.hasGeometry()) {
+                node.setLayerExcluded(applied != null && decidedExclusion(node, applied));
+            }
+        }
+        notifyListeners(new Change(Change.Kind.VISIBILITY, null));
+    }
+
+    private static boolean decidedExclusion(RenderSceneNode node, AppliedLayerFilters applied) {
+        return node.layers().decide(applied.names(), applied.useActiveFilterAsBackup()).map(verdict -> !verdict).orElse(false);
+    }
+
+    /** Hide at the branch root; showing also clears individually hidden descendants. */
+    public synchronized void setBranchVisible(RenderSceneNode root, boolean visible) {
+        requireOwnedByThisScene(root);
+        List<RenderSceneNode> branch = new ArrayList<>();
+        branch.add(root);
+        for (int i = 0; i < branch.size(); i++) {
+            RenderSceneNode node = branch.get(i);
+            setNodeHidden(node, !visible);
+            if (visible) {
+                branch.addAll(node.children());
+            }
+        }
+        notifyListeners(new Change(Change.Kind.VISIBILITY, root));
+    }
+
+    synchronized void setNodeHidden(RenderSceneNode node, boolean hidden) {
+        if (!sharedSources().contains(node.sourceNode())) {
+            node.session().setHidden(node.sourceNode().id(), hidden);
+        } else if (hidden) {
+            hiddenOccurrences.add(node);
+        } else {
+            hiddenOccurrences.remove(node);
+        }
+    }
+
+    synchronized boolean occurrenceHidden(RenderSceneNode node) {
+        return hiddenOccurrences.contains(node);
     }
 
     /**
@@ -1366,9 +1478,7 @@ public final class RenderScene {
      */
     public synchronized Matrix4x4f globalTransform(RenderSceneNode node) {
         requireOwnedByThisScene(node);
-        Matrix4x4f edit = node.session().editTransform(node.sourceNode().id());
-        Matrix4x4f file = node.fileDisplayTransform();
-        return edit == null ? file : file.multiply(edit);
+        return node.worldWithEdits();
     }
 
     /**
@@ -1457,9 +1567,7 @@ public final class RenderScene {
 
     /** The parent's pose as it draws now, which is what a child's local pose is measured against. */
     private Matrix4x4f parentGlobal(RenderSceneNode parent) {
-        Matrix4x4f edit = parent.session().editTransform(parent.sourceNode().id());
-        Matrix4x4f file = parent.fileDisplayTransform();
-        return edit == null ? file : file.multiply(edit);
+        return parent.worldWithEdits();
     }
 
     /**
@@ -1607,10 +1715,9 @@ public final class RenderScene {
     private void recordEdit(RenderSceneNode node, Matrix4x4f edit) {
         node.session().setTransform(node.sourceNode().id(), edit);
         int spread = indexOfExploded(node);
-        if (spread >= 0 && explosionFactor != 0.0f) {
-            float[] travel = explodedUnit[spread].storage();
-            Matrix4x4f undo = sceneShift(node, -travel[12] * explosionFactor,
-                    -travel[13] * explosionFactor, -travel[14] * explosionFactor);
+        if (spread >= 0 && !sharedSources().contains(node.sourceNode())) {
+            float[] travel = explodedTravel.get(spread);
+            Matrix4x4f undo = sceneShift(node, -travel[0], -travel[1], -travel[2]);
             explodedBaseline[spread] = undo == null ? edit : undo.multiply(edit);
         }
     }
@@ -1657,15 +1764,33 @@ public final class RenderScene {
      * spread further; the value is kept rather than clamped, because a host driving a slider decides
      * how far its own users may go.</p>
      *
-     * <p>The explosion is a viewer edit, recorded exactly like a hand move, so it reaches the draw list,
-     * the bounds a fit measures and an export of the edits - and {@link #resetSelected()} or
+     * <p>Shared definitions receive a display-path shift rather than a file edit, so other occurrences
+     * remain in place. The spread reaches the draw list and fit bounds; {@link #resetSelected()} or
      * {@link #discardAllEdits()} undoes it. Setting it back to the value it already has does nothing,
      * which lets a slider drag without accumulating.</p>
      *
      * @throws IllegalArgumentException if {@code factor} is not a finite number
      */
     public synchronized void setExplosionFactor(float factor) {
-        setExplosionFactor(factor, selection());
+        setSelectedSpread(factor, null);
+    }
+
+    /** Only the outermost picks move; a selected child rides with its selected parent. */
+    public synchronized List<RenderSceneNode> spreadSelection() {
+        return selection.stream().filter(node -> {
+            for (RenderSceneNode parent = node.parent(); parent != null; parent = parent.parent()) {
+                if (selection.contains(parent)) {
+                    return false;
+                }
+            }
+            return true;
+        }).toList();
+    }
+
+    /** Spreads selected subassemblies as units. A null axis allows motion in all directions. */
+    public synchronized void setSelectedSpread(float factor, Axis axis) {
+        List<RenderSceneNode> group = spreadSelection();
+        applyExplosion(factor, group, axis);
     }
 
     /**
@@ -1688,39 +1813,100 @@ public final class RenderScene {
      */
     public synchronized void setExplosionFactor(float factor,
             Collection<? extends RenderSceneNode> group) {
+        setExplosionFactor(factor, group, null);
+    }
+
+    /** Spreads a named group, optionally constrained to a scene axis. */
+    public synchronized void setExplosionFactor(float factor,
+            Collection<? extends RenderSceneNode> group, Axis axis) {
+        applyExplosion(factor, factor == 0 || group == null ? List.of() : spreadGroupOf(List.copyOf(group)), axis);
+    }
+
+    private void applyExplosion(float factor, List<RenderSceneNode> targets, Axis axis) {
         if (!Float.isFinite(factor)) {
             throw new IllegalArgumentException("An explosion needs a finite factor, got " + factor);
         }
-        List<RenderSceneNode> targets = factor == 0.0f || group == null
-                ? List.of()
-                : spreadGroupOf(List.copyOf(group));
-        if (Float.compare(factor, explosionFactor) == 0 && targets.equals(exploded)) {
+        if (factor == 0) {
+            setSpreads(List.of());
             return;
         }
-        // The spread belongs to the group it was opened on. Opening a different group closes the
-        // assembly that was open, rather than leaving it stranded with nothing left to close it.
+        if (targets.size() < 2) {
+            return;
+        }
+        List<Spread> next = new ArrayList<>(spreads);
+        SpreadMode mode = SpreadMode.EQUAL_SPACING;
+        if (!next.isEmpty() && next.getLast().targets().equals(targets)) {
+            mode = next.removeLast().mode();
+        }
+        next.add(new Spread(targets, factor, axis, mode));
+        setSpreads(next);
+    }
+
+    /** The ordered spread modifiers, oldest first. */
+    public synchronized List<Spread> spreads() {
+        return spreads;
+    }
+
+    public synchronized List<RenderSceneNode> assemblySpreadTargets() {
+        return List.copyOf(spreadGroupOf(roots()));
+    }
+
+    /** Evaluate every modifier against the same unspread placement, including overlapping branches. */
+    public synchronized void setSpreads(List<Spread> modifiers) {
+        List<Spread> next = List.copyOf(modifiers);
+        if (next.equals(spreads)) {
+            return;
+        }
+        for (Spread modifier : next) {
+            modifier.targets().forEach(this::requireOwnedByThisScene);
+        }
         List<RenderSceneNode> previous = exploded;
-        if (!targets.equals(previous)) {
-            // Put the parts of the previous spread back where they were found before measuring the
-            // new group, otherwise the new distances would be measured across an open assembly.
-            writeExplosion(previous, explodedBaseline, explodedUnit, 0.0f);
-            explodedBaseline = baselinesOf(targets);
-            explodedUnit = sceneUnit(targets);
+        writeExplosion(true);
+        Map<RenderSceneNode, float[]> travel = new LinkedHashMap<>();
+        Set<SpreadLayout> layouts = new HashSet<>();
+        for (Spread modifier : next) {
+            var group = modifier.targets();
+            var layout = new SpreadLayout(group, modifier.mode());
+            layouts.add(layout);
+            float[] vectors = spreadVectors.computeIfAbsent(layout, RenderScene::explosionShift);
+            for (int i = 0; i < group.size(); i++) {
+                float[] sum = travel.computeIfAbsent(group.get(i), ignored -> new float[3]);
+                for (int d = 0; d < 3; d++) {
+                    if (modifier.axis() == null || modifier.axis().ordinal() == d) {
+                        sum[d] += vectors[i * 3 + d] * modifier.factor();
+                    }
+                }
+            }
         }
-        writeExplosion(targets, explodedBaseline, explodedUnit, factor);
-        RenderSceneNode announced = !targets.isEmpty()
-                ? targets.get(targets.size() - 1)
-                : previous.isEmpty() ? selectedNode : previous.get(previous.size() - 1);
-        exploded = targets;
-        explosionFactor = factor;
-        if (announced != null) {
-            notifyListeners(new Change(Change.Kind.TRANSFORM, announced));
+        spreadVectors.keySet().retainAll(layouts);
+        exploded = List.copyOf(travel.keySet());
+        explodedBaseline = baselinesOf(exploded);
+        explodedTravel = List.copyOf(travel.values());
+        writeExplosion(false);
+        spreads = next;
+        notifyListeners(new Change(Change.Kind.TRANSFORM, exploded.isEmpty() ? previous.getLast() : exploded.getLast()));
+    }
+
+    private Set<SceneNode> sharedSources() {
+        if (sharedSources == null) {
+            sharedSources = new HashSet<>();
+            Set<SceneNode> seen = new HashSet<>();
+            for (RenderSceneNode node : nodes()) {
+                if (!seen.add(node.sourceNode())) {
+                    sharedSources.add(node.sourceNode());
+                }
+            }
         }
+        return sharedSources;
     }
 
     /** The current {@link #setExplosionFactor(float)}. */
     public synchronized float explosionFactor() {
-        return explosionFactor;
+        return spreads.isEmpty() ? 0 : spreads.getLast().factor();
+    }
+
+    public synchronized Axis explosionAxis() {
+        return spreads.isEmpty() ? null : spreads.getLast().axis();
     }
 
     /**
@@ -1730,7 +1916,7 @@ public final class RenderScene {
      * with, even if the user has since clicked something else.</p>
      */
     public synchronized List<RenderSceneNode> explosionTargets() {
-        return exploded;
+        return spreads.isEmpty() ? List.of() : spreads.getLast().targets();
     }
 
     /**
@@ -1741,13 +1927,7 @@ public final class RenderScene {
      * assembly" has to open what is under the root rather than move the root nowhere.</p>
      */
     private static List<RenderSceneNode> spreadGroupOf(List<RenderSceneNode> named) {
-        int measurable = 0;
-        for (RenderSceneNode node : named) {
-            if (node.hasGeometry()) {
-                measurable++;
-            }
-        }
-        if (measurable >= 2) {
+        if (named.size() != 1) {
             return named;
         }
         List<RenderSceneNode> widened = new ArrayList<>();
@@ -1795,10 +1975,10 @@ public final class RenderScene {
      *
      * <p>Spacing is the larger of the gap a part typically has to its nearest neighbour and a tenth of
      * the group's own size, so the spread is both right for the parts and always large enough to see.
-     * A part sitting exactly at the centre has no direction to move in and stays put; everything else
-     * opens around it.</p>
+     * Equal spacing uses ordered positions, proportional spacing uses the actual offsets.</p>
      */
-    private static float[] explosionShift(List<RenderSceneNode> nodes, float factor) {
+    private static float[] explosionShift(SpreadLayout layout) {
+        List<RenderSceneNode> nodes = layout.targets();
         int count = nodes.size();
         DrawBounds[] boxes = new DrawBounds[count];
         float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE, minZ = Float.MAX_VALUE;
@@ -1818,7 +1998,7 @@ public final class RenderScene {
             maxZ = Math.max(maxZ, box.maxZ);
             measured++;
         }
-        if (measured == 0) {
+        if (measured < 2) {
             return new float[count * 3];
         }
         // A spread has to read as an exploded view at a glance, so the gap the parts actually have is
@@ -1831,6 +2011,9 @@ public final class RenderScene {
             // direction would move the assembly rather than open it.
             return new float[count * 3];
         }
+        if (layout.mode() == SpreadMode.EQUAL_SPACING) {
+            return equalSpacingShift(boxes, extent, spacing);
+        }
         float centreX = (minX + maxX) * 0.5f;
         float centreY = (minY + maxY) * 0.5f;
         float centreZ = (minZ + maxZ) * 0.5f;
@@ -1841,16 +2024,47 @@ public final class RenderScene {
             if (box == null) {
                 continue;
             }
-            float dx = box.centerX() - centreX;
-            float dy = box.centerY() - centreY;
-            float dz = box.centerZ() - centreZ;
-            float length = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
-            if (!(length > 0.0f)) {
-                continue; // dead centre: it stays put and everything else opens around it
+            // One scale for every centre also separates neighbours on the same ray.
+            float scale = 2 * spacing / extent;
+            shift[i * 3] = (box.centerX() - centreX) * scale;
+            shift[i * 3 + 1] = (box.centerY() - centreY) * scale;
+            shift[i * 3 + 2] = (box.centerZ() - centreZ) * scale;
+        }
+        return shift;
+    }
+
+    /** Equal extra clearance between successive centre positions, not equal final gaps. */
+    private static float[] equalSpacingShift(DrawBounds[] boxes, float extent, float spacing) {
+        float[] shift = new float[boxes.length * 3];
+        List<Integer> order = new ArrayList<>();
+        for (int i = 0; i < boxes.length; i++) {
+            if (boxes[i] != null) {
+                order.add(i);
             }
-            shift[i * 3] = dx / length * spacing * factor;
-            shift[i * 3 + 1] = dy / length * spacing * factor;
-            shift[i * 3 + 2] = dz / length * spacing * factor;
+        }
+        int maxIntervals = 1;
+        for (Axis axis : Axis.values()) {
+            order.sort(java.util.Comparator.comparingDouble(i -> boxes[i].centre(axis)));
+            float position = boxes[order.getFirst()].centre(axis);
+            int rank = 0;
+            for (int i : order) {
+                float centre = boxes[i].centre(axis);
+                // Ignore small round-off differences between nominally aligned instances.
+                if (centre - position > extent * 1e-6f) {
+                    rank++;
+                    position = centre;
+                }
+                shift[i * 3 + axis.ordinal()] = rank;
+            }
+            for (int i : order) {
+                shift[i * 3 + axis.ordinal()] -= rank * 0.5f;
+            }
+            maxIntervals = Math.max(maxIntervals, rank);
+        }
+        // Keep the outside travel bounded even when hundreds of positions are selected.
+        float gap = 2 * spacing / maxIntervals;
+        for (int i = 0; i < shift.length; i++) {
+            shift[i] *= gap;
         }
         return shift;
     }
@@ -1945,23 +2159,36 @@ public final class RenderScene {
      * the same factor, and a factor of zero gives the baseline back exactly - including no edit at all
      * for a part that had none.</p>
      */
-    private void writeExplosion(List<RenderSceneNode> nodes, Matrix4x4f[] baselines,
-            Matrix4x4f[] unit, float factor) {
-        for (int i = 0; i < nodes.size(); i++) {
-            RenderSceneNode node = nodes.get(i);
-            Matrix4x4f baseline = i < baselines.length ? baselines[i] : null;
-            if (factor == 0.0f) {
-                node.session().setTransform(node.sourceNode().id(), baseline);
+    private void writeExplosion(boolean restore) {
+        Matrix4x4f sceneToFile = restore || exploded.isEmpty() ? Matrix4x4f.IDENTITY : orientation.inverted();
+        for (int i = 0; i < exploded.size(); i++) {
+            RenderSceneNode node = exploded.get(i);
+            Matrix4x4f baseline = explodedBaseline[i];
+            boolean shared = sharedSources().contains(node.sourceNode());
+            if (restore) {
+                if (!shared) {
+                    node.session().setTransform(node.sourceNode().id(), baseline);
+                }
+                node.setPathSpread(null, true);
                 continue;
             }
-            float[] travel = unit[i].storage();
-            Matrix4x4f spread = sceneShift(node, travel[12] * factor, travel[13] * factor,
-                    travel[14] * factor);
-            if (spread == null) {
-                continue; // no usable axes: this part stays where it is rather than guess
+            float[] travel = explodedTravel.get(i);
+            float dx = travel[0], dy = travel[1], dz = travel[2];
+            if (dx == 0 && dy == 0 && dz == 0) {
+                continue;
             }
-            node.session().setTransform(node.sourceNode().id(),
-                    baseline == null ? spread : spread.multiply(baseline));
+            if (!shared) {
+                Matrix4x4f spread = sceneShift(node, dx, dy, dz);
+                if (spread == null) {
+                    continue;
+                }
+                node.session().setTransform(node.sourceNode().id(),
+                        baseline == null ? spread : spread.multiply(baseline));
+            }
+            if (shared || !node.children().isEmpty()) {
+                Matrix4x4f step = Matrix4x4f.translation(dx / modelScale, dy / modelScale, dz / modelScale);
+                node.setPathSpread(sceneToFile.multiply(step).multiply(orientation), shared);
+            }
         }
     }
 
@@ -1975,23 +2202,16 @@ public final class RenderScene {
         return baselines;
     }
 
-    /**
-     * How far each node travels for a factor of one, as a shift in the space the scene draws in.
-     *
-     * <p>The vector is measured once when the assembly is opened rather than re-derived at every slider
-     * step, so a part keeps travelling along the same line however far the slider is pushed.</p>
-     */
-    private static Matrix4x4f[] sceneUnit(List<RenderSceneNode> nodes) {
-        float[] shift = explosionShift(nodes, 1.0f);
-        Matrix4x4f[] unit = new Matrix4x4f[nodes.size()];
-        for (int i = 0; i < unit.length; i++) {
-            unit[i] = Matrix4x4f.translation(shift[i * 3], shift[i * 3 + 1], shift[i * 3 + 2]);
-        }
-        return unit;
-    }
-
     /** An axis-aligned box in scene units. */
     private record DrawBounds(float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
+        float centre(Axis axis) {
+            return switch (axis) {
+                case X -> centerX();
+                case Y -> centerY();
+                case Z -> centerZ();
+            };
+        }
+
         float centerX() {
             return (minX + maxX) * 0.5f;
         }
@@ -2059,44 +2279,32 @@ public final class RenderScene {
             return;
         }
         endDrag(); // the poses a drag was measured from are about to be gone
-        boolean touchedAnExplosion = false;
-        for (RenderSceneNode node : exploded) {
-            if (selection.contains(node)) {
-                touchedAnExplosion = true;
-                break;
-            }
-        }
+        setSpreads(spreads.stream().filter(s -> Collections.disjoint(s.targets(), selection)).toList());
         for (RenderSceneNode node : selection) {
+            hiddenOccurrences.remove(node);
             node.session().clearEdit(node.sourceNode().id());
         }
         RenderSceneNode anchor = selectedNode;
-        if (touchedAnExplosion) {
-            // Parts of the spread that were not selected keep whatever move they had before the
-            // assembly was opened, so only the explosion itself is taken back.
-            for (int i = 0; i < exploded.size(); i++) {
-                RenderSceneNode node = exploded.get(i);
-                if (selection.contains(node)) {
-                    continue;
-                }
-                node.session().setTransform(node.sourceNode().id(), explodedBaseline[i]);
-            }
-            forgetExplosion();
-        }
         notifyListeners(new Change(Change.Kind.VISIBILITY, anchor));
         notifyListeners(new Change(Change.Kind.TRANSFORM, anchor));
     }
 
     /** Forgets which parts an explosion was spread over, without touching their edits. */
     private void forgetExplosion() {
+        for (RenderSceneNode node : exploded) {
+            node.setPathSpread(null, true);
+        }
+        spreads = List.of();
+        spreadVectors.clear();
         exploded = List.of();
-        explodedUnit = new Matrix4x4f[0];
+        explodedTravel = List.of();
         explodedBaseline = new Matrix4x4f[0];
-        explosionFactor = 0.0f;
     }
 
     /** Drops the edits on every node of every session in the scene. */
     public synchronized void discardAllEdits() {
         endDrag(); // every baseline a drag was measured from is about to be gone
+        hiddenOccurrences.clear();
         for (SceneSession session : sessions) {
             session.discardEdits();
         }
@@ -2108,7 +2316,7 @@ public final class RenderScene {
 
     /** How many nodes carry a viewer edit across the whole scene. */
     public synchronized int editCount() {
-        int total = 0;
+        int total = hiddenOccurrences.size();
         for (SceneSession session : sessions) {
             total += session.editCount();
         }
@@ -2440,6 +2648,7 @@ public final class RenderScene {
      * host that owns a material library — a host whose parts carry a Gouraud response
      * with its own specular colour and exponent — has to be able to say so, or every part in the picture
      * is drawn with Voyager's made-up gloss and the scene stops resembling the workspace it came
+     * from.</p>
      */
     public synchronized NodeShading shadingFor(RenderSceneNode node) {
         NodeShading override = shadingOverrides.get(node);

@@ -1,10 +1,11 @@
 package io.github.tomusin.voyager.swt;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
-import java.util.List;
+import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -18,13 +19,19 @@ import org.eclipse.swt.graphics.Color;
 import org.eclipse.swt.graphics.Point;
 import org.eclipse.swt.layout.GridData;
 import org.eclipse.swt.layout.GridLayout;
+import org.eclipse.swt.layout.FillLayout;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Event;
 import org.eclipse.swt.widgets.Label;
+import org.eclipse.swt.widgets.Menu;
+import org.eclipse.swt.widgets.MenuItem;
+import org.eclipse.swt.widgets.Shell;
+import org.eclipse.swt.widgets.Text;
 import org.eclipse.swt.widgets.Tree;
 import org.eclipse.swt.widgets.TreeItem;
 
 import io.github.tomusin.voyager.core.Attributes;
+import io.github.tomusin.voyager.core.JtLayers;
 import io.github.tomusin.voyager.core.hub.RenderScene;
 import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 
@@ -103,6 +110,7 @@ public final class SceneGraphPanel extends Composite {
         // what stops a SashForm divider from being dragged until the tree has vanished.
         treeData.minimumHeight = tree.getItemHeight() * MIN_TREE_ROWS;
         tree.setLayoutData(treeData);
+        installBranchMenu();
         populate();
 
         detailsLabel = new Label(this, SWT.WRAP);
@@ -144,6 +152,15 @@ public final class SceneGraphPanel extends Composite {
         return scene;
     }
 
+    void onSpreadShortcut(Runnable start) {
+        tree.addListener(SWT.KeyDown, event -> {
+            if (event.character == 'e' && event.stateMask == 0 && scene.spreadSelection().size() >= 2) {
+                event.doit = false;
+                start.run();
+            }
+        });
+    }
+
     /**
      * Shows {@code scene} instead of the scene the panel was built with.
      *
@@ -181,6 +198,108 @@ public final class SceneGraphPanel extends Composite {
     }
 
     // ---------------------------------------------------------------- the tree
+
+    private void installBranchMenu() {
+        Menu menu = new Menu(tree);
+        tree.setMenu(menu);
+        tree.addListener(SWT.MenuDetect, event -> {
+            TreeItem row = event.detail == SWT.MENU_KEYBOARD
+                    ? findItem(tree.getItems(), scene.selectedNode())
+                    : tree.getItem(tree.toControl(event.x, event.y));
+            event.doit = row != null;
+            menu.setData(row);
+        });
+        branchAction(menu, "Layer information...", row -> showLayers((RenderSceneNode) row.getData()));
+        new MenuItem(menu, SWT.SEPARATOR);
+        branchAction(menu, "Expand all", row -> expandBranch(row, true));
+        branchAction(menu, "Collapse all", row -> expandBranch(row, false));
+        new MenuItem(menu, SWT.SEPARATOR);
+        branchAction(menu, "Hide all", row -> scene.setBranchVisible((RenderSceneNode) row.getData(), false));
+        branchAction(menu, "Show all", row -> scene.setBranchVisible((RenderSceneNode) row.getData(), true));
+    }
+
+    private static void branchAction(Menu menu, String label, Consumer<TreeItem> action) {
+        MenuItem item = new MenuItem(menu, SWT.PUSH);
+        item.setText(label);
+        item.addListener(SWT.Selection, event -> {
+            if (menu.getData() instanceof TreeItem row && !row.isDisposed()) {
+                action.accept(row);
+            }
+        });
+    }
+
+    private void expandBranch(TreeItem row, boolean expand) {
+        tree.setRedraw(false);
+        try {
+            setExpanded(row, expand);
+        } finally {
+            tree.setRedraw(true);
+        }
+        tree.showItem(row);
+    }
+
+    private static void setExpanded(TreeItem row, boolean expand) {
+        for (TreeItem child : row.getItems()) {
+            setExpanded(child, expand);
+        }
+        row.setExpanded(expand);
+    }
+
+    /**
+     * Shows what the file says about the layers in {@code node}'s branch. A host with its own tree
+     * calls this so the report reads the same in both.
+     */
+    public void showLayerInformation(RenderSceneNode node) {
+        showLayers(node);
+    }
+
+    private void showLayers(RenderSceneNode node) {
+        Shell dialog = new Shell(getShell(), SWT.DIALOG_TRIM | SWT.RESIZE);
+        dialog.setText("Layer information - " + node.label());
+        dialog.setLayout(new FillLayout());
+        Text text = new Text(dialog, SWT.MULTI | SWT.READ_ONLY | SWT.V_SCROLL | SWT.H_SCROLL);
+        Set<String> layers = new LinkedHashSet<>();
+        collectLayers(node, layers);
+        text.setText(layers.isEmpty() ? "No layer information found in this branch."
+                : String.join(System.lineSeparator(), layers));
+        dialog.setSize(560, 320);
+        dialog.open();
+    }
+
+    /**
+     * What the file says about the layers in this branch: the attributes a person named, and the
+     * verdict the JT numeric rules give for every filter mentioned.
+     *
+     * <p>A filter with no numeric rule for this occurrence is reported as unknown rather than
+     * excluded, because the absence of layer data is not a request to hide the part.</p>
+     */
+    private static void collectLayers(RenderSceneNode node, Set<String> layers) {
+        String subject = node.label() + "  |  ";
+        node.sourceNode().attributes().asMap().forEach((key, value) -> {
+            String lower = key.toLowerCase(Locale.ROOT);
+            if (!JtLayers.isLayerKey(key) && (lower.contains("layer") || lower.contains("ebene")
+                    || lower.contains("schicht"))) {
+                layers.add(subject + key + ": " + value);
+            }
+        });
+
+        JtLayers file = node.layers();
+        if (!file.membership().isEmpty()) {
+            layers.add(subject + "Layer membership: " + file.membership());
+        }
+        if (!file.activeFilter().isEmpty()) {
+            layers.add(subject + "Active filter: " + file.activeFilter() + " (" + verdict(file.includedIn(file.activeFilter())) + ")");
+        }
+        file.filters().forEach((name, ids) -> layers.add(subject + name + ": " + verdict(file.includedIn(name))));
+
+        for (RenderSceneNode child : node.children()) {
+            collectLayers(child, layers);
+        }
+    }
+
+    private static String verdict(Optional<Boolean> included) {
+        return included.map(Boolean.TRUE::equals).orElse(null) == null ? "unknown" : included.get() ? "included" : "excluded";
+    }
 
     private void populate() {
         RenderSceneNode selected = scene.selectedNode();
@@ -261,13 +380,9 @@ public final class SceneGraphPanel extends Composite {
         }
     }
 
-    /**
-     * A check mark was toggled. The same {@code SWT.Selection} signal also carries row selection, so
-     * the check is only acted on when it disagrees with the scene — which is exactly when the user
-     * clicked the box rather than the row.
-     */
+    /** Check marks change visibility, not selection. */
     private void onTreeCheck(Event event) {
-        if (applyingSceneChange || !(event.item instanceof TreeItem item)
+        if (applyingSceneChange || event.detail != SWT.CHECK || !(event.item instanceof TreeItem item)
                 || !(item.getData() instanceof RenderSceneNode node)) {
             return;
         }
@@ -314,6 +429,11 @@ public final class SceneGraphPanel extends Composite {
     }
 
     private void reveal(RenderSceneNode node) {
+        if (tree.getSelectionCount() == scene.selectionSize()
+                && java.util.Arrays.stream(tree.getSelection()).allMatch(
+                        row -> scene.isSelected((RenderSceneNode) row.getData()))) {
+            return; // Reapplying a native selection resets the tree's Shift anchor.
+        }
         TreeItem item = findItem(tree.getItems(), node);
         if (item == null) {
             return;
@@ -354,64 +474,22 @@ public final class SceneGraphPanel extends Composite {
     }
 
     private void onTreeSelected(SelectionEvent event) {
-        if (applyingSceneChange) {
+        if (applyingSceneChange || event.detail == SWT.CHECK) {
             return;
         }
-        TreeItem[] selection = tree.getSelection();
-        RenderSceneNode node = selection.length == 0 ? null : (RenderSceneNode) selection[0].getData();
-        if (node == null) {
-            scene.clearSelection();
-        } else if ((event.stateMask & SWT.MOD1) != 0) {
-            scene.toggleSelection(node);
-        } else if ((event.stateMask & SWT.MOD2) != 0) {
-            selectRangeFrom(node);
-        } else {
-            scene.select(node);
+        // SWT already applied Ctrl/Shift. Keep pick order, with the active row last.
+        Set<RenderSceneNode> rows = new LinkedHashSet<>();
+        for (TreeItem row : tree.getSelection()) {
+            rows.add((RenderSceneNode) row.getData());
         }
-    }
-
-    /**
-     * Shift-click selects the stretch of rows between the current anchor and the clicked row, which is
-     * what a range means to someone working down a list of parts. The anchor is the last node picked
-     * without a modifier, so it survives the modifier clicks that grow the group.
-     */
-    private void selectRangeFrom(RenderSceneNode node) {
-        RenderSceneNode anchor = scene.selectedNode();
-        if (anchor == null || anchor == node) {
-            scene.select(node);
-            return;
+        Set<RenderSceneNode> picked = new LinkedHashSet<>(scene.selection());
+        picked.retainAll(rows);
+        picked.addAll(rows);
+        if (event.item instanceof TreeItem item && item.getData() instanceof RenderSceneNode active
+                && picked.remove(active)) {
+            picked.add(active);
         }
-        List<RenderSceneNode> visible = visibleNodes();
-        int from = visible.indexOf(anchor);
-        int to = visible.indexOf(node);
-        if (from < 0 || to < 0) {
-            scene.select(node);
-            return;
-        }
-        if (from > to) {
-            int swap = from;
-            from = to;
-            to = swap;
-        }
-        scene.setSelection(visible.subList(from, to + 1));
-    }
-
-    /** The rows the tree is actually showing, in display order. Collapsed branches are skipped. */
-    private List<RenderSceneNode> visibleNodes() {
-        List<RenderSceneNode> nodes = new ArrayList<>();
-        collectVisible(tree.getItems(), nodes);
-        return nodes;
-    }
-
-    private void collectVisible(TreeItem[] items, List<RenderSceneNode> into) {
-        for (TreeItem item : items) {
-            if (item.getData() instanceof RenderSceneNode node) {
-                into.add(node);
-            }
-            if (item.getExpanded()) {
-                collectVisible(item.getItems(), into);
-            }
-        }
+        scene.setSelection(picked);
     }
 
     /**
@@ -500,6 +578,8 @@ public final class SceneGraphPanel extends Composite {
         }
         if (selected != null) {
             reveal(selected);
+        } else {
+            tree.deselectAll();
         }
         tree.redraw();
     }

@@ -153,9 +153,15 @@ Viewer controls:
 - Wheel: zoom
 - Left click: select the node under the cursor
 - Ctrl click: add a node to the selection, or take it out again
+- Right-click a scene tree row in SWT to expand, collapse, hide or show that branch only.
+  **Layer information** lists layer attributes from the row and its descendants, read-only.
 - `C`: toggle coordinate-based colors
 - `F`: toggle filled faces
-- `E`: toggle triangle edges
+- `E` in the SWT viewer or scene tree: spread selected branches. Move right to open, left to close
+  with progressively larger adjustments farther from the starting point.
+  Press `X`, `Y` or `Z` to constrain motion to a scene axis, or repeat the key to unlock.
+  Left click or Enter confirms; right click or Escape cancels.
+- `Shift+E` in SWT (`E` in the other viewer): toggle triangle edges
 - `V`: toggle vertices
 - `R`: reset the camera
 - `A`: fit the whole model into the window
@@ -385,15 +391,26 @@ export of the edits carries them.
 A group moves as one rigid body: the step is applied in scene axes, not in each element's own axes, so
 a turned part does not fan off at an angle of its own.
 
-Spreading an assembly apart is a factor rather than a command, so it can be driven from a slider.
+Spread keeps each selected branch rigid, including its children. Select at least two separate
+branches; picking both a parent and its child counts once. The SWT Spread menu also offers an axis
+selector. **Equal spacing** (default) adds the same extra gap between successive distinct branch
+centre positions on each axis, so aligned rows stay aligned. Choose **Proportional** to move parts
+according to their distance from the group's bounding-box centre instead.
+Use **All** for the whole assembly or **Explode selected and children** to separate the
+parts inside a subassembly.
 `setExplosionFactor(0.0f)` draws the parts where the file places them; `1.0f` moves each one away from
 the middle of the group by roughly the gap between the two nearest parts, which is the separation that
 makes a stack readable without scattering it. `explodeSelected()` is the factor-1 shortcut and `X`
 toggles it in both viewers. `setExplosionFactor(factor, group)` spreads a particular group — pass
 `scene.roots()` for the whole assembly — which is how "explode everything" works without stealing the
-user's selection. The spread belongs to the group it was opened on: `explosionTargets()` names it, and
-a slider keeps working on those parts even after the user clicks something else. Opening a different
-group closes the one that was open first, so the distances are never measured across an open assembly.
+user's selection. `setSelectedSpread(factor, axis)` uses the outermost selected nodes, with `null`
+for free motion. `explosionTargets()` names the most recent group. Spreading a different group adds a
+modifier. Overlapping groups add their displacements, measured from the unspread model. Setting an
+axis replaces the previous constraint for the entire current gesture.
+
+In **Spread > Modifier**, pick a previous spread to change its axis or distance, or choose **New**
+to add one, even on the same selection. **Remove** deletes only the listed modifier; **Close** clears
+all spreads. `scene.spreads()` and `scene.setSpreads(...)` read and replace the list.
 
 ### interaction modes and the gizmo
 
@@ -451,7 +468,9 @@ already had, so repainting a part does not quietly make it solid.
 
 how many samples an edge gets is scene state: `scene.setSampleCount(int)` and `scene.sampleCount()`.
 The counts are `0` (off), `2`, `4`, `8` and `16`; anything else is refused with an `IllegalArgumentException`,
-and the default is `4`. `AntiAliasing.isSupportedSampleCount(int)`, `AntiAliasing.requireSupportedSampleCount(int)`
+and the default is `8` everywhere. A host may keep a second count of its own for the pictures of a
+picture plate and swap it in for the length of a capture.
+`AntiAliasing.isSupportedSampleCount(int)`, `AntiAliasing.requireSupportedSampleCount(int)`
 and `AntiAliasing.label(int)` are there for a host that wants to build its own picker. Changing the count
 announces one `Change` of kind `ANTI_ALIASING`.
 

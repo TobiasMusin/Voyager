@@ -245,7 +245,9 @@ public final class SwtViewer {
                 wheel          zoom
                 click          select the node under the cursor
                 ctrl click     add or remove a node, to pick several at once
-                F / E / V      filled faces, triangle edges, vertices
+                F / Shift+E / V  filled faces, triangle edges, vertices
+                E              spread selected branches; move left/right, X/Y/Z to constrain
+                               click or Enter to accept, right click or Escape to cancel
                 C              colour by coordinates
                 G              the grid on the floor under the part, on or off
                 R              reset the camera
@@ -296,11 +298,11 @@ public final class SwtViewer {
     /**
     * The materials to offer for this file, or null to fall back to the built-in presets.
     *
-    * <p>Voyager has no idea where a host keeps its materials, so the location is the host's to say:
-    * {@code VOYAGER_MATERIAL_LIBRARY} names a file or a folder, and failing that the folder holding the
-    * next to the file that was opened. A host whose library lives elsewhere says so with
-    * {@code VOYAGER_MATERIAL_LIBRARY}. Nothing found is not an error: a bare JT file has no library, and
-    * the toolbar then offers the presets rather than nothing.</p>
+     * <p>Voyager has no idea where a host keeps its materials, so the location is the host's to say:
+     * {@code VOYAGER_MATERIAL_LIBRARY} names a file or a folder, and failing that the folder holding the
+     * opened file is tried, which covers a workspace that ships its materials beside the structure file.
+     * Nothing found is not an error: a bare JT file has no library, and the toolbar then offers the
+     * presets rather than nothing.</p>
     */
     private MaterialLibrary readMaterialLibrary(Path file) {
        List<Path> candidates = new ArrayList<>();

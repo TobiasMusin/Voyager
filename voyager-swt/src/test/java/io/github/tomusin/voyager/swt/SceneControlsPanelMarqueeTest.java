@@ -159,6 +159,11 @@ class SceneControlsPanelMarqueeTest {
             scope.select(1);
             scope.notifyListeners(SWT.Selection, new Event());
             assertEquals(List.of(MarqueeScope.GROUPS), heard, "choosing a scope did not reach the view");
+
+            scope.select(2);
+            scope.notifyListeners(SWT.Selection, new Event());
+            assertEquals(List.of(MarqueeScope.GROUPS, MarqueeScope.GROUPS_ONLY), heard,
+                    "choosing the groups-only scope did not reach the view");
         }
     }
 

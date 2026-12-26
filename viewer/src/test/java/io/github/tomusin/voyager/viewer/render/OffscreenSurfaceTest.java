@@ -394,6 +394,13 @@ class OffscreenSurfaceTest {
                 surface.readInto(frame);
                 long[] blue = channelSums(frame);
 
+                scene.setSelection(scene.roots());
+                renderer.render(DrawList.from(scene), new Camera(), DrawOptions.DEFAULT, surface);
+                surface.readInto(frame);
+                long[] tinted = channelSums(frame);
+                assertTrue(tinted[0] > blue[0] && tinted[2] > blue[2] / 3,
+                        "selection must add a warm tint without replacing the blue material");
+
                 assertTrue(red[0] > blue[0] * 4,
                         "painting the scene red did not make it red: " + red[0] + " against " + blue[0]);
                 assertTrue(blue[2] > red[2] * 4,

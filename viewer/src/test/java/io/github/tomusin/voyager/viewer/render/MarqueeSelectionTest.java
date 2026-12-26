@@ -254,4 +254,45 @@ class MarqueeSelectionTest {
         assertEquals(List.of(blatt), MarqueeSelection.nodesWithin(draw, camera, WIDTH, HEIGHT,
                 0, 0, WIDTH, HEIGHT, MarqueeScope.LEAVES));
     }
+
+    /**
+     * A "groups only" band answers with the group above what it covered, once, even though the group may
+     * not be drawn at all.
+     *
+     * <p>A group with no geometry of its own has no entry in the draw list, so filtering the entries by
+     * "is a group" would answer with nothing over an ordinary pile of parts. Asking each covered part
+     * which group it sits in is what makes the setting usable, and two parts of one assembly must give
+     * one answer rather than two.</p>
+     */
+    @Test
+    void aGroupsOnlyBandAnswersWithTheGroupAboveThePartsItCovers() {
+        RenderSceneNode gruppe = null;
+        RenderSceneNode blatt = null;
+        for (RenderSceneNode node : RenderScene.fromSession(SceneSession.of(fixtureSnapshot)).nodes()) {
+            RenderSceneNode ueber = MarqueeScope.GROUPS_ONLY.groupOf(node);
+            if (ueber != null && ueber != node) {
+                gruppe = ueber;
+                blatt = node;
+                break;
+            }
+        }
+        assertNotNull(gruppe, "the fixture has a part sitting under a group");
+
+        DrawList beide = list(
+                new DrawList.Entry(gruppe, squareAt(0.0f, 0.0f), false, Matrix4x4f.IDENTITY.storage()),
+                new DrawList.Entry(blatt, squareAt(0.0f, 0.0f), false, Matrix4x4f.IDENTITY.storage()));
+        Camera camera = new Camera();
+        camera.frame(0.0f, 0.0f, 0.0f, 1.0f);
+
+        assertEquals(List.of(gruppe), MarqueeSelection.nodesWithin(beide, camera, WIDTH, HEIGHT,
+                0, 0, WIDTH, HEIGHT, MarqueeScope.GROUPS_ONLY));
+
+        DrawList nurBlatt = list(new DrawList.Entry(blatt, squareAt(0.0f, 0.0f), false,
+                Matrix4x4f.IDENTITY.storage()));
+        assertEquals(List.of(gruppe), MarqueeSelection.nodesWithin(nurBlatt, camera, WIDTH, HEIGHT,
+                0, 0, WIDTH, HEIGHT, MarqueeScope.GROUPS_ONLY),
+                "a part with no group entry of its own still names its group");
+        assertEquals(List.of(blatt), MarqueeSelection.nodesWithin(nurBlatt, camera, WIDTH, HEIGHT,
+                0, 0, WIDTH, HEIGHT, MarqueeScope.GROUPS), "and the other scopes still answer with it");
+    }
 }

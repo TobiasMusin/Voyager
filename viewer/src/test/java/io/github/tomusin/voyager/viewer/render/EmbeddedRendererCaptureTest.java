@@ -200,8 +200,8 @@ class EmbeddedRendererCaptureTest {
     /**
      * A capture is a picture of the part, not of the reading aids lying on top of it.
      *
-     * <p>The gizmo has long been hidden for a capture; the ground grid was not, so a hotspot exported
-     * for a report carried the floor and, worst of all, the coloured axis bands - a red line that
+     * <p>The gizmo has long been hidden for a capture; the ground grid was not, so a thumbnail exported
+     * for a document carried the floor and, worst of all, the coloured axis bands - a red line that
      * begins and ends in mid-air once the surrounding floor is cropped away. Turning the grid off for
      * the capture and putting it back afterwards has to leave the window exactly as it was.</p>
      */

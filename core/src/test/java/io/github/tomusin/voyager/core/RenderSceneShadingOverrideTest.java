@@ -20,7 +20,7 @@ import io.github.tomusin.voyager.core.hub.SceneSession;
 /**
  * Saying how parts reflect light, without touching the file.
  *
- * <p>A product that owns a material library ships a specular colour and a shininess exponent alongside
+ * <p>A workspace that owns a material library ships a specular colour and a shininess exponent alongside
  * the diffuse colour. Voyager reads the diffuse colour out of the JT file and invents the rest, which
  * is why the same assembly looks glossier here than it does in the viewer it came from. These tests
  * hold the two properties that make such an override usable: it reaches the accessor a renderer asks,

@@ -755,7 +755,7 @@ final class EmbeddedRenderer implements RendererHandle {
         GizmoLayout handles = renderer.gizmo();
         renderer.setGizmo(null);
         // The floor is a reading aid for the window too. A thumbnail or a printed picture is a picture of
-        // the part, and the grid's axis ribbons read as stray red lines once the picture is on paper.
+        // the part, and the grid's axis ribbons read as stray red lines once the picture is printed.
         boolean floor = renderer.groundGrid();
         renderer.setGroundGrid(false);
         // A rubber band caught mid-drag is a gesture in progress, not part of the part.

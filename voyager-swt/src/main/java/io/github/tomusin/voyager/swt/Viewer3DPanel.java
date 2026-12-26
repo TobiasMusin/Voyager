@@ -306,6 +306,12 @@ public final class Viewer3DPanel extends Canvas
     private MenuItem hideOthersItem;
     private MenuItem explodeItem;
     private MenuItem explodeWithChildrenItem;
+    private record SpreadGesture(int startX, List<RenderSceneNode> targets, float initial,
+            List<RenderScene.Spread> previous, boolean continuing) {}
+    private SpreadGesture spread;
+    private RenderScene.Axis spreadAxis;
+    private float spreadAmount;
+    private boolean consumeSpreadRelease;
     private MenuItem groundGridItem;
     private MenuItem cameraHoldItem;
 
@@ -349,6 +355,13 @@ public final class Viewer3DPanel extends Canvas
         addPaintListener(this::onPaint);
         addListener(SWT.Resize, this::onResize);
         addListener(SWT.KeyDown, this::onKeyDown);
+        addListener(SWT.Traverse, event -> {
+            if (spread != null && (event.detail == SWT.TRAVERSE_ESCAPE || event.detail == SWT.TRAVERSE_RETURN)) {
+                event.doit = false;
+                finishSpread(event.detail == SWT.TRAVERSE_ESCAPE);
+            }
+        });
+        addListener(SWT.FocusOut, event -> finishSpread(true));
         addListener(SWT.MouseExit, this::onMouseExit);
         addListener(SWT.Dispose, this::onDispose);
         scene.addListener(sceneChangeListener);
@@ -500,6 +513,7 @@ public final class Viewer3DPanel extends Canvas
         if (next == this.scene) {
             return;
         }
+        finishSpread(true);
         this.scene.removeListener(sceneChangeListener);
         this.scene = next;
         this.scene.addListener(sceneChangeListener);
@@ -684,7 +698,8 @@ public final class Viewer3DPanel extends Canvas
      * <p>{@link MarqueeScope#LEAVES} (the default) reports only the parts that have no part carrying
      * geometry below them, which is what a band pointed at one part of an assembly means.
      * {@link MarqueeScope#GROUPS} also reports a group that has geometry of its own, and selecting such
-     * a group highlights its whole subtree.</p>
+     * a group highlights its whole subtree. {@link MarqueeScope#GROUPS_ONLY} reports neither the parts
+     * nor the group entries: every part the band covers is answered with the group it sits in.</p>
      */
     public void setMarqueeScope(MarqueeScope scope) {
         marqueeScope = scope == null ? MarqueeScope.LEAVES : scope;
@@ -1224,6 +1239,12 @@ public final class Viewer3DPanel extends Canvas
 
     @Override
     public void mouseDown(MouseEvent event) {
+        consumeSpreadRelease = false;
+        if (spread != null) {
+            consumeSpreadRelease = true;
+            finishSpread(event.button != BUTTON_ORBIT);
+            return;
+        }
         pressX = event.x;
         pressY = event.y;
         lastX = event.x;
@@ -1252,6 +1273,10 @@ public final class Viewer3DPanel extends Canvas
 
     @Override
     public void mouseUp(MouseEvent event) {
+        if (consumeSpreadRelease) {
+            consumeSpreadRelease = false;
+            return;
+        }
         if (dragHandle != null) {
             renderer.endGizmoDrag();
             dragHandle = null;
@@ -1298,6 +1323,13 @@ public final class Viewer3DPanel extends Canvas
 
     @Override
     public void mouseMove(MouseEvent event) {
+        if (spread != null) {
+            float pixels = event.x - spread.startX();
+            float change = pixels / 50.0f * (1 + Math.abs(pixels) / 300.0f);
+            spreadAmount = Math.max(0, spread.initial() + change);
+            previewSpread();
+            return;
+        }
         if (dragButton == 0) {
             // No button held: the cursor is either over a handle or it is not, and the only thing worth
             // doing is lighting the handle up. Asking the renderer costs a hit test, so it is asked only
@@ -1532,7 +1564,7 @@ public final class Viewer3DPanel extends Canvas
             boolean hasSelection = scene.selectionSize() > 0;
             flyToItem.setEnabled(hasSelection);
             hideOthersItem.setEnabled(hasSelection);
-            explodeItem.setEnabled(hasSelection);
+            explodeItem.setEnabled(scene.spreadSelection().size() >= 2);
             explodeWithChildrenItem.setEnabled(hasSelection);
             groundGridItem.setSelection(groundGrid);
             cameraHoldItem.setSelection(cameraHolds);
@@ -1582,7 +1614,60 @@ public final class Viewer3DPanel extends Canvas
 
     // ---------------------------------------------------------------- the keys
 
+    void beginSpread() {
+        List<RenderSceneNode> targets = scene.spreadSelection();
+        if (targets.size() < 2 || dragButton != 0 || spread != null) {
+            return;
+        }
+        setFocus();
+        setCapture(true);
+        int x = toControl(getDisplay().getCursorLocation()).x;
+        boolean continuing = scene.explosionTargets().equals(targets);
+        spreadAmount = continuing ? scene.explosionFactor() : 0;
+        spreadAxis = continuing ? scene.explosionAxis() : null;
+        spread = new SpreadGesture(x, targets, spreadAmount, scene.spreads(), continuing);
+    }
+
+    private void previewSpread() {
+        var next = new ArrayList<>(spread.previous());
+        var mode = spread.continuing() ? next.removeLast().mode() : RenderScene.SpreadMode.EQUAL_SPACING;
+        if (spreadAmount > 0) {
+            next.add(new RenderScene.Spread(spread.targets(), spreadAmount, spreadAxis, mode));
+        }
+        scene.setSpreads(next);
+    }
+
+    private void finishSpread(boolean cancel) {
+        SpreadGesture gesture = spread;
+        if (gesture == null) {
+            return;
+        }
+        spread = null;
+        setCapture(false);
+        if (cancel) {
+            scene.setSpreads(gesture.previous());
+        }
+    }
+
     private void onKeyDown(Event event) {
+        if (spread != null) {
+            event.doit = false;
+            switch (Character.toLowerCase(event.character)) {
+                case 'x', 'y', 'z' -> {
+                    var axis = RenderScene.Axis.valueOf(String.valueOf(Character.toUpperCase(event.character)));
+                    spreadAxis = spreadAxis == axis ? null : axis;
+                    previewSpread();
+                }
+                case SWT.ESC -> finishSpread(true);
+                case SWT.CR -> finishSpread(false);
+                default -> { }
+            }
+            return;
+        }
+        if (event.character == 'e' && event.stateMask == 0) {
+            beginSpread();
+            return;
+        }
         if (renderer == null) {
             return;
         }
@@ -1597,7 +1682,7 @@ public final class Viewer3DPanel extends Canvas
                 renderer.setFaces(faces);
                 requestRedraw();
             }
-            case 'e' -> {
+            case 'E' -> {
                 edges = !edges;
                 renderer.setEdges(edges);
                 requestRedraw();
@@ -1651,6 +1736,7 @@ public final class Viewer3DPanel extends Canvas
     // ---------------------------------------------------------------- disposal
 
     private void onDispose(Event event) {
+        finishSpread(true);
         scene.removeListener(sceneChangeListener);
         if (marqueeCursor != null) {
             marqueeCursor.dispose();

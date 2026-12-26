@@ -149,7 +149,7 @@ public final class GroundGrid {
      * How far the grid reaches from the middle of the scene in x and z.
      *
      * <p>Half the part's footprint plus {@link #RAENDER_ZELLEN} cells, so the grid always extends past
-     * the part â€” a grid that ends at the silhouette looks like a decal on the part rather than the
+     * the part — a grid that ends at the silhouette looks like a decal on the part rather than the
      * floor it stands on. A scene with no geometry still gets a grid a few cells wide.</p>
      */
     public static float halfReach(float sizeX, float sizeZ, float step) {
@@ -305,7 +305,7 @@ public final class GroundGrid {
      * <p>The raster is a measuring aid and stops a few cells past the part, where a ruler that went on
      * forever would be clutter. The axes are not a ruler but the statement of where the world origin is
      * and which way is up, and a band that ends in mid-picture reads as a bar laid on the floor — which
-     * is what a captured hotspot used to show: a red line that stops a hand's width from the part. They
+     * is what a captured thumbnail used to show: a red line that stops a hand's width from the part. They
      * are therefore long enough to leave the picture: {@link #ACHSEN_REICHWEITE} times the picture's
      * diagonal in world units, never less than the raster's reach.</p>
      *

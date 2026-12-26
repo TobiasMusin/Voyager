@@ -62,7 +62,10 @@ final class MarqueeSelection {
         Vector3f punkt = new Vector3f();
         Vector2f pixel = new Vector2f();
         for (DrawList.Entry entry : draw.entries()) {
-            if (entry.node() == null || !reichweite.includes(entry.node())) {
+            // A groups-only band measures every drawn part, because the answer it wants is the group
+            // above a covered part, and a group with no geometry of its own is not drawn at all.
+            if (entry.node() == null
+                    || (reichweite != MarqueeScope.GROUPS_ONLY && !reichweite.includes(entry.node()))) {
                 continue;
             }
             world.clear();
@@ -71,7 +74,12 @@ final class MarqueeSelection {
                 continue;
             }
             if (ueberlappt(world, ecken, punkt, pixel, messer, width, height, left, top, right, bottom)) {
-                hits.add(entry.node());
+                RenderSceneNode antwort = reichweite == MarqueeScope.GROUPS_ONLY
+                        ? reichweite.groupOf(entry.node())
+                        : entry.node();
+                if (antwort != null && !hits.contains(antwort)) {
+                    hits.add(antwort);
+                }
             }
         }
         return hits;

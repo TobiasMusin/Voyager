@@ -23,6 +23,7 @@ import io.github.tomusin.voyager.core.codec.InstanceNodeElementRecord;
 import io.github.tomusin.voyager.core.codec.MaterialAttributeElementRecord;
 import io.github.tomusin.voyager.core.NodeMaterial;
 import io.github.tomusin.voyager.core.NodeShading;
+import io.github.tomusin.voyager.core.plmxml.MaterialLibrary;
 import io.github.tomusin.voyager.core.codec.MetaDataNodeElementRecord;
 import io.github.tomusin.voyager.core.codec.PartNodeElementRecord;
 import io.github.tomusin.voyager.core.codec.PartitionNodeElementRecord;
@@ -249,10 +250,15 @@ public class LSGDataSegment extends DataSegment{
 		                    RGBARecord ambient = material.ambientColor();
 		                    RGBARecord specular = material.specularColor();
 		                    RGBARecord emission = material.emissionColor();
+		                    // The shininess is stored as the 0..1 fraction the fixed-function pipeline
+		                    // took, not the exponent a shader wants, so it goes through the same
+		                    // conversion a PLMXML library entry gets. Read raw, an authored 0.09 would be
+		                    // clamped up to an exponent of 1 and paint the whole face with the specular
+		                    // colour instead of the narrow highlight its author set.
 		                    parent.setShading(new NodeShading(ambient.r(), ambient.g(), ambient.b(),
 		                            specular.r(), specular.g(), specular.b(),
 		                            emission.r(), emission.g(), emission.b(),
-		                            material.shininess()));
+		                            MaterialLibrary.toExponent(material.shininess())));
 		                }
 		                } catch (Exception e) {
 		                    Logger.error(e, "Failed to attach attribute objectTypeID={} objectID={} at offset {}",

@@ -28,6 +28,15 @@ public final class Camera {
     private float rotationX;
     /** Turn about the vertical axis, in degrees. */
     private float rotationY;
+    /**
+     * Roll about the camera's own viewing axis, in degrees.
+     *
+     * <p>The two turntable angles decide where the eye sits; this decides how the picture is tilted
+     * once you are looking from there. Orbiting never changes it, and a camera the viewer drove has
+     * none. It is here so that a host naming a camera by an eye, a target and an up vector can get the
+     * picture that up describes instead of the nearest turntable view of the same line of sight.</p>
+     */
+    private float rotationZ;
     /** Distance as a multiple of the scene extent. */
     private float zoom;
     /** Longest side of the box that encloses the scene. */
@@ -196,6 +205,7 @@ public final class Camera {
     public void reset() {
         rotationX = DEFAULT_ROTATION_X;
         rotationY = DEFAULT_ROTATION_Y;
+        rotationZ = 0.0f;
         zoom = DEFAULT_ZOOM;
         requestedDistance = 0.0f;
     }
@@ -540,9 +550,7 @@ public final class Camera {
 
         // The view matrix is the camera's orientation inverted, so the columns of this rotation are
         // the camera's axes written in world coordinates -- the same trick fit() uses.
-        Matrix4f rotation = new Matrix4f().identity()
-                .rotateX((float) Math.toRadians(rotationX))
-                .rotateY((float) Math.toRadians(rotationY));
+        Matrix4f rotation = currentRotation();
         dest.set(rotation.m00() * along + rotation.m01() * up,
                 rotation.m10() * along + rotation.m11() * up,
                 rotation.m20() * along + rotation.m21() * up);
@@ -583,6 +591,7 @@ public final class Camera {
         pivotZ = pose.pivotZ();
         rotationX = pose.rotationX();
         rotationY = pose.rotationY();
+        rotationZ = pose.rotationZ();
         float reference = extent > 0.0f ? extent : 1.0f;
         zoom = pose.distance() / reference;
         requestedDistance = pose.distance();
@@ -590,12 +599,12 @@ public final class Camera {
 
     /** The pose in the orbit notation: pivot, angles, and a zoom that is a multiple of the extent. */
     public OrbitPose orbitPose() {
-        return new OrbitPose(pivotX, pivotY, pivotZ, rotationX, rotationY, zoom);
+        return new OrbitPose(pivotX, pivotY, pivotZ, rotationX, rotationY, rotationZ, zoom);
     }
 
     /** The pose in scene units, which is what a host that knows its units wants back. */
     public CameraPose pose() {
-        return new CameraPose(pivotX, pivotY, pivotZ, distance(), rotationX, rotationY);
+        return new CameraPose(pivotX, pivotY, pivotZ, distance(), rotationX, rotationY, rotationZ);
     }
 
     /**
@@ -623,6 +632,7 @@ public final class Camera {
         pivotZ = other.pivotZ;
         rotationX = other.rotationX;
         rotationY = other.rotationY;
+        rotationZ = other.rotationZ;
         zoom = other.zoom;
         requestedDistance = other.requestedDistance;
     }
@@ -771,6 +781,11 @@ public final class Camera {
         return rotationY;
     }
 
+    /** The roll about the viewing axis, in degrees. Zero for a view the viewer drove. */
+    public float rotationZ() {
+        return rotationZ;
+    }
+
     public float zoom() {
         return zoom;
     }
@@ -888,7 +903,20 @@ public final class Camera {
         // The angles are stored in degrees while joml works in radians, and the view matrix is the
         // camera's orientation inverted, so this rotation is the one that maps world directions onto
         // the camera's axes.
-        return new Matrix4f().identity()
+        return rotatedBy(new Matrix4f().identity());
+    }
+
+    /**
+     * Appends this camera's three angles to {@code out}, in the order the view matrix uses them.
+     *
+     * <p>The roll comes first, which in joml's post-multiplying order puts it leftmost and therefore
+     * nearest the camera: it turns the picture about the viewing axis, which is the only reading of a
+     * roll that keeps the eye where the two turntable angles put it. Applied last instead, the same
+     * angle would tilt the eye around the world's vertical and move the picture rather than rotate
+     * it.</p>
+     */
+    private Matrix4f rotatedBy(Matrix4f out) {
+        return out.rotateZ((float) Math.toRadians(rotationZ))
                 .rotateX((float) Math.toRadians(rotationX))
                 .rotateY((float) Math.toRadians(rotationY));
     }
@@ -923,10 +951,10 @@ public final class Camera {
 
     /** Fill the view matrix for the current pose. */
     public Matrix4f viewMatrix(Matrix4f out) {
-        return out.identity()
-                .translate(0.0f, 0.0f, -distance())
-                .rotateX((float) Math.toRadians(rotationX))
-                .rotateY((float) Math.toRadians(rotationY))
+        // The eye's translation goes on before the angles so that it is leftmost in the pose a host
+        // stores, and
+        // the angles themselves go in the order {@link #rotatedBy(Matrix4f)} explains.
+        return rotatedBy(out.identity().translate(0.0f, 0.0f, -distance()))
                 .translate(-pivotX, -pivotY, -pivotZ);
     }
 

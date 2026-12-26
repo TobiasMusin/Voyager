@@ -42,7 +42,7 @@ import io.github.tomusin.voyager.core.render.gizmo.GizmoHandleType;
  * What the mouse does while a gizmo handle is on the screen.
  *
  * <p>A handle is only useful if grabbing it moves the part and nothing else. Three things can go wrong,
- * and each is pinned here. The camera must not orbit under a handle that was meant to be dragged â€” the
+ * and each is pinned here. The camera must not orbit under a handle that was meant to be dragged ” the
  * two gestures share the left button. The release must not also pick, because a handle sits over the
  * geometry it belongs to and a pick there would replace the selection the user is busy editing. And Alt
  * must keep working: it is the documented "move the part freely" modifier, and a handle that swallowed

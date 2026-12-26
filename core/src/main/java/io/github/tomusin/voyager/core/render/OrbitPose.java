@@ -18,7 +18,17 @@ package io.github.tomusin.voyager.core.render;
  * @param rotationY turn about the vertical axis, in degrees
  * @param zoom      the distance as a multiple of the scene's extent; clamped when applied
  */
-public record OrbitPose(float pivotX, float pivotY, float pivotZ, float rotationX, float rotationY, float zoom) {
+public record OrbitPose(float pivotX, float pivotY, float pivotZ, float rotationX, float rotationY,
+        float rotationZ, float zoom) {
+
+    /**
+     * A pose with no roll, which is what a turntable camera and any pose written before the roll
+     * existed are. The zoom stays last, so the notation a viewer stores is unchanged.
+     */
+    public OrbitPose(float pivotX, float pivotY, float pivotZ, float rotationX, float rotationY,
+            float zoom) {
+        this(pivotX, pivotY, pivotZ, rotationX, rotationY, 0.0f, zoom);
+    }
 
     /** The zoom a camera starts in, and the zoom a reset returns it to. */
     public static final float DEFAULT_ZOOM = 2.5f;

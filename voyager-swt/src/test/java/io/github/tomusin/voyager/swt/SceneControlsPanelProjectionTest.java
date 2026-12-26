@@ -64,8 +64,8 @@ class SceneControlsPanelProjectionTest {
     /**
      * The projection setting starts at perspective, and asking for the other one reaches the view.
      *
-     * <p>The panel does not hand over a projection of its own â€” the new one has to be sized from the one
-     * in force â€” so what the view must receive is the request to flip, not a value.</p>
+     * <p>The panel does not hand over a projection of its own ” the new one has to be sized from the one
+     * in force ” so what the view must receive is the request to flip, not a value.</p>
      */
     @Test
     void theProjectionSettingStartsAtPerspectiveAndAsksTheViewToFlip() throws IOException {
@@ -245,7 +245,7 @@ class SceneControlsPanelProjectionTest {
         throw new IllegalStateException("the settings popup offers no track for the angle");
     }
 
-    /** The popup that holds the angle controls â€” the settings popup, the only one with a slider this wide. */
+    /** The popup that holds the angle controls ” the settings popup, the only one with a slider this wide. */
     private static Shell fieldOfViewPopup(SceneControlsPanel panel) {
         for (Shell child : panel.getShell().getShells()) {
             for (Control control : child.getChildren()) {

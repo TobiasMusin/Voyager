@@ -11,6 +11,7 @@ import io.github.tomusin.voyager.core.model.NodeElementType;
 import io.github.tomusin.voyager.datastructures.BufferDeserializable;
 import io.github.tomusin.voyager.datastructures.LogicalElementHeaderRecord;
 import io.github.tomusin.voyager.fileRecords.SegmentHeaderRecord;
+import io.github.tomusin.voyager.metaDataElements.PropertyProxyMetaDataElementRecord;
 import io.github.tomusin.voyager.utils.BitByteBuffer;
 import io.github.tomusin.voyager.utils.ReadFromBufferUtils;
 import io.github.tomusin.voyager.utils.ReadNodesFromBufferUtils;
@@ -80,7 +81,13 @@ public class MetaDataSegment extends DataSegment {
             }
             NodeElementType.fromGuid(guid).ifPresentOrElse(elementType -> {
                 try {
-                    elements.add(elementType.deserialize(decompressed, header.jtEndIndex()));
+                    if (elementType == NodeElementType.PROPERTY_PROXY_META_DATA_ELEMENT) {
+                        int end = header.jtEndIndex() + header.elementLength() - 21; // GUID, base type, object ID
+                        elements.addAll(PropertyProxyMetaDataElementRecord.readProperties(
+                                decompressed, header.jtEndIndex(), end));
+                    } else {
+                        elements.add(elementType.deserialize(decompressed, header.jtEndIndex()));
+                    }
                 } catch (RuntimeException e) {
                     String message = "Failed to deserialize " + guid + " at offset " + header.jtEndIndex() + ": " + e;
                     failures.add(message);

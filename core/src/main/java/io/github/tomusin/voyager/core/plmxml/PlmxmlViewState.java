@@ -92,7 +92,10 @@ public record PlmxmlViewState(
                     floatField(fields, "pivotZ", 0.0f),
                     distance > 0.0f ? distance : 1.0f,
                     floatField(fields, "rotationX", CameraPose.DEFAULT_ROTATION_X),
-                    floatField(fields, "rotationY", CameraPose.DEFAULT_ROTATION_Y));
+                    floatField(fields, "rotationY", CameraPose.DEFAULT_ROTATION_Y),
+                    // Eine Ansicht ohne diesen Titel wurde vor dem Roll gespeichert - oder von einem
+                    // Betrachter gefahren, der keinen Roll haben kann. Beides heißt: kein Roll.
+                    floatField(fields, "rotationZ", 0.0f));
             projection = readProjection(fields);
         }
         String lights = values.get(LIGHTS);
@@ -160,6 +163,11 @@ public record PlmxmlViewState(
             append(out, "distance", pose.distance());
             append(out, "rotationX", pose.rotationX());
             append(out, "rotationY", pose.rotationY());
+            // Ein Roll von null ist die Regel, nicht die Ausnahme: jede vom Betrachter gefahrene
+            // Ansicht hat keinen. Ihn nur bei Abweichung zu schreiben hält alte Dateien unverändert.
+            if (pose.rotationZ() != 0.0f) {
+                append(out, "rotationZ", pose.rotationZ());
+            }
         }
         if (projection instanceof Projection.Perspective perspective) {
             append(out, "projection", "perspective");
@@ -187,6 +195,9 @@ public record PlmxmlViewState(
 
     private static Light readLight(Map<String, String> fields) {
         float[] color = floatArrayField(fields, "color", 3, new float[] {1.0f, 1.0f, 1.0f});
+        // Eine Lampe ohne specColor sheint in ihrer eigenen Farbe -- so liest sich jede alte Datei,
+        // und genau so handhabt es das Original: eine Lampe trägt genau eine Farbe.
+        float[] specColor = floatArrayField(fields, "specColor", 3, color.clone());
         String kind = fields.get("kind");
         return switch (kind == null ? "" : kind) {
             case "directional" -> {
@@ -194,13 +205,15 @@ public record PlmxmlViewState(
                 // PLMXML-DirectionalLight meint dasselbe; eine PositionalLight meint
                 // die Gegenrichtung und muss vor diesem Format negiert werden.
                 float[] dir = floatArrayField(fields, "dir", 3, new float[] {0.0f, 0.0f, 1.0f});
-                Light light = Light.directional(dir[0], dir[1], dir[2], color[0], color[1], color[2]);
+                Light light = Light.directional(dir[0], dir[1], dir[2], color[0], color[1], color[2])
+                        .withSpecularColour(specColor[0], specColor[1], specColor[2]);
                 yield booleanField(fields, "head", false) ? light.withHeadMounted(true) : light;
             }
             case "point" -> {
                 float[] pos = floatArrayField(fields, "pos", 3, new float[3]);
                 Light light = Light.point(pos[0], pos[1], pos[2], color[0], color[1], color[2],
-                        floatField(fields, "range", 0.0f));
+                        floatField(fields, "range", 0.0f))
+                        .withSpecularColour(specColor[0], specColor[1], specColor[2]);
                 yield booleanField(fields, "head", false) ? light.withHeadMounted(true) : light;
             }
             case "spot" -> {
@@ -210,7 +223,8 @@ public record PlmxmlViewState(
                         color[0], color[1], color[2],
                         floatField(fields, "range", 0.0f),
                         floatField(fields, "innerAngle", 30.0f),
-                        floatField(fields, "outerAngle", 45.0f));
+                        floatField(fields, "outerAngle", 45.0f))
+                        .withSpecularColour(specColor[0], specColor[1], specColor[2]);
                 yield booleanField(fields, "head", false) ? light.withHeadMounted(true) : light;
             }
             default -> throw new PlmxmlParseException("Unbekannte Lampenart \"" + kind + "\".");
@@ -235,6 +249,13 @@ public record PlmxmlViewState(
                 append(out, "pos", light.positionX(), light.positionY(), light.positionZ());
             }
             append(out, "color", light.red(), light.green(), light.blue());
+            // Nur bei Abweichung schreiben: eine Lampe sheint in ihrer eigenen Farbe, das ist der
+            // Normalfall, und alte Dateien bleiben unverändert lesbar.
+            if (light.specularRed() != light.red() || light.specularGreen() != light.green()
+                    || light.specularBlue() != light.blue()) {
+                append(out, "specColor", light.specularRed(), light.specularGreen(),
+                        light.specularBlue());
+            }
             // Nur bei Abweichung schreiben: alte Dateien bleiben unverändert lesbar.
             if (light.headMounted()) {
                 append(out, "head", "true");

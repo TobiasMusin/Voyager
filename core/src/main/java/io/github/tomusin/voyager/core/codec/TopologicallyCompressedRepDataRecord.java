@@ -259,7 +259,7 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 			endByte = startIndex + 9 + codeTextWordBytes;
 		}
 		
-		// Validate valueCount and codecType first â€” these are read before codeTextLengthBits,
+		// Validate valueCount and codecType first ” these are read before codeTextLengthBits,
 		// so returning startIndex+5 (count+type) is the tightest safe recovery offset.
 		if (valueCount < 0 || valueCount > 1000000) {
 			Logger.error("CDP VALIDATION ERROR at byte {}: invalid valueCount={}", startIndex, valueCount);
@@ -346,7 +346,7 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 			
 		// ========== RESIDUAL UNPACKING ==========
 		// OOB CDPs carry raw residuals that will be accumulated by the parent
-		// sequence's unpackResiduals â€” do NOT accumulate them independently.
+		// sequence's unpackResiduals ” do NOT accumulate them independently.
 		if (codecImplemented && valueCount > 0 && !isOobCall) {
 			unpackResiduals(decodedValues, predictorType);
 		}
@@ -561,7 +561,7 @@ public record TopologicallyCompressedRepDataRecord(VecI32[] faceDegrees, VecI32 
 		
 		// Ported from the I3S reference arithmetic decoder (as implemented by
 		// FerroJT codecs.rs::arithmetic). This is a *carryless* coder with
-		// variable multi-bit renormalisation shifts â€” NOT the textbook
+		// variable multi-bit renormalisation shifts ” NOT the textbook
 		// one-bit E1/E2/E3 loop. All range/target arithmetic is done on
 		// 32-bit unsigned (wrapping) values, matching the reference's
 		// u32 promotions; low/high/code are kept as 16-bit values.

@@ -84,6 +84,7 @@ public final class VoyagerView extends Composite {
                 ? new Viewer3DPanel(canvasArea, SWT.NONE, scene)
                 : new Viewer3DPanel(canvasArea, SWT.NONE, scene, factory);
         controls = new SceneControlsPanel(canvasArea, SWT.NONE, scene);
+        sceneGraph.onSpreadShortcut(viewer::beginSpread);
         controls.setLayoutData(OverlayData.topLeft());
         // A child created after the canvas is still behind it in the z-order on Windows, which leaves
         // the controls invisible: they are there, laid out, and never painted. moveAbove(null) puts a

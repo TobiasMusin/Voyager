@@ -299,7 +299,7 @@ final class PlmxmlFileTest {
                      <Instance id="inst1" partRef="ref_part1"/>
                      <Instance id="inst2" name="" partRef="ref_part2"/>
                      <Instance id="inst3" partRef="ref_missing"/>
-                     <Part id="ref_part1" instanceRefs="" name="A2236510300,0017.002,DACHRAHMEN HI OB"/>
+                     <Part id="ref_part1" instanceRefs="" name="TEIL-4711,0017.002,RAHMEN HI OB"/>
                      <Part id="ref_part2" instanceRefs="" name=""/>
                     </InstanceGraph>
                 """);
@@ -309,7 +309,7 @@ final class PlmxmlFileTest {
             assertEquals(3, placed.size());
             // A generated identifier is not a name a tree should show; the definition it points at
             // always has one, and that is the name the row gets.
-            assertEquals("A2236510300,0017.002,DACHRAHMEN HI OB", placed.get(0).name());
+            assertEquals("TEIL-4711,0017.002,RAHMEN HI OB", placed.get(0).name());
             // Nothing to borrow the name from leaves the identifier, which is at least unique.
             assertEquals("inst2", placed.get(1).name());
             assertEquals("inst3", placed.get(2).name());
@@ -321,10 +321,10 @@ final class PlmxmlFileTest {
         Path file = document("formteil", """
                     <InstanceGraph rootRefs="rootNode">
                      <ProductInstance id="rootNode" name="Baugruppe" partRef="ref_part1"/>
-                     <Part id="ref_part1" instanceRefs="" name="A2236510300,0017.002,DACHRAHMEN HI OB">
+                     <Part id="ref_part1" instanceRefs="" name="TEIL-4711,0017.002,RAHMEN HI OB">
                       <Representation format="JT" id="ref_part1_JT" load="false">
                        <CompoundRep equivalentRef="ref_part1_JT" format="JT" id="ref_part1_REP"
-                                      load="false" location="%s" name="DACHRAHMEN HI OB,V_P_223"/>
+                                      load="false" location="%s" name="RAHMEN HI OB,SICHT_1"/>
                       </Representation>
                      </Part>
                     </InstanceGraph>
@@ -343,7 +343,7 @@ final class PlmxmlFileTest {
             }
             NodeHandle shape = shapeOf(snapshot.roots().get(0));
             // The fixture's own JT nodes carry no name, so the structure file's is what survives.
-            assertEquals("DACHRAHMEN HI OB,V_P_223", shape.name(),
+            assertEquals("RAHMEN HI OB,SICHT_1", shape.name(),
                     "the shape did not take the name the structure file gave its CompoundRep");
         }
     }

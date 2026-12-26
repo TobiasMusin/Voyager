@@ -317,6 +317,13 @@ public final class PlmxmlFile {
      */
     private static void graft(SnapshotBuilder builder, JtSnapshot jt, Path jtFile, Counter ids,
             List<Integer> shapes, Attributes shapeAttributes, String compoundName) {
+        Map<NodeHandle, List<NodeHandle>> instances = new LinkedHashMap<>();
+        for (NodeHandle node : jt.nodes()) {
+            NodeHandle target = node.instanceTarget();
+            if (target != null) {
+                instances.computeIfAbsent(target, ignored -> new ArrayList<>()).add(node);
+            }
+        }
         for (NodeHandle node : jt.nodes()) {
             if (!node.hasGeometry() || node.mesh() == null) {
                 continue;
@@ -330,7 +337,7 @@ public final class PlmxmlFile {
                 continue;
             }
             int id = ids.next();
-            Attributes attributes = Attributes.merged(shapeAttributes, node.attributes(),
+            Attributes attributes = Attributes.merged(shapeAttributes, node.attributes(), JtLayers.inheritedBy(node, instances),
                     Attributes.of(Map.of(SOURCE_ATTRIBUTE, jtFile.toString())));
             int index = builder.addNode(id, NodeKind.SHAPE, shapeName(node.name(), compoundName),
                     SHAPE_TYPE, SHAPE_TYPE, attributes, ref);

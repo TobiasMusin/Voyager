@@ -42,7 +42,7 @@ public record TopologicallyCompressedVertexRecordsRecord(
 			numberOfVertexAttributes = buffer.getInt(currentOffset);
 			currentOffset += 4;
 			
-			// Coordinates (Bits 0â€“2)
+			// Coordinates (Bits 0“2)
 			if (hasCoordinateBindings(vertexBindings)) {
 				compressedVertexCoordinateArray = CompressedVertexCoordinateArrayRecord.fromByteBuffer(buffer, currentOffset);
 				currentOffset = compressedVertexCoordinateArray.jtEndIndex();
@@ -58,7 +58,7 @@ public record TopologicallyCompressedVertexRecordsRecord(
 				}
 			}
 			
-			// Colours (Bits 4â€“5)
+			// Colours (Bits 4“5)
 			if (hasColourBindings(vertexBindings)) {
 				try {
 					compressedVertexColourArray = CompressedVertexColourArrayRecord.fromByteBuffer(buffer, currentOffset);
@@ -68,7 +68,7 @@ public record TopologicallyCompressedVertexRecordsRecord(
 				}
 			}
 			
-			// Texture Coordinates (Bits 8â€“39)
+			// Texture Coordinates (Bits 8“39)
 			if (hasTextureCoordinateBindings(vertexBindings)) {
 				try {
 					compressedVertexTextureCoordinateArray = CompressedVertexTextureCoordinateArrayRecord.fromByteBuffer(buffer, currentOffset);

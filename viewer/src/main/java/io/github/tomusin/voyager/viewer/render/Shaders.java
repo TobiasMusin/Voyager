@@ -259,6 +259,12 @@ public record Shaders(String vertex, String fragment, Background background, Giz
             uniform int uLightType[MAX_LIGHTS];
             uniform vec3 uLightDir[MAX_LIGHTS];
             uniform vec3 uLightColor[MAX_LIGHTS];
+            // The light's own specular colour. The fixed-function model this shader follows filters the
+            // sheen by the light's specular colour and the diffuse by the light's diffuse colour. A file
+            // states one colour per lamp and applies it to both, so the readers leave this equal to the
+            // light's colour; it is a separate uniform only so a host can light a body one colour and
+            // sheen it another.
+            uniform vec3 uLightSpecularColor[MAX_LIGHTS];
             uniform vec3 uLightPos[MAX_LIGHTS];
             uniform vec2 uLightSpot[MAX_LIGHTS];
             uniform float uLightRange[MAX_LIGHTS];
@@ -267,11 +273,6 @@ public record Shaders(String vertex, String fragment, Background background, Giz
                 if (uCoordinateColorMode != 0) {
                     vec3 coordinateColor = (vWorldPos - vec3(%CX%, %CY%, %CZ%)) / %EXT% * 0.5 + 0.5;
                     fragColor = vec4(coordinateColor, uBaseColor.a);
-                    return;
-                }
-
-                if (uSelected != 0) {
-                    fragColor = vec4(1.0, 0.58, 0.10, uBaseColor.a);
                     return;
                 }
 
@@ -303,6 +304,9 @@ public record Shaders(String vertex, String fragment, Background background, Giz
                 }
 
                 vec3 baseColor = uBaseColor.rgb;
+                if (uSelected != 0) {
+                    baseColor = mix(baseColor, vec3(1.0, 0.58, 0.10), 0.48);
+                }
                 vec3 color;
 
                 if (uLightCount == 0) {
@@ -321,7 +325,12 @@ public record Shaders(String vertex, String fragment, Background background, Giz
                 } else {
                     // The floor the author set, not a constant: a file that asks for 0.2 ambient has to
                     // sit 0.2 above black, which is the difference between a coloured part and a dark one.
-                    color = baseColor * uAmbientColor * uGlobalAmbient + uEmissionColor;
+                    // The ambient colour is the floor's own colour, not a second filter over the diffuse:
+                    // an author who sets a blue ambient on a blue part means a blue floor, and one who
+                    // sets ambient 0 means black no matter how bright the diffuse is. Multiplying the
+                    // diffuse in squares the hue, so a part authored blue-grey comes out washed toward
+                    // its own diffuse colour instead.
+                    color = uAmbientColor * uGlobalAmbient + uEmissionColor;
                     for (int i = 0; i < MAX_LIGHTS; i++) {
                         if (i >= uLightCount) break;
                         vec3 toLight;
@@ -360,8 +369,8 @@ public record Shaders(String vertex, String fragment, Background background, Giz
                         // set rather than a tight plastic dot. max() guards a raw upload the same way
                         // NodeShading's constructor does.
                         float specular = pow(max(dot(normal, halfVector), 0.0), max(uShininess, 1.0));
-                        color += (baseColor * diffuse + uSpecularColor * specular)
-                            * uLightColor[i] * strength;
+                        color += baseColor * diffuse * uLightColor[i] * strength
+                            + uSpecularColor * specular * uLightSpecularColor[i] * strength;
                     }
                 }
                 fragColor = vec4(color, uBaseColor.a);

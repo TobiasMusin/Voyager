@@ -92,6 +92,31 @@ class PlmxmlViewStateTest {
         assertEquals(written.projection(), read.projection());
     }
 
+    /**
+     * The roll is the third angle, and it only means something to a host that names a camera by an up
+     * vector. It is written only when it is not zero, so a view the viewer drove - and every view saved
+     * before the roll existed - comes out of the file exactly as it went in.
+     */
+    @Test
+    void aRollRoundTripsButNoRollIsNeverWritten() {
+        PlmxmlViewState rolled = new PlmxmlViewState(null, null,
+                new CameraPose(0.0f, 0.0f, 0.0f, 100.0f, 25.0f, -35.0f, -1.1021f),
+                null, List.of(), null, null);
+        PlmxmlElement rolledElement = rolled.applyTo(
+                new PlmxmlElement("ProductInstance", List.of(), List.of()));
+        assertTrue(rolledElement.userValue(PlmxmlViewState.CAMERA).orElseThrow().contains("rotationZ=-1.1021"),
+                rolledElement.userValue(PlmxmlViewState.CAMERA).orElseThrow());
+        assertEquals(rolled.pose(), PlmxmlViewState.read(rolledElement).pose());
+
+        PlmxmlElement plainElement = new PlmxmlViewState(null, null,
+                new CameraPose(0.0f, 0.0f, 0.0f, 100.0f, 25.0f, -35.0f),
+                null, List.of(), null, null)
+                .applyTo(new PlmxmlElement("ProductInstance", List.of(), List.of()));
+        String camera = plainElement.userValue(PlmxmlViewState.CAMERA).orElseThrow();
+        assertFalse(camera.contains("rotationZ"), "a view with no roll wrote one anyway");
+        assertEquals(0.0f, PlmxmlViewState.read(plainElement).pose().rotationZ());
+    }
+
     /** An orthographic view is sized by the height it shows, not by an angle. */
     @Test
     void orthographicProjectionRoundTrips() {
@@ -152,6 +177,30 @@ class PlmxmlViewStateTest {
                 "the flag is the only difference between the two");
     }
 
+    /**
+     * A lamp's sheen colour is stored only when it differs from the colour the lamp already carries, so
+     * a file written before the renderer separated diffuse from specular light keeps reading as it
+     * always did.
+     */
+    @Test
+    void aLampsWithASheenColourRoundTripsAndOneWithoutStaysUnwritten() {
+        List<Light> lights = List.of(
+                Light.directional(0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f)
+                        .withSpecularColour(0.5f, 0.25f, 0.125f),
+                Light.directional(0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f));
+
+        PlmxmlElement written = new PlmxmlViewState(null, null, null, null, lights, null, null)
+                .applyTo(new PlmxmlElement("ProductInstance", List.of(), List.of()));
+        String lamps = written.userValue(PlmxmlViewState.LIGHTS).orElseThrow();
+        assertTrue(lamps.contains("specColor"), "the lamp that brings a sheen has to state it");
+        assertEquals(1, lamps.chars().filter(c -> c == '|').count(),
+                "a lamp that sheens in its own colour writes no extra field");
+
+        List<Light> read = PlmxmlViewState.read(written).lights();
+        assertSameLight(lights.get(0), read.get(0));
+        assertSameLight(lights.get(1), read.get(1));
+    }
+
     private static void assertSameLight(Light expected, Light actual) {
         assertEquals(expected.kind(), actual.kind());
         assertEquals(expected.headMounted(), actual.headMounted(), "headMounted");
@@ -164,6 +213,9 @@ class PlmxmlViewStateTest {
         assertEquals(expected.red(), actual.red(), 1e-6f, "red");
         assertEquals(expected.green(), actual.green(), 1e-6f, "green");
         assertEquals(expected.blue(), actual.blue(), 1e-6f, "blue");
+        assertEquals(expected.specularRed(), actual.specularRed(), 1e-6f, "specularRed");
+        assertEquals(expected.specularGreen(), actual.specularGreen(), 1e-6f, "specularGreen");
+        assertEquals(expected.specularBlue(), actual.specularBlue(), 1e-6f, "specularBlue");
         assertEquals(expected.range(), actual.range(), 1e-6f, "range");
         assertEquals(expected.innerAngleDegrees(), actual.innerAngleDegrees(), 1e-6f, "innerAngle");
         assertEquals(expected.outerAngleDegrees(), actual.outerAngleDegrees(), 1e-6f, "outerAngle");

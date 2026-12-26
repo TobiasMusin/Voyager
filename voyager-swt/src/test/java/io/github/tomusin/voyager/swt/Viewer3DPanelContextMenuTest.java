@@ -350,8 +350,8 @@ class Viewer3DPanelContextMenuTest {
 
             scene.select(geometryOf(scene).get(0));
             show(menu);
-            for (String text : List.of("Fly to", "Hide all others", "Explode selected",
-                    "Explode selected and children")) {
+            assertTrue(!item(menu, "Explode selected").getEnabled());
+            for (String text : List.of("Fly to", "Hide all others", "Explode selected and children")) {
                 assertTrue(item(menu, text).getEnabled(), text + " stayed greyed out once a part was selected");
             }
         }
@@ -442,7 +442,7 @@ class Viewer3DPanelContextMenuTest {
     @Test
     void bothExplodeEntriesSpreadTheSelectedParts() throws IOException {
         try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
-            RenderScene scene = openFixture();
+            RenderScene scene = openEveryLod();
             Viewer3DPanel panel = new Viewer3DPanel(shell, SWT.NONE, scene, new RecordingFactory());
             realize(panel);
 
@@ -462,6 +462,52 @@ class Viewer3DPanelContextMenuTest {
                     "exploding the selection with its children left the parts together");
             assertEquals(geometry, scene.explosionTargets());
         }
+    }
+
+    @Test
+    void keyboardSpreadPreviewsLocksCancelsAndConfirmsWithoutPicking() throws IOException {
+        RenderScene scene = openEveryLod();
+        Viewer3DPanel panel = new Viewer3DPanel(shell, SWT.NONE, scene, new RecordingFactory());
+        realize(panel);
+        var parts = geometryOf(scene);
+        scene.setSelection(parts);
+        scene.setSelectedSpread(0.5f, RenderScene.Axis.Z);
+        key(panel, 'e');
+        Event move = new Event();
+        int start = panel.toControl(display.getCursorLocation()).x;
+        move.x = start + 15;
+        panel.notifyListeners(SWT.MouseMove, move);
+        assertEquals(0.815f, scene.explosionFactor(), 0.0001f);
+        move.x = start + 150;
+        panel.notifyListeners(SWT.MouseMove, move);
+        assertEquals(5.0f, scene.explosionFactor());
+        move.x = start - 15;
+        panel.notifyListeners(SWT.MouseMove, move);
+        assertEquals(0.185f, scene.explosionFactor(), 0.0001f);
+        move.x = start;
+        panel.notifyListeners(SWT.MouseMove, move);
+        assertEquals(0.5f, scene.explosionFactor());
+        key(panel, 'x');
+        assertEquals(RenderScene.Axis.X, scene.explosionAxis());
+        key(panel, 'x');
+        assertNull(scene.explosionAxis());
+        key(panel, (char) SWT.ESC);
+        assertEquals(0.5f, scene.explosionFactor());
+        assertEquals(RenderScene.Axis.Z, scene.explosionAxis());
+        key(panel, 'e');
+        key(panel, 'y');
+        Event click = new Event();
+        click.button = BUTTON_LEFT;
+        panel.notifyListeners(SWT.MouseDown, click);
+        panel.notifyListeners(SWT.MouseUp, click);
+        assertEquals(RenderScene.Axis.Y, scene.explosionAxis());
+        assertEquals(parts, scene.selection());
+    }
+
+    private static void key(Viewer3DPanel panel, char character) {
+        Event event = new Event();
+        event.character = character;
+        panel.notifyListeners(SWT.KeyDown, event);
     }
 
     // ------------------------------------------------------------- the plumbing

@@ -1,6 +1,7 @@
 package io.github.tomusin.voyager.swt;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -80,6 +81,18 @@ class SceneControlsPanelAntiAliasingTest {
 
             assertEquals(8, scene.sampleCount(), "choosing 8x did not reach the scene");
         }
+    }
+
+    @Test
+    void aHostCanKeepItsSampleCountReadOnlyAcrossSceneChanges() throws IOException {
+        SceneControlsPanel panel = new SceneControlsPanel(shell, openFixture());
+        panel.setAntiAliasingEditable(false);
+        RenderScene loaded = openFixture();
+        loaded.setSampleCount(16);
+        panel.setScene(loaded);
+        Combo combo = antiAliasingCombo(panel);
+        assertFalse(combo.isEnabled());
+        assertEquals(indexOf(16), combo.getSelectionIndex());
     }
 
     /** "Off" means no multisampling, not a count of one. */

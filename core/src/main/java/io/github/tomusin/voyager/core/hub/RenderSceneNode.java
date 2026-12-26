@@ -1,9 +1,11 @@
 package io.github.tomusin.voyager.core.hub;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
 
+import io.github.tomusin.voyager.core.JtLayers;
 import io.github.tomusin.voyager.core.Matrix4x4f;
 import io.github.tomusin.voyager.core.NodeMaterial;
 import io.github.tomusin.voyager.core.NodeShading;
@@ -30,6 +32,8 @@ public final class RenderSceneNode {
     private final long nodeId;
     private RenderSceneNode parent;
     private volatile boolean selected;
+    private volatile boolean layerExcluded;
+    private volatile Matrix4x4f pathSpread;
     private String hostId;
     private String pathId;
 
@@ -92,7 +96,7 @@ public final class RenderSceneNode {
      *
      * <p>Opaque to Voyager: stored and returned byte for byte, never parsed, split, trimmed or
      * re-derived, because the sibling numbering and the padding spaces inside it are the host's
-     * business and a regenerated string would not match the host's 2D hotspots.</p>
+     * business and a regenerated string would not match the ids the host shows elsewhere.</p>
      */
     public String pathId() {
         return pathId;
@@ -146,11 +150,27 @@ public final class RenderSceneNode {
         return scene;
     }
 
-    /** True unless the user hid this node or the file hid it (or either of them hid an ancestor). */
+    public JtLayers layers() {
+        var values = new LinkedHashMap<String, String>();
+        for (RenderSceneNode n = this; n != null; n = n.parent) {
+            JtLayers.collect(values, n.sourceNode.attributes(), n.sourceNode.properties());
+        }
+        return JtLayers.resolve(values);
+    }
+
+    public boolean layerExcluded() {
+        return layerExcluded;
+    }
+
+    void setLayerExcluded(boolean excluded) {
+        layerExcluded = excluded;
+    }
+
+    /** Visibility combines the file, layer filter, user edits and displayed ancestors. */
     public boolean visible() {
         // The display path, not the file's parent chain: a part definition sits outside the assembly
         // in a JT file, so hiding the instance that places it has to hide the copy being drawn.
-        return sourceNode.visible() && (parent == null || parent.visible());
+        return !layerExcluded && !scene.occurrenceHidden(this) && sourceNode.visible() && (parent == null || parent.visible());
     }
 
     /** The node this one is displayed under, or {@code null} for a root of the forest. */
@@ -163,13 +183,13 @@ public final class RenderSceneNode {
      * is told, which is what lets a tree and a renderer stay in step with each other.
      */
     public void setVisible(boolean visible) {
-        session.setHidden(sourceNode.id(), !visible);
+        scene.setNodeHidden(this, !visible);
         scene.announce(new RenderScene.Change(RenderScene.Change.Kind.VISIBILITY, this));
     }
 
     /** True when the node is hidden by a viewer edit rather than by a flag in the file. */
     public boolean hiddenByEdit() {
-        return session.isEditedHidden(sourceNode.id());
+        return scene.occurrenceHidden(this) || session.isEditedHidden(sourceNode.id());
     }
 
     /**
@@ -186,12 +206,30 @@ public final class RenderSceneNode {
      * scene units automatically.</p>
      */
     public Matrix4x4f modelTransform() {
-        Matrix4x4f delta = session.editTransform(sourceNode.id());
-        Matrix4x4f world = delta == null ? displayWorldTransform : displayWorldTransform.multiply(delta);
+        Matrix4x4f world = worldWithEdits();
         Matrix4x4f orientation = scene.orientation();
         Matrix4x4f turned = orientation.isIdentity() ? world : orientation.multiply(world);
         float scale = scene.modelScale();
         return scale == 1.0f ? turned : Matrix4x4f.scale(scale).multiply(turned);
+    }
+
+    Matrix4x4f worldWithEdits() {
+        Matrix4x4f delta = session.editTransform(sourceNode.id());
+        Matrix4x4f world = delta == null ? displayWorldTransform : displayWorldTransform.multiply(delta);
+        Matrix4x4f spread = pathSpread;
+        return spread == null ? world : spread.multiply(world);
+    }
+
+    // Children have independent world transforms. Keep travel on the display path, not the
+    // shared source mesh, so another instance of the same screw stays where it belongs.
+    void setPathSpread(Matrix4x4f shift, boolean includeSelf) {
+        if (includeSelf) {
+            Matrix4x4f current = pathSpread;
+            pathSpread = shift == null || current == null ? shift : current.multiply(shift);
+        }
+        for (RenderSceneNode child : children) {
+            child.setPathSpread(shift, true);
+        }
     }
 
     /** The transform composed from the file alone, without the viewer's move or the scene's orientation. */

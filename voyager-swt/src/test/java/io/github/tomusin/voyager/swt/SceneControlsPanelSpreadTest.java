@@ -6,11 +6,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.layout.FillLayout;
 import org.eclipse.swt.widgets.Button;
+import org.eclipse.swt.widgets.Combo;
 import org.eclipse.swt.widgets.Control;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.Event;
@@ -97,12 +99,8 @@ class SceneControlsPanelSpreadTest {
         }
     }
 
-    /**
-     * Selecting one element is the other way of naming a group: the panel widens it to what sits under
-     * it, so the button has to become usable.
-     */
     @Test
-    void selectingAnElementMakesTheButtonUsable() throws IOException {
+    void spreadingRequiresSeparateBranches() throws IOException {
         try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
             RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
             SceneControlsPanel panel = new SceneControlsPanel(shell, scene);
@@ -113,8 +111,55 @@ class SceneControlsPanelSpreadTest {
             scene.select(roots.get(0));
             pump();
 
-            assertTrue(spreadButton(panel).isEnabled(),
-                    "the button stayed greyed out although an element is selected");
+            assertFalse(spreadButton(panel).isEnabled());
+            scene.setSelection(scene.nodes().stream().filter(RenderSceneNode::hasGeometry).limit(2).toList());
+            pump();
+            assertTrue(spreadButton(panel).isEnabled());
+            tick(spreadButton(panel));
+            var axis = Arrays.stream(spreadShell(panel).getChildren())
+                    .filter(Combo.class::isInstance)
+                    .map(Combo.class::cast).filter(c -> c.indexOf("Y") >= 0)
+                    .findFirst().orElseThrow();
+            axis.select(axis.indexOf("Y"));
+            axis.notifyListeners(SWT.Selection, new Event());
+            field(panel).setText("100");
+            field(panel).notifyListeners(SWT.FocusOut, new Event());
+            assertEquals(RenderScene.Axis.Y, scene.explosionAxis());
+            assertEquals(scene.selection(), scene.explosionTargets());
+            assertEquals(RenderScene.SpreadMode.EQUAL_SPACING, scene.spreads().getFirst().mode());
+            var mode = Arrays.stream(spreadShell(panel).getChildren()).filter(Combo.class::isInstance)
+                    .map(Combo.class::cast).filter(c -> c.indexOf("Proportional") >= 0).findFirst().orElseThrow();
+            mode.select(mode.indexOf("Proportional"));
+            mode.notifyListeners(SWT.Selection, new Event());
+            assertEquals(RenderScene.SpreadMode.PROPORTIONAL, scene.spreads().getFirst().mode());
+            assertEquals(RenderScene.Axis.Y, scene.explosionAxis());
+        }
+    }
+
+    @Test
+    void aModifierCanBeEditedAndRemovedAfterDeselectingItsParts() throws IOException {
+        try (JtSnapshot snapshot = JtFile.open(FIXTURE)) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            var parts = scene.nodes().stream().filter(RenderSceneNode::hasGeometry).limit(3).toList();
+            scene.setExplosionFactor(1, parts.subList(0, 2), RenderScene.Axis.X);
+            scene.setExplosionFactor(2, parts.subList(1, 3), RenderScene.Axis.Z);
+            var second = scene.spreads().getLast();
+            SceneControlsPanel panel = new SceneControlsPanel(shell, scene);
+            shell.open();
+            tick(spreadButton(panel));
+            var list = Arrays.stream(spreadShell(panel).getChildren()).filter(Combo.class::isInstance)
+                    .map(Combo.class::cast).filter(c -> c.getItemCount() == 3).findFirst().orElseThrow();
+            list.select(1);
+            list.notifyListeners(SWT.Selection, new Event());
+            field(panel).setText("250");
+            field(panel).notifyListeners(SWT.FocusOut, new Event());
+            pump();
+            assertEquals(2.5f, scene.spreads().getFirst().factor());
+            assertEquals(second, scene.spreads().getLast());
+            Arrays.stream(spreadShell(panel).getChildren()).filter(Button.class::isInstance)
+                    .map(Button.class::cast).filter(b -> "Remove".equals(b.getText()))
+                    .findFirst().orElseThrow().notifyListeners(SWT.Selection, new Event());
+            assertEquals(List.of(second), scene.spreads());
         }
     }
 

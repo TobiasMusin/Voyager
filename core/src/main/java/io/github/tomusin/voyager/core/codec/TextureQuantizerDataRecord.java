@@ -6,7 +6,7 @@ import io.github.tomusin.voyager.datastructures.BufferDeserializable;
 import io.github.tomusin.voyager.utils.BitByteBuffer;
 
 /**
- * Texture quantizer data â€” one UniformQuantizerData per texture component.
+ * Texture quantizer data ” one UniformQuantizerData per texture component.
  */
 public record TextureQuantizerDataRecord(
 		UniformQuantizerDataRecord[] componentQuantizers,

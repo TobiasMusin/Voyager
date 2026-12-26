@@ -290,6 +290,42 @@ class RenderSceneSelectionTest {
     }
 
     @Test
+    void equalSpacingAddsTheSameGapAndKeepsAlignedRowsTogether() throws IOException {
+        try (var block = JtFile.open(Path.of("src/main/resources/example_block_jt10.3.jt"))) {
+            var scene = RenderScene.fromSessions(List.of(SceneSession.of(block), SceneSession.of(block),
+                    SceneSession.of(block), SceneSession.of(block)));
+            var parts = geometryOf(scene);
+            assertEquals(4, parts.size());
+            scene.moveBy(List.of(parts.get(1)), 10, 0, 0);
+            scene.moveBy(List.of(parts.get(2)), 100, 30, 0);
+            scene.moveBy(List.of(parts.get(3)), 100, 0, 0);
+            var before = parts.stream().map(RenderSceneNode::modelTransform).toList();
+            scene.setSelection(List.of(parts.get(2), parts.get(0), parts.get(3), parts.get(1)));
+            scene.explodeSelected();
+            float[][] delta = new float[4][3];
+            for (int i = 0; i < parts.size(); i++) {
+                for (int d = 0; d < 3; d++) {
+                    delta[i][d] = parts.get(i).modelTransform().storage()[12 + d] - before.get(i).storage()[12 + d];
+                }
+                assertEquals(0, delta[i][2], 0.001f);
+            }
+            float gap = delta[1][0] - delta[0][0];
+            assertTrue(gap > 0);
+            assertEquals(gap, delta[2][0] - delta[1][0], 0.001f);
+            assertEquals(gap, delta[2][1] - delta[3][1], 0.001f);
+            assertEquals(delta[2][0], delta[3][0], 0.001f);
+            assertEquals(delta[0][1], delta[1][1], 0.001f);
+            scene.setSpreads(List.of(new RenderScene.Spread(scene.selection(), 1, RenderScene.Axis.X,
+                    RenderScene.SpreadMode.PROPORTIONAL)));
+            float[] x = new float[3];
+            for (int i = 0; i < x.length; i++) {
+                x[i] = parts.get(i).modelTransform().storage()[12] - before.get(i).storage()[12];
+            }
+            assertEquals(9 * (x[1] - x[0]), x[2] - x[1], 0.001f);
+        }
+    }
+
+    @Test
     void anExplosionOpensThePartsOutAndGivesThemBack() throws IOException {
         Fixture fixture = fixture();
         RenderScene scene = fixture.scene;
@@ -388,7 +424,7 @@ class RenderSceneSelectionTest {
     }
 
     @Test
-    void openingASpreadOnOtherElementsClosesTheOnesThatWereOpen() throws IOException {
+    void overlappingSpreadsCanBeEditedAndRemovedIndependently() throws IOException {
         Fixture fixture = fixture();
         RenderScene scene = fixture.scene;
         List<RenderSceneNode> parts = geometryOf(scene);
@@ -400,16 +436,26 @@ class RenderSceneSelectionTest {
         scene.setExplosionFactor(1.0f, parts);
         assertTrue(distance(centre(first), centre(first, placements.get(0))) > 1e-4f,
                 "the first spread has to move something for this test to mean anything");
-        int openEdits = scene.editCount();
+        var opened = parts.stream().map(RenderSceneNode::modelTransform).toList();
 
         scene.setExplosionFactor(0.5f, List.of(first, second));
 
         assertEquals(List.of(first, second), scene.explosionTargets());
         assertEquals(0.5f, scene.explosionFactor());
-        assertEquals(placements.get(2), third.modelTransform(),
-                "the elements of the group that was closed go back to where they were");
-        assertTrue(scene.editCount() < openEdits,
-                "only the group that is open now may hold edits");
+        assertEquals(opened.get(2), third.modelTransform());
+        var both = scene.spreads();
+        assertEquals(2, both.size());
+        assertFalse(opened.get(0).equals(first.modelTransform()));
+        scene.setSpreads(List.of(both.getFirst()));
+        assertEquals(opened, parts.stream().map(RenderSceneNode::modelTransform).toList());
+        scene.setSpreads(both);
+        scene.setSpreads(List.of(both.getLast()));
+        assertEquals(placements.get(2), third.modelTransform());
+        var onlySecond = first.modelTransform();
+        scene.setSpreads(List.of());
+        assertEquals(placements, parts.stream().map(RenderSceneNode::modelTransform).toList());
+        scene.setExplosionFactor(0.5f, List.of(first, second));
+        assertEquals(onlySecond, first.modelTransform());
     }
 
     @Test
@@ -470,27 +516,89 @@ class RenderSceneSelectionTest {
         }
     }
 
-    /**
-     * The same rule for a selection of one: the part the person clicked is the group they named, and
-     * opening it means opening what is under it.
-     */
     @Test
-    void explodingASingleSelectedElementOpensWhatIsUnderIt() throws IOException {
+    void aSingleSelectedAssemblyDoesNotSplitIntoItsChildren() throws IOException {
         Fixture fixture = fixture();
         RenderScene scene = fixture.scene;
         RenderSceneNode root = scene.roots().get(0);
-        List<RenderSceneNode> parts = geometryOf(scene);
-        List<Matrix4x4f> placements = parts.stream().map(RenderSceneNode::modelTransform).toList();
-
         scene.select(root);
         scene.explodeSelected();
 
-        assertTrue(scene.explosionTargets().size() > 1,
-                "a lone selection is opened through its children rather than left where it is");
-        assertTrue(parts.stream().anyMatch(part -> !part.modelTransform()
-                .equals(placements.get(parts.indexOf(part)))), "the parts under it separated");
+        assertTrue(scene.explosionTargets().isEmpty());
+        assertEquals(0, scene.editCount());
+    }
 
-        scene.setExplosionFactor(0.0f);
+    @Test
+    void spreadingOneOccurrenceDoesNotMoveAnotherCopyOfTheSamePart() throws IOException {
+        RenderScene scene = fixture().scene;
+        var parts = geometryOf(scene);
+        var copies = parts.stream().collect(java.util.stream.Collectors.groupingBy(RenderSceneNode::sourceNode))
+                .values().stream().filter(group -> group.size() > 1).findFirst().orElseThrow();
+        var selected = copies.getFirst();
+        var untouched = copies.get(1);
+        var other = parts.stream().filter(part -> !copies.contains(part)).findFirst().orElseThrow();
+        var original = selected.modelTransform();
+        var otherCopy = untouched.modelTransform();
+        scene.setBranchVisible(selected, false);
+        assertFalse(selected.visible());
+        assertTrue(untouched.visible());
+        scene.setBranchVisible(selected, true);
+        assertTrue(selected.visible());
+        scene.setSelection(List.of(selected, other));
+        scene.explodeSelected();
+        assertFalse(original.equals(selected.modelTransform()));
+        assertEquals(otherCopy, untouched.modelTransform());
+        scene.resetSelected();
+        assertEquals(original, selected.modelTransform());
+        assertEquals(otherCopy, untouched.modelTransform());
+    }
+
+    @Test
+    void spreadMovesEntireBranchesOnceAndCanChangeAxis() throws IOException {
+        RenderScene scene = fixture().scene;
+        var groups = scene.nodes().stream().map(RenderSceneNode::children)
+                .map(children -> children.stream().filter(n -> {
+                    var meshes = new ArrayList<RenderSceneNode>();
+                    collectDrawers(n, meshes);
+                    return !meshes.isEmpty() && !n.hasGeometry();
+                }).toList()).filter(children -> children.size() >= 3).findFirst().orElseThrow();
+        var first = groups.get(0);
+        var second = groups.get(1);
+        var parts = new ArrayList<RenderSceneNode>();
+        collectDrawers(first, parts);
+        var before = parts.stream().map(RenderSceneNode::modelTransform).toList();
+        var other = groups.get(2).modelTransform();
+        scene.setSelection(List.of(parts.get(0), first, second));
+        boolean moved = false;
+        for (var axis : RenderScene.Axis.values()) {
+            var start = first.modelTransform();
+            scene.setSelectedSpread(1, axis);
+            assertEquals(List.of(first, second), scene.explosionTargets());
+            for (int d = 0; d < 3; d++) {
+                float delta = first.modelTransform().storage()[12 + d] - start.storage()[12 + d];
+                if (d != axis.ordinal()) {
+                    assertEquals(0, delta, 0.001f);
+                }
+                moved |= Math.abs(delta) > 0.001f;
+                for (int i = 0; i < parts.size(); i++) {
+                    assertEquals(delta, parts.get(i).modelTransform().storage()[12 + d]
+                            - before.get(i).storage()[12 + d], 0.001f);
+                }
+            }
+            assertEquals(other, groups.get(2).modelTransform());
+            scene.setExplosionFactor(0);
+        }
+        assertTrue(moved);
+        scene.setSelectedSpread(1, RenderScene.Axis.X);
+        scene.setSelectedSpread(1, RenderScene.Axis.Y);
+        scene.setSelectedSpread(1, RenderScene.Axis.Z);
+        var switched = parts.stream().map(RenderSceneNode::modelTransform).toList();
+        scene.setSpreads(List.of());
+        scene.setSelectedSpread(1, RenderScene.Axis.Z);
+        assertEquals(switched, parts.stream().map(RenderSceneNode::modelTransform).toList());
+        scene.setSpreads(List.of());
+        assertEquals(before, parts.stream().map(RenderSceneNode::modelTransform).toList());
+
         assertEquals(0, scene.editCount());
     }
 

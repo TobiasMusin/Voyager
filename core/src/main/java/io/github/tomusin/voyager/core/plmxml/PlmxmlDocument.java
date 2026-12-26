@@ -17,18 +17,18 @@ import io.github.tomusin.voyager.core.Diagnostic;
 import io.github.tomusin.voyager.core.Matrix4x4f;
 
 /**
- * Eine Strukturdatei, gelesen, ohne etwas zu verlieren.
+ * A structure file, read without losing anything.
  *
- * <p>Ein Dokument ist das Wurzelelement plus die Meldungen, die beim Lesen
- * aufgefallen sind. Es gibt keine eigene Typenlandschaft für die bekannten
- * Elemente: {@link PlmxmlElement} ist die Speicherung, und alles Bekannte wird
- * daraus gelesen ({@link #instances()}, {@link #placements()},
- * {@link #viewState(PlmxmlElement)}). Ein Element, das Voyager nicht kennt,
- * bleibt dadurch im Baum stehen und steht beim Zurückschreiben wieder da.
+ * <p>A document is the root element plus the notes that stood out while reading.
+ * There is no separate type landscape for the known elements: {@link PlmxmlElement}
+ * is the storage, and everything known is read out of it ({@link #instances()},
+ * {@link #placements()}, {@link #viewState(PlmxmlElement)}). An element Voyager
+ * does not know therefore stays in the tree and is there again when the file is
+ * written back.
  *
- * @param root        das Wurzelelement, so wie die Datei es enthält
- * @param diagnostics was beim Lesen aufgefallen ist; Meldungen sind Hinweise,
- *                    keine Ablehnung der Datei
+ * @param root        the root element, as the file holds it
+ * @param diagnostics what stood out while reading; notes are hints, not a
+ *                    rejection of the file
  */
 public record PlmxmlDocument(PlmxmlElement root, List<Diagnostic> diagnostics) {
 
@@ -37,48 +37,47 @@ public record PlmxmlDocument(PlmxmlElement root, List<Diagnostic> diagnostics) {
     }
 
     /**
-     * Liest eine Strukturdatei. Ein Dokumenttyp und externe Entitäten werden
-     * abgelehnt; eine Datei, die beides braucht, ist keine Strukturdatei.
+     * Reads a structure file. A document type and external entities are refused; a
+     * file that needs either is not a structure file.
      *
-     * @throws PlmxmlParseException wenn die Datei kein Wurzelelement hat oder
-     *                              nicht wohlgeformt ist
+     * @throws PlmxmlParseException when the file has no root element or is not
+     *                              well-formed
      */
     public static PlmxmlDocument open(Path file) throws IOException {
         List<Diagnostic> found = new ArrayList<>();
         PlmxmlElement root = PlmxmlReader.read(file);
         if (!"PLMXML".equals(root.localName())) {
-            found.add(Diagnostic.warning("plmxml.unerwarteteWurzel",
-                    "Die Wurzel heißt \"" + root.name() + "\" und nicht \"PLMXML\"."));
+            found.add(Diagnostic.warning("plmxml.unexpectedRoot",
+                    "The root is \"" + root.name() + "\" and not \"PLMXML\"."));
         }
         return new PlmxmlDocument(root, found);
     }
 
-    /** Schreibt die Datei so zurück, wie das Modell sie enthält. */
+    /** Writes the file back exactly as the model holds it. */
     public void save(Path file) throws IOException {
         PlmxmlWriter.write(file, root);
     }
 
     /**
-     * Liest eine Datei, verändert sie mit {@code edit} und schreibt sie zurück.
+     * Reads a file, changes it with {@code edit} and writes it back.
      *
-     * <p>Der Weg ist absichtlich ein einziger Aufruf: Wer öffnet, verändert und
-     * speichert, soll nicht versehentlich eine halb gelesene Datei
-     * zurückschreiben.
+     * <p>The path is deliberately a single call: someone who opens, changes and
+     * saves should not accidentally write back a half-read file.
      */
     public static void rewrite(Path file, UnaryOperator<PlmxmlElement> edit) throws IOException {
         open(file).withRoot(edit).save(file);
     }
 
-    /** Dasselbe Dokument mit einer anderen Wurzel; die Meldungen bleiben. */
+    /** The same document with a different root; the notes stay. */
     public PlmxmlDocument withRoot(UnaryOperator<PlmxmlElement> edit) {
         return new PlmxmlDocument(edit.apply(root), diagnostics);
     }
 
-    // ------------------------------------------------------------- Struktur
+    // ------------------------------------------------------------- structure
 
     /**
-     * Alle Instanzen in Dateireihenfolge, also jede Stelle, an der ein Teil in
-     * einem anderen Teil vorkommt.
+     * Every instance in file order, that is every place where a part occurs inside
+     * another part.
      */
     public List<PlmxmlElement> instances() {
         List<PlmxmlElement> found = new ArrayList<>();
@@ -87,13 +86,13 @@ public record PlmxmlDocument(PlmxmlElement root, List<Diagnostic> diagnostics) {
     }
 
     /**
-     * Die Namen, die eine Instanz sind. Beide bedeuten dasselbe: eine Stelle, an
-     * der ein Teil in einem anderen vorkommt. Welche geschrieben wird, hängt vom
-     * Erzeuger der Datei ab, deshalb erkennt Voyager beide.
+     * The names that are an instance. Both mean the same thing: a place where a part
+     * occurs inside another. Which one is written depends on the file's author, so
+     * Voyager recognises both.
      */
     private static final List<String> INSTANCE_NAMES = List.of("ProductInstance", "Instance");
 
-    /** Alle Zusammenfassungen von Teilen, in Dateireihenfolge. */
+    /** Every grouping of parts, in file order. */
     public List<PlmxmlElement> parts() {
         List<PlmxmlElement> found = new ArrayList<>();
         collect(root, PART_NAMES, found);
@@ -101,9 +100,9 @@ public record PlmxmlDocument(PlmxmlElement root, List<Diagnostic> diagnostics) {
     }
 
     /**
-     * Die Namen, die in diesen Dateien eine Zusammenfassung von Teilen sind.
-     * {@code ProductDef} gehört nicht dazu: Er beschreibt das Teil selbst, nicht
-     * die Zusammenstellung, und die Kinder hängen an der Ansicht.
+     * The names that are a grouping of parts in these files. {@code ProductDef} is not
+     * one of them: it describes the part itself, not the composition, and its children
+     * hang off the view.
      */
     private static final List<String> PART_NAMES = List.of("Part", "ProductRevisionView");
 
@@ -120,32 +119,31 @@ public record PlmxmlDocument(PlmxmlElement root, List<Diagnostic> diagnostics) {
         }
     }
 
-    // ------------------------------------------------------------ Lagerung
+    // ------------------------------------------------------------ placement
 
     /**
-     * Die Lagerung jeder Instanz, in Dateireihenfolge.
+     * The placement of every instance, in file order.
      *
-     * <p>Die Datei nennt die Lage einer Instanz meist global: Die Matrix steht
-     * im Weltbezug der Datei. Voyager legt ein Teil relativ zu seinem Eltern ab,
-     * weil dann eine Bewegung des Elterns alle Kinder mitnimmt. Die Umrechnung
-     * passiert hier und nur hier: {@code lokal = Eltern_global⁻¹ × Instanz_global}.
+     * <p>The file usually states an instance's position globally: the matrix is in
+     * the file's world reference. Voyager hangs a part off its parent, so that moving
+     * the parent takes every child along. The conversion happens here and only here:
+     * {@code local = parent_global⁻¹ × instance_global}.
      *
-     * <p>Der Baum steht in der Datei nicht als Verschachtelung, sondern über
-     * Verweise: Eine Instanz zeigt mit {@code partRef} auf ein Teil, und das Teil
-     * zählt in {@code instanceRefs} seine Kinder auf. Beides wird hier zu einem
-     * Baum gefügt. Eine Instanz, die kein Teil aufführt, ist eine Wurzel; sie
-     * wird nicht weggelassen, nur weil die Datei unvollständig ist.
+     * <p>The tree is not stored in the file as nesting but through references: an
+     * instance points at a part with {@code partRef}, and the part lists its children
+     * in {@code instanceRefs}. Both are joined into a tree here. An instance that lists
+     * no part is a root; it is not dropped just because the file is incomplete.
      *
-     * <p>Eine {@code childTransform} neben einer globalen Matrix wird
-     * übergangen, nicht mitgerechnet: Zwei Angaben, die sich widersprechen,
-     * dürfen nicht zu einer dritten, gemittelten Lage führen. Welche Angabe
-     * gilt, entscheidet die Datei, und die globale ist die verbindliche.
+     * <p>A {@code childTransform} beside a global matrix is skipped rather than
+     * counted in: two statements that contradict each other must not produce a third,
+     * averaged position. The file decides which statement counts, and the global one
+     * is the binding one.
      *
-     * <p>Eine Datei kann die Lage auch in einem {@code Transform}-Kind der
-     * Instanz schreiben, ohne jede Matrix-Attributangabe; so hält es der
+     * <p>A file may also state the placement in a {@code Transform} child of
+     * the instance, with no matrix attribute at all; some writers keep their own
      * files that way. Such an element is meant relative to the parent, because
-     * zum Eltern gemeint, weil die Datei nirgends eine Weltlage nennt. Zahlen
-     * in der Schreibweise der Datei, also spaltenweise mit der Verschiebung am Ende.
+     * the file names no world placement anywhere. Numbers in the file's own
+     * spelling, that is column-wise with the translation at the end.
      */
     public List<PlmxmlPlacement> placements() {
         List<PlmxmlElement> all = instances();
@@ -153,7 +151,7 @@ public record PlmxmlDocument(PlmxmlElement root, List<Diagnostic> diagnostics) {
         for (PlmxmlElement instance : all) {
             String id = instance.attribute("id").orElse("");
             if (byId.putIfAbsent(id, instance) != null) {
-                Logger.warn("Die Kennung \"{}\" steht in der Datei mehr als einmal.", id);
+                Logger.warn("The id \"{}\" appears in the file more than once.", id);
             }
         }
 
@@ -175,7 +173,7 @@ public record PlmxmlDocument(PlmxmlElement root, List<Diagnostic> diagnostics) {
         return placements;
     }
 
-    /** Die Wurzeln: erst die, die der Instanzgraph nennt, dann jede übrige. */
+    /** The roots: first the ones the instance graph names, then every remaining one. */
     private List<String> rootIds(Set<String> referenced) {
         List<String> roots = new ArrayList<>();
         List<PlmxmlElement> graphs = new ArrayList<>();
@@ -210,11 +208,11 @@ public record PlmxmlDocument(PlmxmlElement root, List<Diagnostic> diagnostics) {
             List<PlmxmlPlacement> into) {
         PlmxmlElement instance = byId.get(instanceId);
         if (instance == null) {
-            Logger.warn("Die Datei verweist auf die Instanz \"{}\", die es nicht gibt.", instanceId);
+            Logger.warn("The file refers to instance \"{}\", which does not exist.", instanceId);
             return;
         }
         if (!visited.add(instanceId)) {
-            Logger.warn("Die Instanz \"{}\" hängt mehrfach im Baum; sie wird einmal gezählt.",
+            Logger.warn("The instance \"{}\" hangs in the tree more than once; it is counted once.",
                     instanceId);
             return;
         }
@@ -231,8 +229,8 @@ public record PlmxmlDocument(PlmxmlElement root, List<Diagnostic> diagnostics) {
         try {
             local = parentGlobal.inverted().multiply(global);
         } catch (IllegalArgumentException e) {
-            // Eine entartete Elternmatrix lässt keine Umrechnung zu. Die globale
-            // Matrix bleibt erhalten; sie wird nur nicht benutzt.
+            // A degenerate parent matrix allows no conversion. The global matrix is
+            // kept; it is simply not used.
             problem = e.getMessage();
         }
         into.add(new PlmxmlPlacement(instance, parentId, instanceId, global, local, problem));
@@ -246,7 +244,7 @@ public record PlmxmlDocument(PlmxmlElement root, List<Diagnostic> diagnostics) {
         }
     }
 
-    /** Eine durch Leerraum getrennte Kennungenliste, so wie die Datei sie schreibt. */
+    /** A whitespace-separated list of ids, the way the file writes it. */
     private static List<String> ids(String text) {
         if (text == null || text.isBlank()) {
             return List.of();
@@ -268,17 +266,17 @@ public record PlmxmlDocument(PlmxmlElement root, List<Diagnostic> diagnostics) {
         try {
             return PlmxmlTransforms.matrix(text.get());
         } catch (PlmxmlParseException e) {
-            Logger.warn("Instanz \"{}\": die Matrix in \"{}\" ist unbrauchbar: {}",
+            Logger.warn("Instance \"{}\": the matrix in \"{}\" is unusable: {}",
                     instanceId, attribute, e.getMessage());
             return null;
         }
     }
 
     /**
-     * Die Lagerung aus einem {@code Transform}-Kind der Instanz, oder null, wenn die Instanz
-     * kein solches Element hat. Ein Element mit unbrauchbaren Zahlen wird gemeldet und wie
-     * kein Element behandelt: Die Instanz sitzt dann an ihrem Eltern, was die Datei ohne die
-     * Angabe auch täte, statt an einem erfundenen Ort.
+     * The placement from a {@code Transform} child of the instance, or null when the instance
+     * has no such element. An element with unusable numbers is reported and treated as no
+     * element at all: the instance then sits at its parent, which is what the file would have
+     * done without the statement, rather than at an invented place.
      */
     private Matrix4x4f childTransformOf(PlmxmlElement instance, String instanceId) {
         Matrix4x4f found = null;
@@ -287,36 +285,36 @@ public record PlmxmlDocument(PlmxmlElement root, List<Diagnostic> diagnostics) {
                 continue;
             }
             if (found != null) {
-                Logger.warn("Instanz \"{}\": mehr als ein Transform-Element; das erste zählt.",
+                Logger.warn("Instance \"{}\": more than one Transform element; the first counts.",
                         instanceId);
                 return found;
             }
             try {
                 found = PlmxmlTransforms.matrix(child.text());
             } catch (PlmxmlParseException e) {
-                Logger.warn("Instanz \"{}\": die Zahlen im Transform-Element sind unbrauchbar: {}",
+                Logger.warn("Instance \"{}\": the numbers in the Transform element are unusable: {}",
                         instanceId, e.getMessage());
             }
         }
         return found;
     }
 
-    // --------------------------------------------------------- Anzeigezustand
+    // --------------------------------------------------------- view state
 
-    /** Der Zustand, den Voyager in diesem Element gespeichert hat. */
+    /** The state Voyager has stored in this element. */
     public PlmxmlViewState viewState(PlmxmlElement element) {
         return PlmxmlViewState.read(element);
     }
 
-    /** Dasselbe Element mit dem Zustand von {@code state}; fremde Werte bleiben stehen. */
+    /** The same element with the state of {@code state}; foreign values stay put. */
     public PlmxmlElement withViewState(PlmxmlElement element, PlmxmlViewState state) {
         return state.applyTo(element);
     }
 
     /**
-     * Die {@code Transform}-Elemente des Baums, also die Lagerung, die eine
-     * Geometrie statt einer Instanz trägt. Ein Element mit unbrauchbaren
-     * Zahlen wird übergangen und gemeldet.
+     * The {@code Transform} elements of the tree, that is the placement a geometry
+     * carries instead of an instance. An element with unusable numbers is skipped and
+     * reported.
      */
     public List<Matrix4x4f> transforms() {
         List<Matrix4x4f> found = new ArrayList<>();
@@ -326,7 +324,7 @@ public record PlmxmlDocument(PlmxmlElement root, List<Diagnostic> diagnostics) {
             try {
                 found.add(PlmxmlTransforms.matrix(element.text()));
             } catch (PlmxmlParseException e) {
-                Logger.warn("Ein Transform-Element enthält keine brauchbaren Zahlen: {}",
+                Logger.warn("A Transform element holds no usable numbers: {}",
                         e.getMessage());
             }
         }

@@ -157,6 +157,29 @@ class PropertyAtomVersionWidthTest {
 	}
 
 	@Test
+	void propertyProxyReadsFollowingPairsWithoutRepeatingTheVersion() {
+		for (int version : new int[] {9, 10}) {
+			ByteBuffer buf = allocate(128);
+			if (version == 9) {
+				buf.putShort((short) 1);
+			} else {
+				buf.put((byte) 1);
+			}
+			putMbString(buf, "Count");
+			buf.put((byte) 2).putInt(7);
+			putMbString(buf, "LAYER::");
+			buf.put((byte) 1);
+			putMbString(buf, "1,42");
+			putMbString(buf, "");
+			var properties = PropertyProxyMetaDataElementRecord.readProperties(
+					buffer(buf.array(), version), 0, buf.position());
+			assertEquals(2, properties.size());
+			assertEquals("LAYER::", properties.get(1).mbString());
+			assertEquals("1,42", properties.get(1).stringPropertyValue());
+		}
+	}
+
+	@Test
 	void readMbStringReportsOffsetsInsteadOfWalkingOffTheBuffer() {
 		ByteBuffer buf = allocate(16);
 		buf.putInt(0, 256); // a length that cannot fit in a 16 byte segment
