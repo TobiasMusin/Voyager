@@ -193,16 +193,16 @@ class SceneControlsPanelMaterialTest {
             SceneControlsPanel panel = new SceneControlsPanel(shell, scene);
             shell.open();
 
-            chooseRow(openMaterialWindow(panel), "Gummi");
+            chooseRow(openMaterialWindow(panel), "Rubber");
 
             NodeMaterial colour = scene.materialFor(node);
             assertFalse(colour.equals(node.material()), "the colour still says what the file said");
-            assertTrue(colour.red() < 0.3f, "Gummi should be a near-black grey, not " + colour);
+            assertTrue(colour.red() < 0.3f, "Rubber should be a near-black grey, not " + colour);
 
             NodeShading shading = scene.shadingFor(node);
             assertNotNull(shading, "the material set no reflection at all");
             assertTrue(shading.shininess() > 1f,
-                    "Gummi should have some sheen, got " + shading.shininess());
+                    "Rubber should have some sheen, got " + shading.shininess());
             assertEquals(1, scene.shadingOverrideCount());
             assertEquals(1, scene.materialOverrideCount());
         }
@@ -274,7 +274,7 @@ class SceneControlsPanelMaterialTest {
             shell.open();
 
             Shell window = openMaterialWindow(panel);
-            chooseRow(window, "Metall");
+            chooseRow(window, "Metal");
             assertNotNull(scene.shadingFor(node));
             assertEquals(1, scene.materialOverrideCount());
 

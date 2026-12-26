@@ -29,18 +29,18 @@ public final class MaterialPresets {
      * The presets, in the order they should be offered: plain to shiny, so the list reads as a scale
      * rather than as a bag of names.
      *
-     * <p>The numbers follow what the real library files state — a matt material sits near a shininess of
-     * 0.1 and a specular barely above a third of the diffuse, while a lacquered one goes past 0.7 with a
-     * specular close to white — so a preset and a library entry next to each other in the same list do
-     * not look like they came from different planets.</p>
+     * <p>The numbers are invented, and meant to span the useful range: a matte material sits near a
+     * shininess of 0.1 with a specular barely above a third of the diffuse, while a lacquered one goes
+     * past 0.7 with a specular close to white. They are chosen so that a preset and a library entry next
+     * to each other in the same list do not look like they came from different planets.</p>
      */
     public static List<MaterialLibrary.Entry> entries() {
         return List.of(
-                entry("Matt", 0.62f, 0.62f, 0.62f, 0.30f, 0.06f, 0.09f),
-                entry("Kunststoff", 0.55f, 0.56f, 0.58f, 0.26f, 0.16f, 0.22f),
-                entry("Metall", 0.62f, 0.63f, 0.66f, 0.20f, 0.55f, 0.55f),
-                entry("Lack", 0.42f, 0.47f, 0.62f, 0.18f, 0.80f, 0.85f),
-                entry("Gummi", 0.20f, 0.20f, 0.21f, 0.22f, 0.05f, 0.10f));
+                entry("Matte", 0.62f, 0.62f, 0.62f, 0.30f, 0.06f, 0.09f),
+                entry("Plastic", 0.55f, 0.56f, 0.58f, 0.26f, 0.16f, 0.22f),
+                entry("Metal", 0.62f, 0.63f, 0.66f, 0.20f, 0.55f, 0.55f),
+                entry("Lacquer", 0.42f, 0.47f, 0.62f, 0.18f, 0.80f, 0.85f),
+                entry("Rubber", 0.20f, 0.20f, 0.21f, 0.22f, 0.05f, 0.10f));
     }
 
     /**
