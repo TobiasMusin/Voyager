@@ -21,10 +21,9 @@ import io.github.tomusin.voyager.core.hub.SceneSession;
 /**
  * The layer filters a host asks for, applied to the geometry the file describes.
  *
- * <p>An older renderer hid the parts its {@code [Standardfilter]} excluded, and a viewer that shows
- * them instead draws tooling and clamps over the assembly. What matters here is the three-way answer
- * a part can give: included, excluded, or nothing said at all — and that "nothing said" keeps the
- * part on screen.</p>
+ * <p>A viewer that ignores layer data draws tooling and clamps over the assembly, so the request has
+ * to reach the geometry. What matters here is the three-way answer a part can give: included,
+ * excluded, or nothing said at all — and that "nothing said" keeps the part on screen.</p>
  *
  * <p>The geometry comes from the repository's own JT fixture, which states its membership as layer
  * {@code 1} and names itself in the {@code ALL} and {@code LAYCUR} filters. The structure file adds
@@ -92,20 +91,21 @@ class RenderSceneLayerFilterTest {
     }
 
     @Test
-    void theStandardFilterHidesWhatTheFileSaysIsNotInTheActiveFilter(@TempDir Path temp) throws IOException {
+    void theFilesOwnFilterHidesWhatTheFileSaysIsNotInIt(@TempDir Path temp) throws IOException {
         try (var snapshot = PlmxmlFile.open(document(temp, "42,80", "1,42"))) {
             RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
             assertEquals(3, meshes(scene).size(), "every part should have brought its geometry");
             assertTrue(meshes(scene).stream().allMatch(RenderSceneNode::visible), "everything starts visible");
 
-            scene.applyLayerFilters(List.of(JtLayers.ACTIVE_FILTER), false);
+            scene.applyLayerFilters(List.of(), true);
 
             assertFalse(meshNamed(scene, "Klemmteil").visible(),
                     "a part whose membership is not in its own active filter has to go away");
             assertTrue(meshNamed(scene, "Fertigteil").visible(), "the active filter names this part's layer");
             assertTrue(meshNamed(scene, "OhneEbenen").visible(),
                     "a part the file says nothing about is not something anybody asked to hide");
-            assertEquals(List.of(JtLayers.ACTIVE_FILTER), scene.appliedLayerFilters().names());
+            assertEquals(List.of(), scene.appliedLayerFilters().names());
+            assertTrue(scene.appliedLayerFilters().alsoApplyActiveFilter());
         }
     }
 
@@ -145,6 +145,25 @@ class RenderSceneLayerFilterTest {
             assertEquals(Boolean.TRUE, clamp.decide(List.of("Finished", "ALL"), false).orElseThrow());
             assertTrue(bare.decide(List.of("Finished"), false).isEmpty(),
                     "a part nobody wrote a rule for is not a part anybody asked to hide");
+        }
+    }
+
+    /**
+     * A filter name is only ever a name: nothing in the list means "ask the file", so a host that wants
+     * both asks for the file separately and the two answers still add together.
+     */
+    @Test
+    void aFilterNameIsNeverASecretForAskingTheFile(@TempDir Path temp) throws IOException {
+        try (var snapshot = PlmxmlFile.open(document(temp, "42,80", "1,42"))) {
+            RenderScene scene = RenderScene.fromSession(SceneSession.of(snapshot));
+            JtLayers clamp = meshNamed(scene, "Klemmteil").layers();
+
+            assertTrue(clamp.decide(List.of("[Standardfilter]"), false).isEmpty(),
+                    "a name the file has no rule for decides nothing, whatever it is spelled like");
+            assertEquals(Boolean.FALSE, clamp.decide(List.of(), true).orElseThrow(),
+                    "asked on its own, the file's active filter excludes this part");
+            assertEquals(Boolean.TRUE, clamp.decide(List.of("ALL"), true).orElseThrow(),
+                    "the file's exclusion does not outrank a filter that includes the part");
         }
     }
 }

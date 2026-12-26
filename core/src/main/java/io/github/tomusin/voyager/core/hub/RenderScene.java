@@ -939,20 +939,24 @@ public final class RenderScene {
      * Hides the geometry the file's named layer filters exclude, remembering the request so the host
      * can replay it on the next scene it builds.
      *
-     * <p>A host such as an illustration tool says "apply the standard filter" once after opening a
-     * file and expects the picture to stay filtered as it swaps parts in and out. Passing no names
+     * <p>A host says "apply the filters my user picked" once after opening a file and expects the
+     * picture to stay filtered as it swaps parts in and out. Passing no names and no active filter
      * lifts the mask, which is what showing every layer means.</p>
      *
      * <p>An occurrence the filters cannot judge stays visible: layer data is often missing for whole
      * branches, and a part nobody wrote a rule for is not a part anybody asked to hide.</p>
      *
-     * @param names the filters to apply, in priority order; {@link JtLayers#ACTIVE_FILTER} asks the
-     *            file, part by part
-     * @param useActiveFilterAsBackup also ask each occurrence's own {@code ACTIVELAYERFILTER::}
+     * @param names                the filters to apply, in priority order
+     * @param alsoApplyActiveFilter also judge every occurrence under the filter the file itself names
+     *                             as active, which is how a host lets the file decide part by part
      */
-    public synchronized void applyLayerFilters(List<String> names, boolean useActiveFilterAsBackup) {
+    public synchronized void applyLayerFilters(List<String> names, boolean alsoApplyActiveFilter) {
         List<String> requested = names == null || names.isEmpty() ? List.of() : List.copyOf(names);
-        appliedLayerFilters = requested.isEmpty() ? null : new AppliedLayerFilters(requested, useActiveFilterAsBackup);
+        if (requested.isEmpty() && !alsoApplyActiveFilter) {
+            appliedLayerFilters = null;
+        } else {
+            appliedLayerFilters = new AppliedLayerFilters(requested, alsoApplyActiveFilter);
+        }
         applyLayerFilters();
     }
 
@@ -962,7 +966,7 @@ public final class RenderScene {
     }
 
     /** A record of what the host asked for, so the same decision can be re-made on a new scene. */
-    public record AppliedLayerFilters(List<String> names, boolean useActiveFilterAsBackup) {
+    public record AppliedLayerFilters(List<String> names, boolean alsoApplyActiveFilter) {
         public AppliedLayerFilters {
             names = List.copyOf(names);
         }
@@ -979,7 +983,7 @@ public final class RenderScene {
     }
 
     private static boolean decidedExclusion(RenderSceneNode node, AppliedLayerFilters applied) {
-        return node.layers().decide(applied.names(), applied.useActiveFilterAsBackup()).map(verdict -> !verdict).orElse(false);
+        return node.layers().decide(applied.names(), applied.alsoApplyActiveFilter()).map(verdict -> !verdict).orElse(false);
     }
 
     /** Hide at the branch root; showing also clears individually hidden descendants. */

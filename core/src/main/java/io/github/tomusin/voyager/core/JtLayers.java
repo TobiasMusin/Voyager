@@ -11,13 +11,6 @@ import java.util.regex.Pattern;
 
 /** JT memberships and named filter results for one occurrence. Missing data makes no visibility decision. */
 public record JtLayers(String membership, String activeFilter, Map<String, String> filters) {
-    /**
-     * The name a host uses when it wants the file to decide: every occurrence is judged by the filter
-     * its own {@code ACTIVELAYERFILTER::} names, which is what the old renderer did with the
-     * {@code [Standardfilter]} pseudo-filter.
-     */
-    public static final String ACTIVE_FILTER = "[Standardfilter]";
-
     private static final Pattern KEY = Pattern.compile("(?:LAYER|ACTIVELAYERFILTER|LAYERFILTER[0-9]+)::");
     private static final Pattern IDS = Pattern.compile("[0-9]+(?:\\s*,\\s*[0-9]+)*");
 
@@ -111,18 +104,16 @@ public record JtLayers(String membership, String activeFilter, Map<String, Strin
      * it. Only when every asked name decided to exclude does the occurrence go away, so a file with
      * no layer data at all keeps drawing everything.</p>
      *
-     * <p>{@code useActiveFilterAsBackup} adds the occurrence's own active filter to the question,
-     * which is how {@code [Standardfilter]} works: the file decides part by part.</p>
+     * <p>{@code alsoApplyActiveFilter} adds this occurrence's own {@code ACTIVELAYERFILTER::} to the
+     * question, which is how a host lets the file decide part by part: it asks no filter of its own
+     * and lets every occurrence answer under the filter it names.</p>
      */
-    public Optional<Boolean> decide(List<String> names, boolean useActiveFilterAsBackup) {
-        Optional<Boolean> active = useActiveFilterAsBackup || names.contains(ACTIVE_FILTER) ? matches() : Optional.empty();
+    public Optional<Boolean> decide(List<String> names, boolean alsoApplyActiveFilter) {
+        Optional<Boolean> active = alsoApplyActiveFilter ? matches() : Optional.empty();
         if (active.isPresent() && active.get()) {
             return active;
         }
         for (String name : names) {
-            if (name.equals(ACTIVE_FILTER)) {
-                continue;
-            }
             Optional<Boolean> verdict = includedIn(name);
             if (verdict.isPresent() && verdict.get()) {
                 return verdict;
@@ -132,11 +123,9 @@ public record JtLayers(String membership, String activeFilter, Map<String, Strin
             return active;
         }
         for (String name : names) {
-            if (!name.equals(ACTIVE_FILTER)) {
-                Optional<Boolean> verdict = includedIn(name);
-                if (verdict.isPresent()) {
-                    return verdict;
-                }
+            Optional<Boolean> verdict = includedIn(name);
+            if (verdict.isPresent()) {
+                return verdict;
             }
         }
         return Optional.empty();
