@@ -491,9 +491,9 @@ fixed one.
 ### the view state
 
 `viewState()` returns a `PlmxmlViewState`: the camera, the projection, the lights, the up axis and the
-scene's own two ids. Where it goes is the host's choice. Written into a structure file it lands in
-`UserValue` entries titled `voyager:camera`, `voyager:lights`, `voyager:upAxis`, `voyager:hostId`,
-`voyager:pathId` and `voyager:displayStyle`, which need no schema extension because they are ordinary
+scene's own id. Where it goes is the host's choice. Written into a structure file it lands in
+`UserValue` entries titled `voyager:camera`, `voyager:lights`, `voyager:upAxis`, `voyager:hostId`
+and `voyager:displayStyle`, which need no schema extension because they are ordinary
 named values; `PlmxmlDocument.viewState(element)` reads them back and `withViewState(element, state)`
 writes them. `apply(state)` skips empty fields, so a state that only holds a camera leaves the lights
 alone.

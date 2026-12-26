@@ -14,7 +14,7 @@ import io.github.tomusin.voyager.core.render.Projection;
 /**
  * Was Voyager zusätzlich in die Strukturdatei schreibt, damit dasselbe Bild
  * wieder aufgeht: die eigene Kamera, die eigenen Lampen, die eigene
- * Blickrichtung und die beiden Kennungen des Wirts.
+ * Blickrichtung und die Kennung des Wirts.
  *
  * <p>Alles davon reist in {@code UserValue}-Einträgen, deren Titel mit
  * {@code voyager:} beginnt. Die Strukturdatei kennt diese Titel nicht und muss
@@ -25,7 +25,6 @@ import io.github.tomusin.voyager.core.render.Projection;
  * wird nie weggeworfen. {@link #applyTo} überschreibt nur die eigenen Titel.
  *
  * @param hostId       die Kennung, unter der der Wirt das Teil anspricht
- * @param pathId       die Kennung, die der Wirt für den Pfad durch den Baum vergibt
  * @param pose         die Kamera, wie Voyager sie meint
  * @param projection   die Projektion dazu
  * @param lights       die Lampen, die Voyager gesetzt hat
@@ -34,7 +33,6 @@ import io.github.tomusin.voyager.core.render.Projection;
  */
 public record PlmxmlViewState(
         String hostId,
-        String pathId,
         CameraPose pose,
         Projection projection,
         List<Light> lights,
@@ -43,7 +41,6 @@ public record PlmxmlViewState(
 
     /** Titel der eigenen Werte in der Datei. */
     public static final String HOST_ID = "voyager:hostId";
-    public static final String PATH_ID = "voyager:pathId";
     public static final String CAMERA = "voyager:camera";
     public static final String LIGHTS = "voyager:lights";
     public static final String UP_AXIS = "voyager:upAxis";
@@ -54,7 +51,7 @@ public record PlmxmlViewState(
     }
 
     public static PlmxmlViewState empty() {
-        return new PlmxmlViewState(null, null, null, null, List.of(), null, null);
+        return new PlmxmlViewState(null, null, null, List.of(), null, null);
     }
 
     /**
@@ -62,7 +59,7 @@ public record PlmxmlViewState(
      *         Datei geschrieben werden muss
      */
     public boolean isEmpty() {
-        return hostId == null && pathId == null && pose == null && projection == null
+        return hostId == null && pose == null && projection == null
                 && lights.isEmpty() && upAxis == null && displayStyle == null;
     }
 
@@ -101,7 +98,6 @@ public record PlmxmlViewState(
         String lights = values.get(LIGHTS);
         return new PlmxmlViewState(
                 values.get(HOST_ID),
-                values.get(PATH_ID),
                 pose,
                 projection,
                 lights == null ? List.of() : readLights(lights),
@@ -116,9 +112,6 @@ public record PlmxmlViewState(
     public PlmxmlElement applyTo(PlmxmlElement element) {
         if (hostId != null) {
             element = element.withUserValue(HOST_ID, hostId);
-        }
-        if (pathId != null) {
-            element = element.withUserValue(PATH_ID, pathId);
         }
         if (pose != null) {
             element = element.withUserValue(CAMERA, writeCamera(pose, projection));

@@ -17,13 +17,12 @@ import io.github.tomusin.voyager.core.hub.RenderSceneNode;
 import io.github.tomusin.voyager.core.hub.SceneSession;
 
 /**
- * The three id spaces a host needs to reach a part: Voyager's own handle, the host's own id, and the
- * host's concatenated path id.
+ * The two id spaces a host needs to reach a part: Voyager's own handle, and the host's own id.
  *
- * <p>The load-bearing rules are that a {@code nodeId} is never reused, that a path id comes back byte
- * for byte (its padding spaces and sibling numbering are how the host tells two
- * identical parts apart), and that an unknown
- * id leaves the selection alone instead of throwing - a host routinely asks for parts it filtered out.</p>
+ * <p>The load-bearing rules are that a {@code nodeId} is never reused, that a host id comes back byte
+ * for byte (its padding spaces and sibling numbering are how the host tells two identical parts
+ * apart), and that an unknown id leaves the selection alone instead of throwing - a host routinely
+ * asks for parts it filtered out.</p>
  */
 class RenderSceneIdentityTest {
 
@@ -87,25 +86,25 @@ class RenderSceneIdentityTest {
     }
 
     @Test
-    void pathIdComesBackByteForByte() {
+    void aHostIdComesBackByteForByte() {
         Fixture fixture = fixture();
         try {
             RenderSceneNode shape = fixture.byObject(3);
-            // A host's concatenated id, spelled the way a host spells it: the padding spaces and the
-            // sibling index are what disambiguate two identical parts, so Voyager must not touch them.
-            String pathId = "0:0:S000.000.001.001/XXX:0:G001    000000 0000 0001-MUTTER:1:  :2: ";
-            fixture.scene.setPathId(shape, pathId);
+            // A host's id, spelled the way a host spells it: the padding spaces and the sibling index
+            // are what disambiguate two identical parts, so Voyager must not touch them.
+            String hostId = "0:0:S000.000.001.001/XXX:0:G001    000000 0000 0001-ROOT:1:  :2: ";
+            fixture.scene.setHostId(shape, hostId);
 
-            assertEquals(pathId, shape.pathId());
-            assertSame(shape, fixture.scene.nodeByPathId(pathId).orElseThrow());
-            assertFalse(fixture.scene.nodeByPathId(pathId.trim()).isPresent(),
+            assertEquals(hostId, shape.hostId());
+            assertSame(shape, fixture.scene.nodeByHostId(hostId).orElseThrow());
+            assertFalse(fixture.scene.nodeByHostId(hostId.trim()).isPresent(),
                     "lookup is exact: no trimming, no normalisation");
-            assertFalse(fixture.scene.nodeByPathId(pathId.substring(0, pathId.length() - 2)).isPresent(),
+            assertFalse(fixture.scene.nodeByHostId(hostId.substring(0, hostId.length() - 2)).isPresent(),
                     "lookup is exact: never a prefix");
 
-            fixture.scene.setPathId(shape, null);
-            assertNull(shape.pathId());
-            assertFalse(fixture.scene.nodeByPathId(pathId).isPresent());
+            fixture.scene.setHostId(shape, null);
+            assertNull(shape.hostId());
+            assertFalse(fixture.scene.nodeByHostId(hostId).isPresent());
         } finally {
             fixture.snapshot.close();
         }
@@ -138,15 +137,14 @@ class RenderSceneIdentityTest {
         try {
             RenderSceneNode shape = fixture.byObject(3);
             RenderSceneNode other = fixture.byObject(4);
-            fixture.scene.setPathId(other, "P4");
+            fixture.scene.setHostId(other, "P4");
             fixture.scene.select(shape);
 
-            assertFalse(fixture.scene.selectByPathId("nope"));
             assertFalse(fixture.scene.selectByHostId("nope"));
             assertFalse(fixture.scene.selectByName("SCHRAUBE"));
             assertSame(shape, fixture.scene.selectedNode(), "a miss must not clear or move the selection");
 
-            assertTrue(fixture.scene.selectByPathId("P4"));
+            assertTrue(fixture.scene.selectByHostId("P4"));
             assertSame(other, fixture.scene.selectedNode());
             assertTrue(fixture.scene.selectByHostId(setHost(fixture, 3, "NUT-3")));
             assertSame(shape, fixture.scene.selectedNode());

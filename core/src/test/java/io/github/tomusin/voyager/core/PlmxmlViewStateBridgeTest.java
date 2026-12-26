@@ -61,15 +61,13 @@ class PlmxmlViewStateBridgeTest {
     }
 
     @Test
-    void theIdsComeFromTheSingleRoot() {
+    void theIdComesFromTheSingleRoot() {
         RenderScene scene = sceneWithRoots(1);
         RenderSceneNode root = scene.roots().get(0);
         scene.setHostId(root, "part-17");
-        scene.setPathId(root, "assembly/part-17");
 
         PlmxmlViewState state = PlmxmlViewStateBridge.read(scene, null);
         assertEquals("part-17", state.hostId());
-        assertEquals("assembly/part-17", state.pathId());
     }
 
     @Test
@@ -79,7 +77,6 @@ class PlmxmlViewStateBridgeTest {
 
         PlmxmlViewState state = PlmxmlViewStateBridge.read(scene, null);
         assertNull(state.hostId());
-        assertNull(state.pathId());
     }
 
     @Test
@@ -101,7 +98,7 @@ class PlmxmlViewStateBridgeTest {
         scene.setLights(List.of(Light.point(1.0f, 2.0f, 3.0f, 1.0f, 0.0f, 0.0f, 250.0f)));
         scene.setUpAxis(RenderScene.UpAxis.Z);
 
-        PlmxmlViewState cameraOnly = new PlmxmlViewState(null, null,
+        PlmxmlViewState cameraOnly = new PlmxmlViewState(null,
                 new CameraPose(4.0f, 5.0f, 6.0f, 900.0f, 10.0f, 20.0f),
                 Projection.orthographic(120.0f), List.of(), null, null);
         PlmxmlViewStateBridge.apply(scene, null, cameraOnly);

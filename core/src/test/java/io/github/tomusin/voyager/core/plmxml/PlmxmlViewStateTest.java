@@ -48,15 +48,13 @@ class PlmxmlViewStateTest {
         assertNull(state.pose());
     }
 
-    /** The host's two identifiers come back exactly as written, spaces and commas included. */
+    /** The host's identifier comes back exactly as written, spaces and commas included. */
     @Test
-    void hostIdentifiersAreOpaque() {
+    void theHostIdentifierIsOpaque() {
         PlmxmlElement element = instanceWith(
-                PlmxmlViewState.HOST_ID, "abc def, ghi",
-                PlmxmlViewState.PATH_ID, "Getriebe/Welle , 2");
+                PlmxmlViewState.HOST_ID, "abc def, ghi");
         PlmxmlViewState state = PlmxmlViewState.read(element);
         assertEquals("abc def, ghi", state.hostId());
-        assertEquals("Getriebe/Welle , 2", state.pathId());
     }
 
     /**
@@ -65,7 +63,7 @@ class PlmxmlViewStateTest {
      */
     @Test
     void theOpeningAngleIsRadiansInTheFileAndDegreesInside() {
-        PlmxmlViewState written = new PlmxmlViewState(null, null,
+        PlmxmlViewState written = new PlmxmlViewState(null,
                 new CameraPose(1.0f, 2.0f, 3.0f, 250.0f, 25.0f, -35.0f),
                 Projection.perspective(50.0f), List.of(), null, null);
         PlmxmlElement element = written.applyTo(
@@ -82,7 +80,7 @@ class PlmxmlViewStateTest {
     /** Both pose and projection survive, entry for entry. */
     @Test
     void poseAndProjectionRoundTrip() {
-        PlmxmlViewState written = new PlmxmlViewState(null, null,
+        PlmxmlViewState written = new PlmxmlViewState(null,
                 new CameraPose(-4.5f, 6.25f, 0.125f, 1234.5f, 12.5f, -87.5f),
                 Projection.perspective(37.5f), List.of(), null, null);
         PlmxmlViewState read = PlmxmlViewState.read(written.applyTo(
@@ -99,7 +97,7 @@ class PlmxmlViewStateTest {
      */
     @Test
     void aRollRoundTripsButNoRollIsNeverWritten() {
-        PlmxmlViewState rolled = new PlmxmlViewState(null, null,
+        PlmxmlViewState rolled = new PlmxmlViewState(null,
                 new CameraPose(0.0f, 0.0f, 0.0f, 100.0f, 25.0f, -35.0f, -1.1021f),
                 null, List.of(), null, null);
         PlmxmlElement rolledElement = rolled.applyTo(
@@ -108,7 +106,7 @@ class PlmxmlViewStateTest {
                 rolledElement.userValue(PlmxmlViewState.CAMERA).orElseThrow());
         assertEquals(rolled.pose(), PlmxmlViewState.read(rolledElement).pose());
 
-        PlmxmlElement plainElement = new PlmxmlViewState(null, null,
+        PlmxmlElement plainElement = new PlmxmlViewState(null,
                 new CameraPose(0.0f, 0.0f, 0.0f, 100.0f, 25.0f, -35.0f),
                 null, List.of(), null, null)
                 .applyTo(new PlmxmlElement("ProductInstance", List.of(), List.of()));
@@ -120,7 +118,7 @@ class PlmxmlViewStateTest {
     /** An orthographic view is sized by the height it shows, not by an angle. */
     @Test
     void orthographicProjectionRoundTrips() {
-        PlmxmlViewState written = new PlmxmlViewState(null, null,
+        PlmxmlViewState written = new PlmxmlViewState(null,
                 new CameraPose(0.0f, 0.0f, 0.0f, 100.0f, 0.0f, 0.0f),
                 Projection.orthographic(412.5f), List.of(), null, null);
         PlmxmlViewState read = PlmxmlViewState.read(written.applyTo(
@@ -145,7 +143,7 @@ class PlmxmlViewStateTest {
                 Light.spot(1.0f, 2.0f, 3.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f, 0.0f,
                         250.0f, 20.0f, 45.0f));
 
-        PlmxmlElement element = new PlmxmlViewState(null, null, null, null, lights, null, null)
+        PlmxmlElement element = new PlmxmlViewState(null, null, null, lights, null, null)
                 .applyTo(new PlmxmlElement("ProductInstance", List.of(), List.of()));
         List<Light> read = PlmxmlViewState.read(element).lights();
 
@@ -165,7 +163,7 @@ class PlmxmlViewStateTest {
                 Light.headMountedDirectional(-1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f),
                 Light.directional(-1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f));
 
-        PlmxmlElement element = new PlmxmlViewState(null, null, null, null, lights, null, null)
+        PlmxmlElement element = new PlmxmlViewState(null, null, null, lights, null, null)
                 .applyTo(new PlmxmlElement("ProductInstance", List.of(), List.of()));
         List<Light> read = PlmxmlViewState.read(element).lights();
 
@@ -189,7 +187,7 @@ class PlmxmlViewStateTest {
                         .withSpecularColour(0.5f, 0.25f, 0.125f),
                 Light.directional(0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f));
 
-        PlmxmlElement written = new PlmxmlViewState(null, null, null, null, lights, null, null)
+        PlmxmlElement written = new PlmxmlViewState(null, null, null, lights, null, null)
                 .applyTo(new PlmxmlElement("ProductInstance", List.of(), List.of()));
         String lamps = written.userValue(PlmxmlViewState.LIGHTS).orElseThrow();
         assertTrue(lamps.contains("specColor"), "the lamp that brings a sheen has to state it");
@@ -229,7 +227,7 @@ class PlmxmlViewStateTest {
     void aZeroDirectionStaysZero() {
         List<Light> lights = List.of(new Light(io.github.tomusin.voyager.core.LightKind.DIRECTIONAL,
                 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 180.0f));
-        PlmxmlElement element = new PlmxmlViewState(null, null, null, null, lights, null, null)
+        PlmxmlElement element = new PlmxmlViewState(null, null, null, lights, null, null)
                 .applyTo(new PlmxmlElement("ProductInstance", List.of(), List.of()));
         assertEquals(lights, PlmxmlViewState.read(element).lights());
     }
@@ -237,7 +235,7 @@ class PlmxmlViewStateTest {
     /** The up direction is one of the scene's own names. */
     @Test
     void upAxisUsesTheScenesOwnName() {
-        PlmxmlElement element = new PlmxmlViewState(null, null, null, null, List.of(),
+        PlmxmlElement element = new PlmxmlViewState(null, null, null, List.of(),
                 RenderScene.UpAxis.NEGATIVE_Y, null)
                 .applyTo(new PlmxmlElement("ProductInstance", List.of(), List.of()));
         assertEquals("NEGATIVE_Y", element.userValue(PlmxmlViewState.UP_AXIS).orElseThrow());
@@ -250,7 +248,7 @@ class PlmxmlViewStateTest {
     /** An unknown display style name is carried through untouched. */
     @Test
     void theDisplayStyleIsJustAName() {
-        PlmxmlElement element = new PlmxmlViewState(null, null, null, null, List.of(), null,
+        PlmxmlElement element = new PlmxmlViewState(null, null, null, List.of(), null,
                 "Rohbau")
                 .applyTo(new PlmxmlElement("ProductInstance", List.of(), List.of()));
         assertEquals("Rohbau", element.userValue(PlmxmlViewState.DISPLAY_STYLE).orElseThrow());
@@ -264,7 +262,7 @@ class PlmxmlViewStateTest {
     @Test
     void foreignValuesAreLeftAlone() {
         PlmxmlElement element = instanceWith("Name", "Getriebe", "Eigengewicht", "12,4 kg");
-        PlmxmlViewState state = new PlmxmlViewState("host_1", null, null, null, List.of(),
+        PlmxmlViewState state = new PlmxmlViewState("host_1", null, null, List.of(),
                 RenderScene.UpAxis.Z, null);
 
         PlmxmlElement written = state.applyTo(element);
@@ -289,7 +287,7 @@ class PlmxmlViewStateTest {
                 List.of(new PlmxmlAttribute("id", "inst_1")),
                 List.of(new PlmxmlElement("InstanceGraph", List.of(), List.of())));
 
-        PlmxmlElement written = new PlmxmlViewState("host_1", null, null, null, List.of(), null, null)
+        PlmxmlElement written = new PlmxmlViewState("host_1", null, null, List.of(), null, null)
                 .applyTo(element);
         assertEquals("UserData", written.children().get(0).name());
         assertEquals("InstanceGraph", written.children().get(1).name());
@@ -299,7 +297,7 @@ class PlmxmlViewStateTest {
     @Test
     void aValueIsReplacedNotDuplicated() {
         PlmxmlElement element = instanceWith(PlmxmlViewState.HOST_ID, "alt");
-        PlmxmlElement written = new PlmxmlViewState("neu", null, null, null, List.of(), null, null)
+        PlmxmlElement written = new PlmxmlViewState("neu", null, null, List.of(), null, null)
                 .applyTo(element);
         assertEquals("neu", written.userValue(PlmxmlViewState.HOST_ID).orElseThrow());
         assertEquals(1, written.userValues().size());
@@ -313,7 +311,7 @@ class PlmxmlViewStateTest {
     void duplicateTitlesCollapseToTheOneBeingWritten() {
         PlmxmlElement element = instanceWith(PlmxmlViewState.HOST_ID, "eins",
                 PlmxmlViewState.HOST_ID, "zwei");
-        PlmxmlElement written = new PlmxmlViewState("drei", null, null, null, List.of(), null, null)
+        PlmxmlElement written = new PlmxmlViewState("drei", null, null, List.of(), null, null)
                 .applyTo(element);
         assertEquals(1, written.userValues().size());
         assertEquals("drei", written.userValue(PlmxmlViewState.HOST_ID).orElseThrow());
@@ -347,7 +345,7 @@ class PlmxmlViewStateTest {
     /** A camera written without a projection still gives the pose back. */
     @Test
     void aPoseWithoutAProjectionIsStillAPose() {
-        PlmxmlElement element = new PlmxmlViewState(null, null,
+        PlmxmlElement element = new PlmxmlViewState(null,
                 new CameraPose(0.0f, 0.0f, 0.0f, 10.0f, 5.0f, -5.0f), null, List.of(), null, null)
                 .applyTo(new PlmxmlElement("ProductInstance", List.of(), List.of()));
         PlmxmlViewState read = PlmxmlViewState.read(element);
@@ -369,7 +367,7 @@ class PlmxmlViewStateTest {
     void theWholeStateSurvivesAFile(@TempDir Path dir) throws IOException {
         Path file = dir.resolve("ansicht.plmxml");
         PlmxmlElement element = instanceWith("Name", "Getriebe");
-        PlmxmlViewState state = new PlmxmlViewState("host_1", "Getriebe/Welle",
+        PlmxmlViewState state = new PlmxmlViewState("host_1",
                 new CameraPose(1.0f, 2.0f, 3.0f, 250.0f, 25.0f, -35.0f),
                 Projection.perspective(50.0f),
                 List.of(Light.directional(0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 1.0f)),
@@ -384,7 +382,6 @@ class PlmxmlViewStateTest {
         PlmxmlDocument again = PlmxmlDocument.open(file);
         PlmxmlViewState read = again.viewState(again.instances().get(0));
         assertEquals("host_1", read.hostId());
-        assertEquals("Getriebe/Welle", read.pathId());
         assertEquals(state.pose(), read.pose());
         assertEquals(state.projection(), read.projection());
         assertEquals(state.lights(), read.lights());

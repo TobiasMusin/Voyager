@@ -398,11 +398,10 @@ public final class RenderScene {
      */
     private long nextNodeId = 1L;
 
-    // Identity indexes, built on first use and kept in step by assignHostId/assignPathId. The tree
-    // itself is fixed once the scene is built, so these never have to be rebuilt behind a query.
+    // Identity indexes, built on first use and kept in step by setHostId. The tree itself is fixed once
+    // the scene is built, so these never have to be rebuilt behind a query.
     private Map<Long, RenderSceneNode> nodesById;
     private Map<String, RenderSceneNode> nodesByHostId;
-    private Map<String, RenderSceneNode> nodesByPathId;
     private Map<String, List<RenderSceneNode>> nodesByName;
 
     private RenderScene(List<SceneSession> sessions) {
@@ -583,17 +582,12 @@ public final class RenderScene {
         return Optional.ofNullable(indexByHostId().get(requireId(hostId, "hostId")));
     }
 
-    /** The node carrying this concatenated id, if one does. Exact match, never a prefix; see {@link #setPathId}. */
-    public synchronized Optional<RenderSceneNode> nodeByPathId(String pathId) {
-        return Optional.ofNullable(indexByPathId().get(requireId(pathId, "pathId")));
-    }
-
     /**
      * The nodes whose name matches, exact matches first in tree order, then the nodes whose name merely
      * contains {@code name}, also in tree order.
      *
      * <p>Names are not unique in a CAD file - an assembly of ten identical nuts has ten rows all called
-     * "NUT" - so a host that needs one specific part selects by {@link #nodeByPathId} instead. The
+     * "NUT" - so a host that needs one specific part selects by {@link #nodeByHostId} instead. The
      * contains pass is there for a host whose own search box types partial words; it costs one scan of
      * the name index, not a rebuild of it.</p>
      */
@@ -641,44 +635,9 @@ public final class RenderScene {
         index.put(hostId, node);
     }
 
-    /**
-     * Records the host's concatenated path id for a node. {@code null}
-     * removes it. Stored byte for byte and never re-derived, and duplicates are rejected the same way
-     * {@link #setHostId} rejects them.
-     */
-    public synchronized void setPathId(RenderSceneNode node, String pathId) {
-        Objects.requireNonNull(node, "node");
-        RenderSceneNode holder = Objects.requireNonNull(indexById(), "nodeId index").get(node.nodeId());
-        if (holder != node) {
-            throw new IllegalArgumentException("Node " + node.nodeId() + " does not belong to this scene");
-        }
-        Map<String, RenderSceneNode> index = indexByPathId();
-        String previous = node.pathId();
-        if (previous != null) {
-            index.remove(previous, node);
-        }
-        if (pathId == null) {
-            node.setPathId(null);
-            return;
-        }
-        RenderSceneNode owner = index.get(pathId);
-        if (owner != null && owner != node) {
-            throw new IllegalArgumentException("Path id \"" + pathId + "\" is already on node " + owner.nodeId());
-        }
-        node.setPathId(pathId);
-        index.put(pathId, node);
-    }
-
     /** Selects the node with this host id. Returns false, leaving the selection alone, when none has it. */
     public synchronized boolean selectByHostId(String hostId) {
         Optional<RenderSceneNode> node = nodeByHostId(hostId);
-        node.ifPresent(this::select);
-        return node.isPresent();
-    }
-
-    /** Selects the node with this concatenated id. Returns false, leaving the selection alone, when none has it. */
-    public synchronized boolean selectByPathId(String pathId) {
-        Optional<RenderSceneNode> node = nodeByPathId(pathId);
         node.ifPresent(this::select);
         return node.isPresent();
     }
@@ -723,19 +682,6 @@ public final class RenderScene {
             nodesByHostId = index;
         }
         return nodesByHostId;
-    }
-
-    private Map<String, RenderSceneNode> indexByPathId() {
-        if (nodesByPathId == null) {
-            Map<String, RenderSceneNode> index = new HashMap<>();
-            for (RenderSceneNode node : nodes()) {
-                if (node.pathId() != null) {
-                    index.put(node.pathId(), node);
-                }
-            }
-            nodesByPathId = index;
-        }
-        return nodesByPathId;
     }
 
     private Map<String, List<RenderSceneNode>> indexByName() {

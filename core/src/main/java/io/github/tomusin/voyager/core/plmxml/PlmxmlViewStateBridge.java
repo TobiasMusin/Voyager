@@ -34,9 +34,9 @@ public final class PlmxmlViewStateBridge {
      * Fragt ab, was gerade zu sehen ist.
      *
      * <p>
-     * Die Kennungen kommen von der Szene, weil sie dort gesetzt wurden. {@code hostId} und
-     * {@code pathId} sind die des ersten Wurzelknotens; eine Szene mit mehreren Wurzeln hat
-     * keine einzelne Kennung, und dann bleiben beide Felder leer.
+     * Die Kennung kommt von der Szene, weil sie dort gesetzt wurde. Sie ist die des ersten
+     * Wurzelknotens; eine Szene mit mehreren Wurzeln hat keine einzelne Kennung, und dann bleibt das
+     * Feld leer.
      * </p>
      *
      * @param scene    die Szene
@@ -66,7 +66,6 @@ public final class PlmxmlViewStateBridge {
         RenderSceneNode root = onlyRoot(scene);
         return new PlmxmlViewState(
                 root == null ? null : root.hostId(),
-                root == null ? null : root.pathId(),
                 pose,
                 projection,
                 scene.lights(),
@@ -103,9 +102,6 @@ public final class PlmxmlViewStateBridge {
         if (root != null) {
             if (state.hostId() != null) {
                 scene.setHostId(root, state.hostId());
-            }
-            if (state.pathId() != null) {
-                scene.setPathId(root, state.pathId());
             }
         }
         if (renderer != null && state.pose() != null) {
