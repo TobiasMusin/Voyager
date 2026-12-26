@@ -80,20 +80,6 @@ final class EmbeddedRenderer implements RendererHandle {
      */
     private OffscreenSurface captureSurface;
     /**
-     * The fewest samples per pixel a capture is drawn with.
-     *
-     * <p>A capture is a picture that goes on paper, so it is anti-aliased whatever the window is set
-     * to. Turning multisampling off in the window is a frame-rate decision, and a host that exports a
-     * picture while the user has done that would otherwise get jagged edges in the export and
-     * wonder why the PNG does not match the picture they were looking at.</p>
-     *
-     * <p>Eight rather than four: an offscreen framebuffer is paid for once per picture instead of once
-     * per frame, so the count a window would have to ration is cheap here, and four is the count whose
-     * error on a nearly horizontal edge is still visible after the picture has been scaled down onto
-     * the page.</p>
-     */
-    private static final int MINDESTENS_CAPTURE_SAMPLES = 8;
-    /**
      * The sample count {@link #captureSurface} was built with.
      *
      * <p>A surface decides its sample count when it is created, so a host that changes
@@ -790,13 +776,12 @@ final class EmbeddedRenderer implements RendererHandle {
     /**
      * The samples per pixel a capture surface should be built with.
      *
-     * <p>The scene's own count, but never below {@link #MINDESTENS_CAPTURE_SAMPLES}. The window's count
-     * is a frame-rate trade the user makes for the picture they are orbiting; a PNG exported for a
-     * document is looked at on paper at a size nobody chose, and the one place jagged edges are noticed
-     * is there. A scene asking for 8 still gets 8.</p>
+     * <p>The scene's own count, nothing more. Whether an exported picture is anti-aliased is a scene
+     * setting the host or the user makes - {@link RenderScene#setSampleCount(int)} - and a library that
+     * quietly raises it would produce a PNG nobody asked for and charge the memory for it.</p>
      */
     private int captureSampleCount() {
-        return Math.max(scene.sampleCount(), MINDESTENS_CAPTURE_SAMPLES);
+        return scene.sampleCount();
     }
 
     /**

@@ -368,13 +368,14 @@ class EmbeddedRendererCaptureTest {
     }
 
     /**
-     * A capture is anti-aliased even when the scene has turned multisampling off, and gets the count
-     * the scene asks for when that is more than the floor. The block fixture is used here rather than
-     * the coffee maker because its silhouette is a handful of straight lines, so the blend at an edge
-     * is unmistakable.
+     * A capture is anti-aliased exactly as much as the scene says it is - no more. The library used to
+     * raise a capture above the scene's own count, which meant an exported picture could come out
+     * smoother than the picture on screen and cost memory nobody asked for. The block fixture is used
+     * here rather than the coffee maker because its silhouette is a handful of straight lines, so the
+     * blend at an edge is unmistakable.
      */
     @Test
-    void aCaptureIsAntiAliasedEvenWhenTheSceneHasTurnedItOff() throws Exception {
+    void aCaptureUsesTheScenesOwnSampleCount() throws Exception {
         assumeTrue(haveContext());
         Path block = Path.of("..", "core", "src", "main", "resources", "example_block_jt10.3.jt")
                 .toAbsolutePath().normalize();
@@ -387,17 +388,17 @@ class EmbeddedRendererCaptureTest {
             renderer.draw();
             renderer.fitAll();
             renderer.setBackgroundColor(0.0f, 0.0f, 0.0f, 0.0f);
-            assumeTrue(OffscreenSurface.clampSamples(4) > 0, "this driver offers no multisampling");
+            assumeTrue(OffscreenSurface.clampSamples(8) > 0, "this driver offers no multisampling");
 
             renderer.scene().setSampleCount(0);
-            int atTheFloor = blendedPixels(renderer.capture(128, 128));
+            int turnedOff = blendedPixels(renderer.capture(128, 128));
             renderer.scene().setSampleCount(8);
             int askedForEight = blendedPixels(renderer.capture(128, 128));
 
-            assertTrue(atTheFloor > 0,
-                    "a scene with multisampling off produced no blended edge pixels at all");
-            assertTrue(askedForEight >= atTheFloor,
-                    "8x gave " + askedForEight + " blended edge pixels, the floor gave " + atTheFloor);
+            assertEquals(0, turnedOff,
+                    "a scene with multisampling off still drew an anti-aliased capture");
+            assertTrue(askedForEight > 0,
+                    "a scene asking for 8x produced no blended edge pixels at all");
         }
     }
 
