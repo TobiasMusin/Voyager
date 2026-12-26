@@ -31,11 +31,10 @@ package io.github.tomusin.voyager.core;
  * <p>A light with {@link #headMounted()} set is fixed to the camera rather than to the world: its
  * direction is turned through the camera's own orientation every frame, so the rig follows the eye and
  * a face that is lit while you look at it from the front stays lit when you walk around the back.
- * That is how a viewer that hangs its lamps on the headset lights a part, and it is the only way a
- * four-lamp rig keeps every part of a large assembly readable whichever way the view is turned. A
- * scene that registers none of these — which is every scene that does not ask for them — lights its
- * world the way it always
- * did.</p>
+ * That is how a viewer that hangs its lamps on the viewer itself lights a part, and it is the only way
+ * a rig keeps every side of a large assembly readable whichever way the view is turned. A scene that
+ * registers none of these — which is every scene that does not ask for them — lights its world the way
+ * it always did.</p>
  *
  * @param kind              what kind of light this is
  * @param directionX        towards the source, x; a unit vector, or all zeros for a light that points

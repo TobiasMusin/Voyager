@@ -436,6 +436,9 @@ from the embed as `setLights` and `setMaxLights`. Any number of lights may be re
 by distance from the middle of what is being drawn. With zero lights the image is the flat one the
 viewer has always produced, so a host that says nothing about lighting sees no change.
 
+`LightingPresets` names the two rigs worth asking for: `studio()` is that built-in look by name, and
+`neutral()` is a single key light to pair with `neutralAmbient()` as the scene's global ambient.
+
 `Light.directional`, `Light.point` and `Light.spot` take no intensity — the colour carries it — and
 their direction always points *towards* the light source. A structure file's positional light means
 the other way round, so its direction has to be negated before it becomes a `Light`. In the shader the
