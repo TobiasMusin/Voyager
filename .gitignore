@@ -111,3 +111,13 @@ src/main/java/io/github/tomusin/codec/
 # Working design documents and handoff notes. They quote third-party project internals,
 # standards documents and local corpus paths, so they stay out of the public repository.
 plan/
+
+##############################
+## Profiler output
+##############################
+# JVM profiler dumps. They are multi-megabyte binary snapshots of a local run and
+# carry the package names of whatever was profiled, so they do not belong in the
+# repository.
+default.iprof
+*.iprof
+profiling/
